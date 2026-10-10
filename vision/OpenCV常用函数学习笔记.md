@@ -119,7 +119,7 @@ cv2.waitKey(0)
 | `cv2.VideoCapture(index, apiPreference)` | 打开相机。index 是设备号；apiPreference 指定后端：Windows 用 `cv2.CAP_DSHOW`，Linux 用 `cv2.CAP_V4L2` |
 | `cap.set(prop, value)` | 设置属性（见下表） |
 | `cap.get(prop)` | **读回真实生效值**（set 不代表成功！） |
-| `cap.read()` | 抓一帧，返回 `(成功?, 图像)` |
+| `cap.read()` | 抓一帧，返回 `(是否成功, 图像)` |
 | `cap.release()` | 释放相机，不释放下次打不开 |
 
 常用 `CAP_PROP` 属性：
@@ -202,7 +202,7 @@ mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)   # 补洞
 |------|------|
 | `cv2.findContours(image, mode, method)` | 从二值图提取轮廓。返回 `轮廓列表, 层级` |
 | `cv2.drawContours(img, [cnt], -1, color, 2)` | 把轮廓画到图上调试 |
-| `cv2.contourArea(cnt)` | 轮廓围成的**面积**（像素?），面积过滤第一把尺子 |
+| `cv2.contourArea(cnt)` | 轮廓围成的**面积**（像素^2），面积过滤第一把尺子 |
 | `cv2.arcLength(cnt, True)` | 轮廓**周长**。第二个参数 True=封闭轮廓 |
 | `cv2.approxPolyDP(cnt, epsilon, True)` | 多边形逼近：把毛糙轮廓近似成少量顶点 → **矩形识别核心** |
 | `cv2.isContourConvex(cnt)` | 判断轮廓是否凸 |
@@ -288,7 +288,7 @@ circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, dp=1, minDist=50,
 
 | 函数 | 作用 |
 |------|------|
-| `cv2.findChessboardCorners(img, (cols, rows), None)` | 找棋盘内角点。返回 `(找到?, 角点像素坐标)` |
+| `cv2.findChessboardCorners(img, (cols, rows), None)` | 找棋盘内角点。返回 `(是否找到, 角点像素坐标)` |
 | `cv2.cornerSubPix(gray, corners, (11,11), (-1,-1), criteria)` | 角点亚像素细化，**必做**，精度直接决定标定质量 |
 | `cv2.calibrateCamera(obj_points, img_points, size, None, None)` | 解出内参。返回 `rms, K, dist, rvecs, tvecs` |
 | `cv2.undistort(img, K, dist, None, newK)` | 用内参去畸变 |
@@ -325,7 +325,7 @@ np.savez("calib.npz", K=K, dist=dist)      # 存档，两边平台共用
 
 | 函数 | 作用 |
 |------|------|
-| `cv2.findHomography(src_pts, dst_pts, cv2.RANSAC)` | 求单应矩阵 H：平面上像素坐标 ? 平面上物理坐标 的映射。RANSAC 自动剔坏点 |
+| `cv2.findHomography(src_pts, dst_pts, cv2.RANSAC)` | 求单应矩阵 H：平面上像素坐标 → 平面上物理坐标 的映射。RANSAC 自动剔坏点 |
 | `cv2.perspectiveTransform(pts, H)` | 用 H 变换一批点（输入 shape 必须 `(N,1,2)` 浮点） |
 
 ```python
@@ -348,7 +348,7 @@ xy = cv2.perspectiveTransform(uv, H)                   # → [[x_mm, y_mm]]
 | 函数 | 作用 |
 |------|------|
 | `cv2.solvePnP(obj_pts, img_pts, K, dist)` | 已知 3D 物点和对应 2D 像素点，解相机相对物体的位姿（R 向量 + t 平移） |
-| `cv2.Rodrigues(rvec)` | 旋转向量 ? 旋转矩阵互换 |
+| `cv2.Rodrigues(rvec)` | 旋转向量与旋转矩阵互换 |
 
 二维码、已知边长矩形地标的距离估计走这条线，第一版可不做。
 
