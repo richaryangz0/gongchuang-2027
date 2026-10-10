@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.16)
+project(vision CXX)
+
+# 移植纪律：只写 C++17（Ubuntu 22.04 GCC 11 / 24.04 GCC 13 都完整支持）
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Threads REQUIRED)
+
+# ---- 公共库：协议/运动学/地图/遥测/三节点/A* 避障 ----
+add_library(vision_core STATIC
+    src/protocol.cpp
+    src/kinematics.cpp
+    src/map.cpp
+    src/telemetry.cpp
+    src/serial_node.cpp
+    src/fusion_node.cpp
+    src/planner_node.cpp
+    src/pathplanner.cpp)
+target_include_directories(vision_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(vision_core PUBLIC Threads::Threads)
+target_compile_options(vision_core PUBLIC -Wall -Wextra)
+
+# M0：框架验证 demo（Mailbox 最新值语义 + 节点启停）
+add_executable(vision_demo src/main.cpp)
+target_link_libraries(vision_demo PRIVATE vision_core)
+target_compile_options(vision_demo PRIVATE -Wall -Wextra)
+
+# 基础模块单元测试（协议/运动学/Mailbox/Node）
+add_executable(vision_test tests/test_base.cpp)
+target_link_libraries(vision_test PRIVATE vision_core)
+target_compile_options(vision_test PRIVATE -Wall -Wextra)
+
+# M1 模块单元测试（地图/PID/模型/ClockSync/遥测）
+add_executable(vision_test_m1 tests/test_m1.cpp)
+target_link_libraries(vision_test_m1 PRIVATE vision_core)
+target_compile_options(vision_test_m1 PRIVATE -Wall -Wextra)
+
+# M1：sim_f407 模拟器（复用协议/运动学/模型函数）
+add_executable(sim_f407 sim/sim_f407.cpp)
+target_link_libraries(sim_f407 PRIVATE vision_core)
+target_compile_options(sim_f407 PRIVATE -Wall -Wextra)
+
+# M1：全链路主程序（SerialNode + FusionNode + PlannerNode + 遥测）
+add_executable(vision_main src/vision_main.cpp)
+target_link_libraries(vision_main PRIVATE vision_core)
+target_compile_options(vision_main PRIVATE -Wall -Wextra)
+
+# M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）
