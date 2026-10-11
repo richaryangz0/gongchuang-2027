@@ -18,17 +18,17 @@
 
 | 层 | 硬件 | 职责 | 绝对不做的事 |
 |---|---|---|---|
-| 执行层 | STM32F407（重画板，FreeRTOS） | 四麦轮步进电机**速度环**、IMU/编码器采集打包上传、3 个舵机执行 | 不做解算、不做决策、不碰图像 |
+| 执行层 | STM32F407（重画板，裸机+中断，决策 #51） | CAN 电机指令转发与回读（速度/力矩环在商家电机内）、IMU/编码器/超声波采集打包上传、舵机 PWM 执行 | 不做解算、不做决策、不碰图像、不跑控制环 |
 | 智能层 | 树莓派 4B（Ubuntu 22.04） | USB 相机图像处理、位姿融合(EKF)、位置环 PID、任务状态机、串口协议 | 不直接操作电机 |
 
 ### 1.3 系统框图
 
 ```
- [USB相机 UVC]───树莓派 4B (Ubuntu 22.04, 本项目)───[串口 USB-CDC/UART]───F407 (FreeRTOS)
+ [USB相机 UVC]───树莓派 4B (Ubuntu 22.04, 本项目)───[串口 USB-CDC/UART]───F407 (裸机+中断, 决策#51)
                     │                                              │
-     CameraNode→VisionNode→PlannerNode→SerialNode        速度环×4 + 舵机×3
+     CameraNode→VisionNode→PlannerNode→SerialNode        CAN电机转发(商家自带速度环)
                           ↑          ↓ CmdMsg(100Hz)          │
-                     FusionNode  (mode+轮速+舵机角)      麦轮步进电机 / IMU
+                     FusionNode  (mode+轮速+舵机角)      麦轮CAN步进电机 / IMU
                       ↑  ↑ 上行 SensorMsg(200Hz: IMU原始+四轮转速)
                       │  └──── 轮式里程计来源
                       └─────── 陀螺仪角速度
@@ -221,7 +221,7 @@ IDLE → GLOBAL_NAV → VISUAL_APPROACH → VISUAL_ALIGN → GRAB → RETRACT �
 - CRC 校验失败整帧丢弃
 - **F407 看门狗：200ms 收不到合法 CMD 帧 → 四轮立即速度清零**（ Pi 死机时车自动停，这条是安全底线，F407 侧必须实现）
 - 急停：mode=0x00 即四轮清零 + 舵机保持
-- F407 侧速度环在定时器中断里跑（FreeRTOS 最高优先级任务），协议收发在低优先级任务
+- F407 裸机 + 中断（决策 #51/#55）：商家 CAN 电机自带速度/力矩环，F407 不跑控制环；主循环状态机负责协议收发、200Hz 打包、CAN 回读解析，ISR 只搬数据进环形缓冲（几 us 退出）
 
 ---
 
