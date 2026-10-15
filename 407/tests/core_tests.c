@@ -130,6 +130,9 @@ static void test_safety(void) {
     CHECK(s.state == SAFE_FAULT && s.token == 0);
     safety_status(&s, &f, 260001, CAP_BENCH, 7);
     CHECK(f.len == 40 && f.data[18] == CAP_BENCH && wire_u32(f.data + 24) == 7);
+    f = control(CONTROL_CLEAR, 0);
+    CHECK(!safety_receive(&s, &f, 260002, FAULT_PLATFORM));
+    CHECK(s.state == SAFE_FAULT);
     ++checks;
 }
 static void test_wire(void) {

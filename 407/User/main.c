@@ -31,6 +31,9 @@ int main(void) {
             parser.used = 0;
             ++parser.errors;
         }
+        fault = board_live_faults();
+        if ((safety.faults & fault) != fault)
+            safety_fault(&safety, fault);
         safety_tick(&safety, now);
         if (parser.used && (uint32_t)(now - last_rx) >= 5000u) {
             parser.used = 0;
@@ -39,7 +42,7 @@ int main(void) {
         for (budget = 0; budget < 128u && board_rx_byte(&byte); budget++) {
             last_rx = board_micros();
             if (wire_feed(&parser, byte, &in))
-                safety_receive(&safety, &in, board_micros(), board_boot_id() ? 0 : FAULT_PLATFORM);
+                safety_receive(&safety, &in, board_micros(), board_live_faults());
         }
         caps = BOARD_CAPABILITIES;
         now = board_micros();

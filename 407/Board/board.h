@@ -14,6 +14,7 @@ uint32_t board_micros(void);
 uint32_t board_boot_id(void);
 int board_rx_byte(uint8_t *byte);
 uint16_t board_take_rx_fault(void);
+uint16_t board_live_faults(void);
 int board_tx(const WireFrame *f);
 void board_watchdog_feed(void);
 MPU6050Bus board_imu_bus(void);

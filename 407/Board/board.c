@@ -6,6 +6,7 @@
 static volatile uint16_t rx_head, rx_tail, rx_fault;
 static uint8_t rx_buffer[RX_SIZE], tx_buffer[WIRE_MAX_FRAME];
 static uint32_t boot_id, tx_started_us;
+static uint8_t tx_failed;
 uint32_t board_micros(void) { return TIM5->CNT; }
 static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first, uint8_t last) {
     GPIO_InitTypeDef g;
@@ -106,6 +107,11 @@ uint16_t board_take_rx_fault(void) {
     __set_PRIMASK(mask);
     return f;
 }
+uint16_t board_live_faults(void) {
+    /* A peripheral that has not been recovered cannot be cleared by a packet.
+     * This bench profile requires reset after a platform/TX failure. */
+    return (uint16_t)((!boot_id || tx_failed ? FAULT_PLATFORM : 0u) | rx_fault);
+}
 int board_tx(const WireFrame *f) {
     DMA_InitTypeDef d;
     size_t len;
@@ -113,15 +119,20 @@ int board_tx(const WireFrame *f) {
         if ((uint32_t)(board_micros() - tx_started_us) < 2000u)
             return 0;
         DMA_Cmd(DMA2_Stream7, DISABLE);
+        tx_failed = 1;
         return -1;
     }
-    if (DMA_GetFlagStatus(DMA2_Stream7, DMA_FLAG_TEIF7 | DMA_FLAG_DMEIF7 | DMA_FLAG_FEIF7) != RESET)
+    if (DMA_GetFlagStatus(DMA2_Stream7, DMA_FLAG_TEIF7 | DMA_FLAG_DMEIF7 | DMA_FLAG_FEIF7) != RESET) {
+        tx_failed = 1;
         return -1;
+    }
     DMA_ClearFlag(DMA2_Stream7, DMA_FLAG_TCIF7 | DMA_FLAG_HTIF7 | DMA_FLAG_TEIF7 | DMA_FLAG_DMEIF7 |
                                     DMA_FLAG_FEIF7);
     len = wire_encode(tx_buffer, f);
-    if (!len)
+    if (!len) {
+        tx_failed = 1;
         return -1;
+    }
     DMA_StructInit(&d);
     d.DMA_Channel = DMA_Channel_4;
     d.DMA_PeripheralBaseAddr = (uint32_t)&USART1->DR;
