@@ -177,7 +177,12 @@ int main(void)
 	LCD_DisplayString(104, 148, "RPM");
 	Delay_ms(1000);                    		//运转1秒
 
-	
+	/* The third command must encode zero speed before recomputing checksum. */
+	speed.fVal = 0.0f;
+	TxData[5] = speed.bVal[3];
+	TxData[6] = speed.bVal[2];
+	TxData[7] = speed.bVal[1];
+	TxData[8] = speed.bVal[0];
 
 	checksum = 0;                      		//校验=C5+01+F1+00+64=0x21B→0x1B
 	for (i = 0; i < 9; i++)

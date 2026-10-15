@@ -3,7 +3,7 @@
 # 所有坐标**直接抄官方图纸数字，无任何换算**——这是 2026-09-20 从"两套地图系展开值"
 # 改回单地图的原因：手工换算曾把 zone1 粗加工对准位算到场外（-2.26 bug）。
 # 启停区抽签差异只有出发点：--zone 1|2 → selectStartZone 把 start_zoneN 写入 initial_pose；
-# EKF 初值与停车目标都用 initial_pose（本文件不设 park 工位 = 停车即回出发点）。
+# initial_pose 仅用于出发初值；停车用下方 park1/park2（#44覆盖旧“不设park”约定）。
 
 start_zone1: {x: 0.14,  y: 2.40, theta: 1.5708}   # 车头抵上边界（激光=车头，落在上边界线上）、右侧抵右边界
 start_zone2: {x: 0.14,  y: 0.28, theta: 1.5708}   # 车尾抵下边界、右侧抵右边界

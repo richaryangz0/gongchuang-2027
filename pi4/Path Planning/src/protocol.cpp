@@ -37,11 +37,20 @@ void FrameParser::consume(size_t k) {
 }
 
 int FrameParser::feed(const uint8_t* data, size_t len) {
-    // 防溢出：超容量先丢最旧
-    if (n_ + len > sizeof(buf_)) consume(n_ + len - sizeof(buf_));
-    std::memcpy(buf_ + n_, data, len);
-    n_ += len;
-    return extract();
+    // Bounded chunks: a single caller buffer may be larger than our storage.
+    // Extract each chunk before appending more, retaining split-frame prefixes.
+    int frames = 0;
+    while (len > 0) {
+        if (n_ == sizeof(buf_)) consume(1);
+        const size_t available = sizeof(buf_) - n_;
+        const size_t count = len < available ? len : available;
+        std::memcpy(buf_ + n_, data, count);
+        n_ += count;
+        data += count;
+        len -= count;
+        frames += extract();
+    }
+    return frames;
 }
 
 int FrameParser::extract() {

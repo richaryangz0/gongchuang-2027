@@ -8,6 +8,7 @@
 """
 import argparse
 import os
+import copy
 
 import cv2
 import numpy as np
@@ -26,16 +27,17 @@ ORDER = ['red', 'yellow', 'blue', 'green', 'black', 'lblue']
 
 def load_colors(path):
     import yaml
+    out = {k: [list(part) if part is not None else None for part in v]
+           for k, v in copy.deepcopy(DEFAULT).items()}
     if os.path.exists(path):
         with open(path, 'r', encoding='utf-8') as f:
             d = yaml.safe_load(f) or {}
-        out = {}
         for k in ORDER:
             if k in d:
                 v = d[k]
-                out[k] = [(v['h0'], v['h1']), None, (v['s0'], v['s1']), (v['v0'], v['v1'])]
-        return out
-    return {k: list(v) for k, v in DEFAULT.items()}
+                second = [v['h0b'], v['h1b']] if 'h0b' in v and 'h1b' in v else out[k][1]
+                out[k] = [[v['h0'], v['h1']], second, [v['s0'], v['s1']], [v['v0'], v['v1']]]
+    return out
 
 
 def make_mask(hsv, spec):
@@ -97,12 +99,14 @@ def main():
         cv2.createTrackbar(t, 'ctrl', lo, hi, f)
 
     # 滑条作用于当前选中色 (h2 双段红只在 YAML 里维护, 预览用第一段+提示)
-    cv2.createTrackbar('h0', 'ctrl', DEFAULT['red'][0][0], 179, lambda v: colors[ORDER[sel[0]]][0].__setitem__(0, v))
-    cv2.createTrackbar('h1', 'ctrl', DEFAULT['red'][0][1], 179, lambda v: colors[ORDER[sel[0]]][0].__setitem__(1, v))
-    cv2.createTrackbar('s0', 'ctrl', 100, 255, lambda v: colors[ORDER[sel[0]]][2].__setitem__(0, v))
-    cv2.createTrackbar('s1', 'ctrl', 255, 255, lambda v: colors[ORDER[sel[0]]][2].__setitem__(1, v))
-    cv2.createTrackbar('v0', 'ctrl', 80, 255, lambda v: colors[ORDER[sel[0]]][3].__setitem__(0, v))
-    cv2.createTrackbar('v1', 'ctrl', 255, 255, lambda v: colors[ORDER[sel[0]]][3].__setitem__(1, v))
+    updating = [False]
+    controls = [('h0', 0, 0, 179), ('h1', 0, 1, 179), ('s0', 2, 0, 255),
+                ('s1', 2, 1, 255), ('v0', 3, 0, 255), ('v1', 3, 1, 255)]
+    for label, part, index, maximum in controls:
+        def update(value, part=part, index=index):
+            if not updating[0]:
+                colors[ORDER[sel[0]]][part][index] = value
+        cv2.createTrackbar(label, 'ctrl', colors['red'][part][index], maximum, update)
     cv2.createTrackbar('min_area', 'ctrl', 80, 2000, lambda v: None)
     cv2.createTrackbar('min_circ', 'ctrl', 85, 100, lambda v: None)
 
@@ -134,7 +138,11 @@ def main():
             break
         elif ord('1') <= key <= ord('6'):
             sel[0] = key - ord('1')
-            s = colors[name]
+            s = colors[ORDER[sel[0]]]
+            updating[0] = True
+            for label, part, index, _ in controls:
+                cv2.setTrackbarPos(label, 'ctrl', s[part][index])
+            updating[0] = False
             print('switch -> %s' % ORDER[sel[0]])
         elif key == ord('w'):
             save(colors, args.colors, min_area, min_circ)

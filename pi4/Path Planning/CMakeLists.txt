@@ -11,6 +11,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Threads REQUIRED)
+enable_testing()
 
 # ---- 公共库：协议/运动学/地图/遥测/三节点/A* 避障 ----
 add_library(vision_core STATIC
@@ -50,5 +51,13 @@ target_compile_options(sim_f407 PRIVATE -Wall -Wextra)
 add_executable(vision_main src/vision_main.cpp)
 target_link_libraries(vision_main PRIVATE vision_core)
 target_compile_options(vision_main PRIVATE -Wall -Wextra)
+
+# Run from the source directory because map tests use config/map_field.yaml.
+add_test(NAME base COMMAND vision_test)
+add_test(NAME m1 COMMAND vision_test_m1)
+add_executable(vision_test_regressions tests/test_regressions.cpp)
+target_link_libraries(vision_test_regressions PRIVATE vision_core util)
+add_test(NAME audit_regressions COMMAND vision_test_regressions)
+set_tests_properties(base m1 audit_regressions PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）

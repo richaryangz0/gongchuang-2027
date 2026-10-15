@@ -138,7 +138,8 @@ void SerialNode::step() {
         // 逐字节喂：保证一读多帧时每帧都能被处理（帧率 8KB/s，开销可忽略）
         for (ssize_t i = 0; i < n; ++i)
             if (parser_.feed(&buf[i], 1) > 0) {
-                if (parser_.lastType == TYPE_SENSOR) handleSensorFrame();
+                if (parser_.lastType == TYPE_SENSOR && parser_.lastLen == SENSOR_PAYLOAD_LEN)
+                    handleSensorFrame();
             }
         st_.crc_errors = parser_.crcErrors();
     } else if (n == 0) {

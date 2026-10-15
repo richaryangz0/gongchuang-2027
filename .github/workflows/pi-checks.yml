@@ -1,0 +1,14 @@
+name: Pi software checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ python3-opencv python3-numpy python3-yaml
+      - name: Build and test
+        run: bash tools/check-pi.sh

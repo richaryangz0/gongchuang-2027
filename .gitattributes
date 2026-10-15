@@ -11,6 +11,9 @@
 CMakeLists.txt text eol=lf
 .gitignore text eol=lf
 *.code-workspace text eol=lf
+*.tsv text eol=lf
+.gitattributes text eol=lf
+.editorconfig text eol=lf
 *.ps1 text eol=crlf
 *.uvprojx text eol=crlf
 *.pdf binary

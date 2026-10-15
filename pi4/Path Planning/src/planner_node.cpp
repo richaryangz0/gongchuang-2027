@@ -27,7 +27,8 @@ PlannerNode::PlannerNode(Mailbox<PoseMsg>& pose_in, Mailbox<CmdMsg>& cmd_out,
     cw.out_min = -lim_.w_max; cw.out_max = lim_.w_max;
     cw.i_max = 0;
     pid_w_ = Pid(cw);
-    if (!map_.waypoints.empty()) initPhaseFor(map_.waypoints.front());
+    done_ = map_.waypoints.empty();
+    if (!done_) initPhaseFor(map_.waypoints.front());
     next_tick_ = clock_::now() + TICK;
 }
 
@@ -153,7 +154,8 @@ void PlannerNode::step() {
     // 收最新位姿（非阻塞；无位姿/断流 → 急停保安全）
     PoseMsg p{};
     const bool got = mb_pose_.consume(p, pose_seq_, std::chrono::milliseconds(0));
-    if (got) { last_pose_t_ = p.t; have_pose_ = true; }
+    if (got) { last_pose_ = p; last_pose_t_ = p.t; have_pose_ = true; }
+    else { p = last_pose_; }
     const bool stale = !have_pose_ ||
         std::chrono::duration<double>(clock_::now().time_since_epoch()).count() - last_pose_t_ > POSE_STALE_S;
     if (stale) {

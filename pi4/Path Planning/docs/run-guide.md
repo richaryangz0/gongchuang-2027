@@ -1,5 +1,7 @@
 # 启动指南（sim 仿真 / 真机通用）
 
+> 2026-10-15 审查：本文保留原讨论/教学/测试记录；当前路线与实现状态以[项目技术基线](../../../docs/当前技术基线.md)为准。历史“定稿/已完成/实测”只对当时版本和验证环境成立。
+
 > 用途：软件仿真链路和真机链路的启动方法。仿真 = sim_f407 + vision_main + pc_viewer 三件套。
 > 结果记录见 [test-record.md](test-record.md)；进度见 [test-checklist.md](test-checklist.md)。
 

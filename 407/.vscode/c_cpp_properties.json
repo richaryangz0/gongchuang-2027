@@ -3,14 +3,13 @@
         {
             "name": "Target 1",
             "includePath": [
-                "d:\\keil_407pj\\oled\\Library\\CMSIS\\Include",
-                "d:\\keil_407pj\\oled\\Library\\STM32F4xx_StdPeriph_Driver\\inc",
-                "d:\\keil_407pj\\oled\\System",
-                "d:\\keil_407pj\\oled\\User",
-                "d:\\keil_407pj\\oled\\Hardware",
-                "D:\\Keil5\\ARM\\ARMCC\\include",
-                "D:\\Keil5\\ARM\\ARMCC\\include\\rw",
-                "d:\\keil_407pj\\oled\\Library\\STM32F4xx_StdPeriph_Driver\\src"
+                "${workspaceFolder}/Library/CMSIS/Include",
+                "${workspaceFolder}/Library/STM32F4xx_StdPeriph_Driver/inc",
+                "${workspaceFolder}/System",
+                "${workspaceFolder}/User",
+                "${workspaceFolder}/Hardware",
+                "D:/Keil5/ARM/ARMCC/include",
+                "D:/Keil5/ARM/ARMCC/include/rw"
             ],
             "defines": [
                 "STM32F40_41xxx",

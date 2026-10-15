@@ -190,7 +190,8 @@ int main(int argc, char** argv) {
             const ssize_t n = ::read(mfd, buf, sizeof buf);
             if (n <= 0) { if (n < 0 && errno == EAGAIN) break; break; }
             for (ssize_t i = 0; i < n; ++i) {
-                if (parser.feed(&buf[i], 1) > 0 && parser.lastType == TYPE_CMD) {
+                if (parser.feed(&buf[i], 1) > 0 && parser.lastType == TYPE_CMD &&
+                    parser.lastLen == CMD_PAYLOAD_LEN) {
                     CmdMsg c{};
                     unpackCmd(parser.lastPayload, c);
                     delay_q.emplace_back(t + a.cmd_delay, c);

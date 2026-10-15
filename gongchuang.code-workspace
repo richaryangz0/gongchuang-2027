@@ -1,0 +1,46 @@
+{
+  "folders": [
+    { "name": "项目文档与管理", "path": "." },
+    { "name": "Pi 规划与视觉", "path": "pi4" },
+    { "name": "F407 固件", "path": "407" }
+  ],
+  "settings": {
+    "files.encoding": "utf8",
+    "files.autoGuessEncoding": true,
+    "files.exclude": { "**/.git": true, "**/.local": true, "**/__pycache__": true },
+    "search.exclude": {
+      "**/build/**": true, "**/Objects/**": true, "**/Listings/**": true,
+      "f407vet6/**": true, "相关芯片数据手册/**": true
+    },
+    "git.openRepositoryInParentFolders": "always",
+    "chatgpt.openOnStartup": true,
+    "chatgpt.localeOverride": "zh-CN",
+    "extensions.ignoreRecommendations": true,
+    "C_Cpp.default.cppStandard": "c++17",
+    "C_Cpp.errorSquiggles": "enabled"
+  },
+  "extensions": {
+    "recommendations": ["openai.chatgpt", "cl.keil-assistant", "ms-vscode.cpptools", "ms-python.python", "ms-python.vscode-pylance", "ms-ceintl.vscode-language-pack-zh-hans"]
+  },
+  "tasks": {
+    "version": "2.0.0",
+    "tasks": [
+      {
+        "label": "Pi: 构建并测试（WSL Ubuntu 22.04）", "type": "process",
+        "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-22.04", "--cd", "${workspaceFolder:项目文档与管理}", "--", "bash", "tools/check-pi.sh"],
+        "group": {"kind": "build", "isDefault": true}, "problemMatcher": "$gcc"
+      },
+      {
+        "label": "407: 编译（不烧录）", "type": "process", "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder:项目文档与管理}/tools/build-407.ps1"],
+        "group": "build", "problemMatcher": []
+      },
+      {
+        "label": "407: 在 Keil 打开工程", "type": "process", "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder:项目文档与管理}/tools/build-407.ps1", "-OpenProject"],
+        "problemMatcher": []
+      }
+    ]
+  }
+}

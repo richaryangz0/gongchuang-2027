@@ -103,6 +103,7 @@ private:
     uint32_t failsafe_ = 0;
     uint32_t pose_seq_ = 0;
     double   last_pose_t_ = 0;
+    PoseMsg  last_pose_{};
     bool     have_pose_ = false;
 
     // 当前腿 A* 子航点（空 = 直连；末元素恒为腿终点）
