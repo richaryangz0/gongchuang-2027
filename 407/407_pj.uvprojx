@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Hardware</IncludePath>
+              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Hardware;.\Core;.\Board</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -792,15 +792,20 @@
               <FilePath>.\Hardware\usart.h</FilePath>
             </File>
             <File>
-              <FileName>mycan.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\mycan.c</FilePath>
-            </File>
-            <File>
               <FileName>mycan.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\Hardware\mycan.h</FilePath>
             </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>Project core</GroupName>
+          <Files>
+            <File><FileName>wire.c</FileName><FileType>1</FileType><FilePath>.\Core\wire.c</FilePath></File>
+            <File><FileName>safety.c</FileName><FileType>1</FileType><FilePath>.\Core\safety.c</FilePath></File>
+            <File><FileName>pd42.c</FileName><FileType>1</FileType><FilePath>.\Core\pd42.c</FilePath></File>
+            <File><FileName>mpu6050.c</FileName><FileType>1</FileType><FilePath>.\Core\mpu6050.c</FilePath></File>
+            <File><FileName>board.c</FileName><FileType>1</FileType><FilePath>.\Board\board.c</FilePath></File>
           </Files>
         </Group>
       </Groups>

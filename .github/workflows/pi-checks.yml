@@ -12,3 +12,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake g++ python3-opencv python3-numpy python3-yaml
       - name: Build and test
         run: bash tools/check-pi.sh
+  firmware-core:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Firmware core, sanitizers and stream fault injection
+        run: bash tools/check-f407.sh

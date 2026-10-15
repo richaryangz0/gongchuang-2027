@@ -37,6 +37,11 @@
         "group": "build", "problemMatcher": []
       },
       {
+        "label": "407: 核心与主链路故障测试（WSL）", "type": "process", "command": "wsl.exe",
+        "args": ["-d", "Ubuntu-22.04", "--cd", "${workspaceFolder:项目文档与管理}", "--", "bash", "tools/check-f407.sh"],
+        "group": "test", "problemMatcher": "$gcc"
+      },
+      {
         "label": "407: 在 Keil 打开工程", "type": "process", "command": "powershell.exe",
         "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder:项目文档与管理}/tools/build-407.ps1", "-OpenProject"],
         "problemMatcher": []

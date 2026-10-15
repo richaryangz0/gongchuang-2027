@@ -1,6 +1,6 @@
 # 2027 工创赛智能搬运项目
 
-当前阶段：Windows 编辑、WSL2 Ubuntu 22.04 软件仿真；尚无树莓派 4B。`407` 正在封装厂家 CAN 闭环步进驱动，当前仍是单电机测试工程。
+当前阶段：Windows 编辑、WSL2 Ubuntu 22.04 软件仿真；尚无树莓派 4B。`407` 已替换上电转动例程，实现无执行器输出的安全链路台架固件、PD42封装和可选MPU6050驱动；未烧录、未完成物理验收。
 
 ## 从这里开始
 
@@ -10,6 +10,7 @@
 - [接口契约](docs/接口契约.md)：坐标、单位、串口版本和硬件资源。
 - [时间线与文档索引](docs/时间线与文档索引.md)：如何阅读历史资料。
 - [环境与验证记录](docs/环境与验证-2026-10-15.md)：本机配置、验证证据和限制。
+- [F407安全与台架联调](docs/F407安全与台架联调.md)：状态机、厂家封装、IMU、裸编码器预留和真实板卡联调顺序。
 
 ## 打开隔离 VS Code
 
@@ -27,6 +28,7 @@ VS Code 中 `Ctrl+Shift+B` 执行 Pi 构建测试；“终端 → 运行任务�
 
 ```powershell
 wsl -d Ubuntu-22.04 --cd D:\gongchuang -- bash tools/check-pi.sh
+wsl -d Ubuntu-22.04 --cd D:\gongchuang -- bash tools/check-f407.sh
 wsl -d Ubuntu-22.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 1
 wsl -d Ubuntu-22.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 2
 ```

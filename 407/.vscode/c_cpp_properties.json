@@ -8,6 +8,8 @@
                 "${workspaceFolder}/System",
                 "${workspaceFolder}/User",
                 "${workspaceFolder}/Hardware",
+                "${workspaceFolder}/Core",
+                "${workspaceFolder}/Board",
                 "D:/Keil5/ARM/ARMCC/include",
                 "D:/Keil5/ARM/ARMCC/include/rw"
             ],
