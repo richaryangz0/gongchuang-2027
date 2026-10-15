@@ -1,24 +1,47 @@
-# Build artifacts
+# Local tools, credentials, audit scratch files and backups
+.local/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Native and MCU build output
 build/
 bin/
 obj/
+Objects/
+Listings/
+Debug/
+Release/
 *.o
+*.d
+*.crf
+*.axf
 *.elf
-*.bin
 *.hex
+*.bin
 *.map
+*.lst
+*.lnp
+*.dep
+*.sct
+*.build_log.htm
+*.uvguix.*
+*.uvoptx
+*.bak
+*.tmp
+*.log
+*.lock
+compile_commands.json
 
-# Python
+# Python and OS caches
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 venv/
-
-# IDE / OS
-.vscode/
 .idea/
+.DS_Store
 Thumbs.db
 desktop.ini
-
-# Camera calibration captures (large binaries)
 calib_captures/

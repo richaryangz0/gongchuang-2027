@@ -1,0 +1,24 @@
+# Build artifacts
+build/
+bin/
+obj/
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Camera calibration captures (large binaries)
+calib_captures/
