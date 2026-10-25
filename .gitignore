@@ -28,6 +28,8 @@ Release/
 *.sct
 *.build_log.htm
 *.uvguix.*
+*.scvd
+**/MDK-ARM/**/*.htm
 *.uvoptx
 *.bak
 *.tmp

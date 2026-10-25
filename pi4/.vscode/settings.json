@@ -1,4 +1,5 @@
 {
   "files.encoding": "utf8",
-  "python.terminal.activateEnvironment": false
+  "python.terminal.activateEnvironment": false,
+  "cmake.sourceDirectory": "D:/gongchuang/pi4/Path Planning"
 }
