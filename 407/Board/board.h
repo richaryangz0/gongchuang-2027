@@ -18,7 +18,8 @@ uint16_t board_live_faults(void);
 int board_tx(const WireFrame *f);
 void board_watchdog_feed(void);
 MPU6050Bus board_imu_bus(void);
-/* Compiled adapter; bench main does not initialize CAN or call it. */
+/* Compiled CAN2 adapter: PB12=RX, PB13=TX. Bench main still does not
+ * initialize CAN or call it, so this change cannot move a real motor. */
 PD42Bus board_can_bus(void);
 int board_can_init(void);
 #endif

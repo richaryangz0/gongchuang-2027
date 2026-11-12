@@ -3,6 +3,8 @@
 #include "safety.h"
 #include <string.h>
 #define RX_SIZE 512u
+#define MOTOR_CAN CAN2
+#define MOTOR_CAN_FILTER_BANK 14u
 static volatile uint16_t rx_head, rx_tail, rx_fault;
 static uint8_t rx_buffer[RX_SIZE], tx_buffer[WIRE_MAX_FRAME];
 static uint32_t boot_id, tx_started_us;
@@ -280,20 +282,20 @@ static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     m.RTR = CAN_RTR_Data;
     m.DLC = n;
     memcpy(m.Data, p, n);
-    mb = CAN_Transmit(CAN1, &m);
+    mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
 static int can_poll(void *ctx, int mb) {
     uint8_t s;
     (void)ctx;
-    s = CAN_TransmitStatus(CAN1, (uint8_t)mb);
-    if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET || s == CAN_TxStatus_Failed)
+    s = CAN_TransmitStatus(MOTOR_CAN, (uint8_t)mb);
+    if (CAN_GetFlagStatus(MOTOR_CAN, CAN_FLAG_BOF) != RESET || s == CAN_TxStatus_Failed)
         return -1;
     return s == CAN_TxStatus_Ok ? 1 : 0;
 }
 static void can_abort(void *ctx, int mb) {
     (void)ctx;
-    CAN_CancelTransmit(CAN1, (uint8_t)mb);
+    CAN_CancelTransmit(MOTOR_CAN, (uint8_t)mb);
 }
 PD42Bus board_can_bus(void) {
     PD42Bus b;
@@ -310,9 +312,11 @@ int board_can_init(void) {
     RCC_GetClocksFreq(&clocks);
     if (clocks.PCLK1_Frequency != 42000000u)
         return 0;
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
-    gpio_af(GPIOA, GPIO_Pin_11 | GPIO_Pin_12, GPIO_AF_CAN1, 11, 12);
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
+    /* CAN2 uses PB12/PB13 so PA11/PA12 remain available to the core-board USB.
+     * bxCAN2 depends on the CAN1 clock and shares CAN1's filter registers. */
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1 | RCC_APB1Periph_CAN2, ENABLE);
+    gpio_af(GPIOB, GPIO_Pin_12 | GPIO_Pin_13, GPIO_AF_CAN2, 12, 13);
     CAN_StructInit(&c);
     c.CAN_Prescaler = 6;
     c.CAN_BS1 = CAN_BS1_10tq;
@@ -320,9 +324,12 @@ int board_can_init(void) {
     c.CAN_NART = ENABLE;
     c.CAN_ABOM = DISABLE;
     c.CAN_TXFP = ENABLE;
-    if (CAN_Init(CAN1, &c) != CAN_InitStatus_Success)
+    if (CAN_Init(MOTOR_CAN, &c) != CAN_InitStatus_Success)
         return 0;
+    CAN_SlaveStartBank(MOTOR_CAN_FILTER_BANK);
     memset(&f, 0, sizeof(f));
+    f.CAN_FilterNumber = MOTOR_CAN_FILTER_BANK;
+    f.CAN_FilterFIFOAssignment = CAN_Filter_FIFO0;
     f.CAN_FilterScale = CAN_FilterScale_32bit;
     f.CAN_FilterMode = CAN_FilterMode_IdMask;
     f.CAN_FilterActivation = ENABLE;
