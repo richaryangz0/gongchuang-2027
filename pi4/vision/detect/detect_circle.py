@@ -128,7 +128,7 @@ def annotate(img, hits, meta, expect=None):
     return vis
 
 
-def run_live(cap, still, meta, args, expect):
+def run_live(cap, still, meta, args, expect, intr=None):
     """连续检测预览：实时画圈 + 毫米坐标 + FPS。q/ESC 退出。"""
     import time
     t_prev = time.perf_counter()
@@ -149,6 +149,7 @@ def run_live(cap, still, meta, args, expect):
         now = time.perf_counter()
         dt = now - t_prev
         t_prev = now
+        frame, _ = geo.maybe_undistort(frame, meta, intr)
         if dt > 1e-6:
             fps = 0.9 * fps + 0.1 * (1.0 / dt)
 
@@ -207,6 +208,13 @@ def main():
     print("homography: %s" % hpath)
     print("  " + geo.describe(meta))
 
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1])
+
+    def und(im):
+        """H 若在去畸变图上标的，运行时必须先做同样的去畸变（否则 mm 整体偏且不报错）"""
+        return im if im is None else geo.maybe_undistort(im, meta, intr)[0]
+
     expect = None
     if args.expect:
         expect = tuple(float(t) for t in args.expect.replace(",", " ").split()[:2])
@@ -221,7 +229,7 @@ def main():
             cap, still = open_cam(args.index)
             if cap is None:
                 raise SystemExit("camera not opened; close other camera apps")
-        run_live(cap, still, meta, args, expect)
+        run_live(cap, still, meta, args, expect, intr)
         if cap is not None:
             cap.release()
         return
@@ -237,7 +245,7 @@ def main():
             raise SystemExit("camera not opened; close other camera apps")
         cap.release()
 
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(und(img), cv2.COLOR_BGR2GRAY)
     hits = detect(gray, meta, args.min_dia_mm, args.max_dia_mm, args.circ, args.polarity, retr=args.retr)
     print("")
     if not hits:

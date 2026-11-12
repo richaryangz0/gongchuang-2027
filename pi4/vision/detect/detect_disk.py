@@ -194,7 +194,15 @@ def main():
     print("homography: %s" % args.h)
     print("  " + geo.describe(meta))
 
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1])
+
+    def und(im):
+        """H 若在去畸变图上标的，运行时必须先做同样的去畸变（否则 mm 整体偏且不报错）"""
+        return im if im is None else geo.maybe_undistort(im, meta, intr)[0]
+
     def run(img, tag="img"):
+        img = und(img)
         d = detect_disk(img, meta, args.min_dia_mm, args.max_dia_mm, args.circ,
                         args.solidity, args.polarity, args.thr)
         print("")
@@ -231,6 +239,7 @@ def main():
             ok, frame = cap.read()
             if not ok:
                 continue
+            frame = und(frame)
             d = detect_disk(frame, meta, args.min_dia_mm, args.max_dia_mm, args.circ,
                             args.solidity, args.polarity, args.thr)
             vis = annotate(frame, d)

@@ -315,6 +315,15 @@ def main():
     else:
         print("WARN: 没有标定文件，只输出像素坐标")
 
+    intr = geo.load_intrinsics() if meta is not None else None
+    if meta is not None:
+        print("  " + geo.check_intrinsics(meta, intr)[1])
+
+    def und(im):
+        if im is None or meta is None:
+            return im
+        return geo.maybe_undistort(im, meta, intr)[0]
+
     def show_task(text):
         """解析并打印 4 组任务码；格式不对给 WARN（不影响二维码原文输出）。"""
         parsed, err = task_code.try_parse_task_code(text)
@@ -325,6 +334,7 @@ def main():
             print("  " + line)
 
     def once(img):
+        img = und(img)
         qr = detect_qr(img, meta, retry=not args.no_retry) if meta else None
         if meta:
             if qr is None:
@@ -373,6 +383,7 @@ def main():
         ok, frame = cap.read()
         if not ok:
             continue
+        frame = und(frame)
         i += 1
         if i % every == 0:
             text, pts, ms, lvl = decode_qr(frame, retry=not args.no_retry)

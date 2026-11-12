@@ -29,10 +29,14 @@ import datetime
 import math
 import os
 import queue
+import sys
 import threading
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import geo
 
 WANT_W, WANT_H = 1280, 720
 clicks = []            # [(u,v)] 角点
@@ -135,7 +139,25 @@ def main():
     ap.add_argument("--height-mm", type=float, default=300.0)
     ap.add_argument("--out", default=None)
     ap.add_argument("--save-png", default=None)
+    ap.add_argument("--intr", default=None,
+                    help="内参 yaml（默认自动用 config/camera_intrinsics.yaml，存在就启用）")
+    ap.add_argument("--no-intr", action="store_true",
+                    help="强制不去畸变（排查用；标完内参后不要用这个）")
     args = ap.parse_args()
+
+    # ---- 内参：有就去畸变，且写进 yaml，让运行时知道要同样处理 ----
+    intr = None
+    if not args.no_intr:
+        intr = geo.load_intrinsics(args.intr)
+        if intr is None:
+            print("[i] 没有内参文件（%s），按原始图标定"
+                  % (args.intr or geo.INTRINSICS_PATH))
+        else:
+            ok, msg = geo.check_intrinsics({"resolution": [WANT_W, WANT_H],
+                                            "undistort": True}, intr)
+            print("[intr] %s" % msg)
+            if not ok:
+                raise SystemExit("[内参校验失败] " + msg)
 
     # ---- 窗口出现前把参数问完 ----
     print("你画的参考长方形（用尺子量的实际尺寸）：")
@@ -177,6 +199,11 @@ def main():
                 return
         cap.release()
         cv2.destroyWindow("calib - live")
+
+    if intr is not None:
+        # 关键：角点必须在"去畸变后"的图上点，H 才能和运行时的帧对上
+        snap, _ = geo.maybe_undistort(snap, {"undistort": True}, intr)
+        print("[intr] 已去畸变，接下来的点选都在去畸变图上进行")
 
     cv2.namedWindow("calib", cv2.WINDOW_NORMAL)
     param = {"state": "corners"}
@@ -294,6 +321,11 @@ def main():
                  "PASS(<5mm)" if max(errs) < 5.0 else "FAIL(>=5mm)"))
     else:
         print("holdout       : none (no verification done!)")
+    if intr is None:
+        print("undistort     : off（原始图标定；有内参时建议重标）")
+    else:
+        print("undistort     : on（内参 RMS %.3f px, %s）"
+              % (float(intr.get("rms_px") or 0.0), intr.get("date")))
 
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    "config", "homography.yaml")
@@ -306,6 +338,10 @@ def main():
              "resolution: [%d, %d]" % (WANT_W, WANT_H),
              "h_calib_mm: %.1f" % height_mm,
              'date: "%s"' % datetime.date.today().isoformat(),
+             "undistort: %s" % ("true" if intr is not None else "false"),
+             "intr_rms_px: %s" % ("%.4f" % float(intr["rms_px"])
+                                  if intr and intr.get("rms_px") else "null"),
+             'intr_date: "%s"' % (intr.get("date") if intr else ""),
              "board_size_mm: [%.1f, %.1f]" % (rect_w, rect_h),
              "optical_axis: [%.2f, %.2f]" % (ox, oy),
              "reproj_mean_mm: %.3f" % float(err.mean()),

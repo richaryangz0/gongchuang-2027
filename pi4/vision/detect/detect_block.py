@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """detect_block.py -- 六色物块检测（圆柱，俯视是圆），输出板系 mm + 颜色编号 + 置信度
 
@@ -358,11 +358,19 @@ def main():
     print("homography: %s" % args.h)
     print("  " + geo.describe(meta))
 
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1])
+
+    def und(im):
+        """H 若在去畸变图上标的，运行时必须先做同样的去畸变（否则 mm 整体偏且不报错）"""
+        return im if im is None else geo.maybe_undistort(im, meta, intr)[0]
+
     extra = load_colors(args.colors) if args.colors else None
     if extra:
         print("colors profile: %s (%d 种颜色被覆盖)" % (args.colors, len(extra)))
 
     def run(img, title="out"):
+        img = und(img)
         blocks = detect_blocks(img, meta, args.min_area_mm2, args.max_area_mm2,
                                args.min_solidity, max_verts=args.max_verts,
                                min_purity=args.min_purity, min_circ=args.circ,
@@ -398,6 +406,7 @@ def main():
             ok, frame = cap.read()
             if not ok:
                 continue
+            frame = und(frame)
             frame_i += 1
             blocks = detect_blocks(frame, meta, args.min_area_mm2, args.max_area_mm2,
                                    args.min_solidity, max_verts=args.max_verts,
