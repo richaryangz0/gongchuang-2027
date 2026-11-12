@@ -239,6 +239,10 @@ def live_loop(args, sender):
     print("homography: %s" % args.h, file=sys.stderr)
     print("  " + geo.describe(meta), file=sys.stderr)
 
+    # 内参：H 若在去畸变图上标的，这里必须先做同样的去畸变，否则 mm 整体偏且不报错
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1], file=sys.stderr)
+
     # ---- 外参闸门：板系 -> 激光点车系（2026-11-05）----
     # 没有它，发出去的是"板系"却顶着"车系"的名字，下游看不出来。
     ext = None
@@ -290,6 +294,7 @@ def live_loop(args, sender):
             if not args._res_checked:
                 print("[分辨率] " + geo.require_resolution(meta, frame.shape), file=sys.stderr)
                 args._res_checked = True
+            frame, _ = geo.maybe_undistort(frame, meta, intr)
 
             # 相机/录像按 hz 采样；单张图只跑一次
             if args.image or now >= next_t:

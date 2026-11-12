@@ -18,6 +18,13 @@ venv/
 *.bak
 *.orig
 
+# ---- 测试产物（每次跑 tests/test_*.py 都会重新生成）----
+tests/_*.png
+
+# ---- 本机编辑器配置：settings.json 写死了本机解释器绝对路径 ----
+#      tasks.json 可移植（用 ${env:LOCALAPPDATA}），要提交
+.vscode/settings.json
+
 # ---- 说明 ----
 # 要存档的：*.py, *.md, config/*.yaml（标定结果很小且重要）
 # 不要存档的：录像、原始标定照片、检测输出图

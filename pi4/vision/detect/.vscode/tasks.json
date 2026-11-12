@@ -1,0 +1,66 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "视觉: 相机预览（只拍不检测）",
+      "detail": "tools/cam_view.py --index 1 —— 看画面。s 存单张、b 连拍",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}\\camenv\\Scripts\\python.exe",
+      "args": ["tools/cam_view.py", "--index", "1"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true },
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "视觉: 圆环实时（径向法，印刷环板推荐）",
+      "detail": "detect_ring.py --index 1 --live --method radial —— 2026-11-12 场地实测新增，断线免疫",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}\\camenv\\Scripts\\python.exe",
+      "args": ["detect_ring.py", "--index", "1", "--live", "--method", "radial"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true }
+    },
+    {
+      "label": "视觉: 物料实时（detect_block）",
+      "detail": "detect_block.py --index 1 --live",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}\\camenv\\Scripts\\python.exe",
+      "args": ["detect_block.py", "--index", "1", "--live"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true }
+    },
+    {
+      "label": "视觉: 圆盘实时（detect_disk）",
+      "detail": "detect_disk.py --index 1 --live",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}\\camenv\\Scripts\\python.exe",
+      "args": ["detect_disk.py", "--index", "1", "--live"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true }
+    },
+    {
+      "label": "视觉: 二维码实时（detect_qr）",
+      "detail": "detect_qr.py --index 1 --live --every 5",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}\\camenv\\Scripts\\python.exe",
+      "args": ["detect_qr.py", "--index", "1", "--live", "--every", "5"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true }
+    },
+    {
+      "label": "视觉: 自检（跑全部 tests/test_*.py）",
+      "detail": "逐个跑合成测试，任一失败会在输出里打印 Traceback",
+      "type": "shell",
+      "command": "Get-ChildItem tests\\test_*.py | ForEach-Object { Write-Host \"--- $($_.Name) ---\"; & \"$env:LOCALAPPDATA\\camenv\\Scripts\\python.exe\" $_.FullName }",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "focus": true }
+    }
+
+  ]
+}

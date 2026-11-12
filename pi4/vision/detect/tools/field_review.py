@@ -179,6 +179,8 @@ def main():
     if not os.path.exists(args.h):
         raise SystemExit("no homography: %s（先跑 calib_h.py --out ...）" % args.h)
     meta = geo.load_homography(args.h)
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1])
 
     files = []
     for dp, dns, fns in os.walk(args.dir):
@@ -211,6 +213,7 @@ def main():
         if img is None:
             print("%-22s %-6s   读不到" % (name[:22], "-"))
             continue
+        img, _ = geo.maybe_undistort(img, meta, intr)
         kind = args.kind
         if kind == "auto":
             base = name.lower()

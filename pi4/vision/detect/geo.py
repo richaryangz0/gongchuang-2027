@@ -15,8 +15,13 @@
 """
 import ast
 import math
+import os
 
 import numpy as np
+
+# 约定的内参文件位置（calib_intr.py 的默认 -out 就是这里）
+INTRINSICS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "config", "camera_intrinsics.yaml")
 
 
 def _parse_scalar(text):
@@ -73,6 +78,84 @@ def load_homography(path):
         raise ValueError("H 矩阵不完整（需要 3 行），文件: %s" % path)
     meta["H"] = np.array(rows, np.float64)
     return meta
+
+
+def load_intrinsics(path=None):
+    """读 calib_intr.py 生成的 camera_intrinsics.yaml（不依赖 PyYAML）。
+
+    返回 dict：K 3x3 / D 5 个 / resolution / rms_px / date / path；文件不存在返回 None
+    （调用方决定是"没有内参也能跑"还是"必须硬停"）。
+    """
+    path = path or INTRINSICS_PATH
+    if not os.path.exists(path):
+        return None
+    raw = _read_minimal_yaml(path)
+    rows = raw.pop("_rows", [])
+    if len(rows) != 3:
+        raise ValueError("内参 K 不完整（需要 3 行），文件: %s" % path)
+    D = raw.get("D")
+    if D is None:
+        raise ValueError("内参文件缺 D（畸变系数），文件: %s" % path)
+    return {
+        "K": np.array(rows, np.float64),
+        "D": np.array(D, np.float64).reshape(-1, 1),
+        "resolution": raw.get("resolution"),
+        "rms_px": raw.get("rms_px"),
+        "date": raw.get("date"),
+        "board": raw.get("board"),
+        "path": path,
+    }
+
+
+def undistort_frame(frame, intr):
+    """按内参去畸变。intr 为 None 时原样返回（保持"没有内参也能跑"）。"""
+    if intr is None:
+        return frame
+    import cv2  # 只有真要算的时候才依赖 cv2，纯几何测试不需要
+    return cv2.undistort(frame, intr["K"], intr["D"])
+
+
+def check_intrinsics(meta, intr, frame_shape=None):
+    """H 与内参是否配套。返回 (ok, msg)。
+
+    为什么要校验：H 若是在"去畸变后的图"上标的，而运行时拿原始帧去乘 H，
+    mm 会整体偏，而且**不报错**——这是最难查的一类 bug（同 check_resolution 的动机）。
+    """
+    wants = bool(meta.get("undistort"))
+    if not wants:
+        return True, "H 是在原始图上标的（不做去畸变）"
+    if intr is None:
+        return False, ("H 记录 undistort: true，但找不到内参文件 %s："
+                       "运行时不能跳过去畸变" % INTRINSICS_PATH)
+    hres = meta.get("resolution")
+    ires = intr.get("resolution")
+    if hres and ires and [int(v) for v in hres] != [int(v) for v in ires]:
+        return False, ("H 分辨率 %s ≠ 内参分辨率 %s：换分辨率后两者都要重标"
+                       % (hres, ires))
+    if frame_shape is not None and ires:
+        fh, fw = int(frame_shape[0]), int(frame_shape[1])
+        if (fw, fh) != (int(ires[0]), int(ires[1])):
+            return False, ("帧 %dx%d ≠ 内参分辨率 %s" % (fw, fh, ires))
+    return True, ("去畸变已启用（内参 RMS %.3f px, %s）"
+                  % (float(intr.get("rms_px") or 0.0), intr.get("date")))
+
+
+def require_intrinsics(meta, intr, frame_shape=None):
+    """check_intrinsics 的抛异常版本。"""
+    ok, msg = check_intrinsics(meta, intr, frame_shape)
+    if not ok:
+        raise SystemExit("[内参校验失败] " + msg)
+    return msg
+
+
+def maybe_undistort(frame, meta, intr):
+    """按 H 的记录决定要不要去畸变。返回 (frame, applied)。"""
+    if not meta.get("undistort"):
+        return frame, False
+    if intr is None:
+        raise SystemExit("[内参校验失败] H 记录 undistort: true，但没读到内参文件。"
+                         "用 --intr 指定，或重标一个不做去畸变的 H。")
+    return undistort_frame(frame, intr), True
 
 
 def load_extrinsics(path):

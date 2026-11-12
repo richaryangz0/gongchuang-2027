@@ -570,6 +570,13 @@ def main():
     print("homography: %s" % args.h)
     print("  " + geo.describe(meta))
 
+    intr = geo.load_intrinsics()
+    print("  " + geo.check_intrinsics(meta, intr)[1])
+
+    def und(im):
+        """H 若在去畸变图上标的，运行时必须先做同样的去畸变（否则 mm 整体偏且不报错）"""
+        return im if im is None else geo.maybe_undistort(im, meta, intr)[0]
+
     diam = None
     if args.diameters and args.diameters.lower() not in ("off", "none", ""):
         diam = tuple(float(x) for x in args.diameters.replace(" ", "").split(",") if x)
@@ -581,6 +588,7 @@ def main():
 
     def run_one(img):
         geo.require_resolution(meta, img.shape)     # 帧尺寸 != H 标定分辨率 -> 直接停
+        img = und(img)
         rings = detect_rings(img, meta, args.min_dia_mm, args.max_dia_mm,
                              args.circ, args.thr, args.closed, thr_mode=args.thr_mode,
                              diameters_mm=diam, diameter_tol_mm=args.diameters_tol,
@@ -616,6 +624,7 @@ def main():
             if not checked[0]:
                 geo.require_resolution(meta, frame.shape)
                 checked[0] = True
+            frame = und(frame)
             rings = detect_rings(frame, meta, args.min_dia_mm, args.max_dia_mm,
                                  args.circ, args.thr, args.closed,
                                  diameters_mm=diam, diameter_tol_mm=args.diameters_tol,
