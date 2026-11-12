@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi4 planner (C++ vision_main, listens on obs port)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/pi4
+# 观测端口必须与 vision.service 的 OBS_PORT 一致
+ExecStart=/home/ubuntu/pi4/build/vision_main --device /dev/ttyACM0 --mode idle --obs-port 6000 --time 86400
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

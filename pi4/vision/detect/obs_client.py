@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""obs_client.py -- 视觉观测客户端（Python 视觉进程 -> C++ 规划进程）
+
+角色：C++ 侧 listen 127.0.0.1:<port>，本脚本 connect 上去，按行发观测。
+
+用法:
+    # 1) 假数据自检链路（不需要相机/图片）
+    python3 obs_client.py --demo --seconds 10
+    python3 obs_client.py --demo --dry-run            # 只打印不发送
+
+    # 2) 单张图片跑真检测器（验证"检测 -> 观测行"）
+    python3 obs_client.py --image out/disk.png --source disk --h config/homography.yaml
+
+    # 3) 相机实时（真正上场时的形态）
+    python3 obs_client.py --index 1 --source all --h config/homography.yaml
+    python3 obs_client.py --index 0 --source qr --qr-every 10 --h config/homography.yaml
+
+    # 4) 录像回放（离线调参/回归）
+    python3 obs_client.py --video data/real/w1.avi --source ring --h config/homography.yaml
+
+行格式（与 C++ include/vision/obs.h 逐字节一致）:
+    disk     <t> <dx> <dy> <conf>
+    block    <t> <color> <dx> <dy> <conf>
+    ring     <t> <station> <idx> <dx> <dy> <conf>      station: c=粗加工 s=暂存
+    landmark <t> <id> <dx> <dy> <conf>
+    qr       <t> <text>
+    lost     <t> <what>
+
+纪律:
+    * t = time.monotonic()（发送端单调时钟，C++ 用它和位姿对齐）
+    * 坐标 = 激光点车体系 mm。板系 -> 车系走 config/extrinsics.yaml（phi/t/h）；
+      **measured: false 时拒绝发车系坐标**，--allow-placeholder-extrinsic 只做链路调试。
+      --phi/--tx/--ty 可临时覆盖（给了数就视为已实测）
+    * 帧尺寸必须 = homography 的 resolution，否则立刻退出（不带病算 mm）
+    * 环号按标称外径表（53/58/65/75/85/95 mm）定号；idx=0（对不上表）不发；
+      --max-ring-idx 默认 6（协议 2026-11-05 起放宽到 1..6，见 tests/fixtures/obs_lines.txt）
+    * 只发观测，不发位姿、不发控制量
+    * 断线 1 s 重连；对端没起来也不崩
+"""
+import argparse
+import math
+import os
+import socket
+import sys
+import time
+
+import cv2
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import task_code  # noqa: E402
+
+# 六色编号（与任务码一致）
+COLOR_NAMES = {1: "red", 2: "yellow", 3: "blue", 4: "green", 5: "black", 6: "lblue"}
+
+
+# ---------------------------------------------------------------- 行格式
+
+
+def fmt_disk(t, dx, dy, conf):
+    return "disk %.3f %.2f %.2f %.3f" % (t, dx, dy, conf)
+
+
+def fmt_block(t, color, dx, dy, conf):
+    return "block %.3f %d %.2f %.2f %.3f" % (t, color, dx, dy, conf)
+
+
+def fmt_ring(t, station, idx, dx, dy, conf):
+    st = "s" if str(station).lower() in ("s", "1") else "c"
+    return "ring %.3f %s %d %.2f %.2f %.3f" % (t, st, idx, dx, dy, conf)
+
+
+def fmt_landmark(t, lid, dx, dy, conf):
+    return "landmark %.3f %d %.2f %.2f %.3f" % (t, lid, dx, dy, conf)
+
+
+def fmt_qr(t, text):
+    return "qr %.3f %s" % (t, text)
+
+
+def fmt_lost(t, what):
+    return "lost %.3f %s" % (t, what)
+
+
+# ---------------------------------------------------------------- 连接
+
+
+def connect(host, port, timeout=1.0):
+    s = socket.create_connection((host, port), timeout=timeout)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return s
+
+
+class Sender:
+    """带自动重连的行发送器；dry_run 只打印。"""
+
+    def __init__(self, host, port, dry_run=False, verbose=True):
+        self.host, self.port = host, port
+        self.dry_run = dry_run
+        self.sock = None
+        self.sent = 0
+        self.verbose = verbose
+        self.last_conn_try = 0.0
+
+    def _try_connect(self):
+        now = time.monotonic()
+        if now - self.last_conn_try < 1.0:      # 1 s 重连间隔
+            return False
+        self.last_conn_try = now
+        try:
+            self.sock = connect(self.host, self.port)
+            if self.verbose:
+                print("connected %s:%d" % (self.host, self.port), file=sys.stderr)
+            return True
+        except OSError as e:
+            if self.verbose:
+                print("connect 失败(%s)，1 s 后重试" % e, file=sys.stderr)
+            self.sock = None
+            return False
+
+    def send(self, line):
+        if self.dry_run:
+            print(line)
+            self.sent += 1
+            return True
+        if self.sock is None and not self._try_connect():
+            return False
+        try:
+            self.sock.sendall((line + "\n").encode("utf-8"))
+            self.sent += 1
+            return True
+        except OSError as e:
+            if self.verbose:
+                print("send 失败(%s)，重连" % e, file=sys.stderr)
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            return False
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+
+# ---------------------------------------------------------------- 假数据
+
+
+def demo_lines(t0):
+    """按时间生成一串假观测：盘心圆周运动 + 三色物块 + 两工位圆环 + 偶发 lost/坏行。"""
+    out = []
+    n = int((time.monotonic() - t0) * 1000)
+    t = time.monotonic()
+
+    ang = (t - t0) * math.pi
+    out.append(fmt_disk(t, 120.0 * math.cos(ang), 120.0 * math.sin(ang), 0.95))
+
+    if n % 300 < 33:
+        c = (n // 300) % 6 + 1
+        out.append(fmt_block(t, c, 210.0 - 5.0 * (n % 7), -15.5, 0.88))
+    if n % 500 < 33:
+        st = "s" if (n // 500) % 2 else "c"
+        out.append(fmt_ring(t, st, (n // 500) % 3 + 1, 100.0, 20.0, 0.80))
+    if n % 700 < 33:
+        out.append(fmt_landmark(t, 3, 0.0, 0.0, 0.99))
+    if 2000 <= n < 2100:
+        out.append(fmt_qr(t, "452+321+254+312"))
+    if n % 1000 < 33:
+        out.append(fmt_lost(t, "ring"))
+    if 3000 <= n < 3033:
+        out.append("disk 1.0 2.0")
+    return out
+
+
+# ---------------------------------------------------------------- 真检测器
+
+
+def _to_car(meta, geo_mod, bx, by, phi, tx, ty):
+    """板系 -> 激光点车系（2D 刚体）。装车前 φ/t=0 只是占位。"""
+    x, y = geo_mod.board_to_car((bx, by), phi, (tx, ty))
+    return x, y
+
+
+def open_source(args):
+    """返回 (next_frame, close_fn, source_name)。next_frame() -> (ok, frame)"""
+    if args.video:
+        cap = cv2.VideoCapture(args.video)
+        if not cap.isOpened():
+            raise SystemExit("打不开录像: %s" % args.video)
+        return (lambda: cap.read()), cap.release, "video:%s" % args.video
+
+    if args.image:
+        img = cv2.imdecode(np_fromfile(args.image), cv2.IMREAD_COLOR)
+        if img is None:
+            raise SystemExit("读不到图片: %s" % args.image)
+        state = {"done": False}
+
+        def one():
+            if state["done"]:
+                return False, None
+            state["done"] = True
+            return True, img
+        return one, (lambda: None), "image:%s" % args.image
+
+    be = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_V4L2
+    params = [cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"),
+              cv2.CAP_PROP_FRAME_WIDTH, 1280, cv2.CAP_PROP_FRAME_HEIGHT, 720,
+              cv2.CAP_PROP_FPS, 30]
+    try:
+        cap = cv2.VideoCapture(args.index, be, params)
+    except TypeError:
+        cap = cv2.VideoCapture(args.index, be)
+    if not cap.isOpened():
+        raise SystemExit("相机打不开（index=%d）；换个 --index 或关掉占用它的程序" % args.index)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return (lambda: cap.read()), cap.release, "camera:%d" % args.index
+
+
+def np_fromfile(path):
+    import numpy as np
+    return np.fromfile(path, dtype=np.uint8)
+
+
+def live_loop(args, sender):
+    import geo
+    import detect_disk
+    import detect_ring
+    import detect_block
+    import detect_qr
+
+    meta = geo.load_homography(args.h)
+    print("homography: %s" % args.h, file=sys.stderr)
+    print("  " + geo.describe(meta), file=sys.stderr)
+
+    # ---- 外参闸门：板系 -> 激光点车系（2026-11-05）----
+    # 没有它，发出去的是"板系"却顶着"车系"的名字，下游看不出来。
+    ext = None
+    if args.extrinsics and os.path.exists(args.extrinsics):
+        ext = geo.load_extrinsics(args.extrinsics)
+    elif args.extrinsics:
+        print("WARN: 外参文件不存在 %s" % args.extrinsics, file=sys.stderr)
+    if any(v is not None for v in (args.phi, args.tx, args.ty)):
+        ext = dict(ext or {"h_mm": None, "h_calib_mm": None, "path": "命令行"},
+                   phi_rad=0.0 if args.phi is None else args.phi,
+                   tx_mm=0.0 if args.tx is None else args.tx,
+                   ty_mm=0.0 if args.ty is None else args.ty,
+                   measured=True)
+    allow_ph = args.allow_placeholder_extrinsic or args.dry_run
+    ok, msg = geo.require_extrinsics(ext, allow_placeholder=allow_ph)
+    print("外参: " + msg + ("  [dry-run]" if args.dry_run else ""), file=sys.stderr)
+    if not ok:
+        raise SystemExit("[外参闸门] " + msg)
+    phi = ext.get("phi_rad", 0.0) if ext else 0.0
+    tx = ext.get("tx_mm", 0.0) if ext else 0.0
+    ty = ext.get("ty_mm", 0.0) if ext else 0.0
+
+    sources = {"all": ("disk", "ring", "block", "qr")}.get(args.source, (args.source,))
+    next_frame, close_fn, name = open_source(args)
+    print("source: %s   detectors: %s  hz<=%.0f" % (name, ",".join(sources), args.hz), file=sys.stderr)
+
+    # 单张图只有一帧，没有"多帧投票"可言：直接采用
+    voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
+    last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr")}
+    lost_emitted = {k: 0.0 for k in last_seen}
+    t0 = time.monotonic()
+    frames = 0
+    period = 1.0 / max(args.hz, 1.0)
+    next_t = t0
+
+    try:
+        while True:
+            ok, frame = next_frame()
+            if not ok:
+                break
+            frames += 1
+            now = time.monotonic()
+            if args.seconds > 0 and now - t0 >= args.seconds:
+                break
+            if frame is None:
+                continue
+
+            # 帧尺寸守卫：只在第一帧做一次（相机协商成别的分辨率 = mm 全错且不报错）
+            if not args._res_checked:
+                print("[分辨率] " + geo.require_resolution(meta, frame.shape), file=sys.stderr)
+                args._res_checked = True
+
+            # 相机/录像按 hz 采样；单张图只跑一次
+            if args.image or now >= next_t:
+                next_t = max(next_t + period, now)
+                t = time.monotonic()
+
+                if "disk" in sources:
+                    d = detect_disk.detect_disk(frame, meta, polarity=args.disk_polarity)
+                    if d is not None and d.conf >= args.conf_min:
+                        x, y = _to_car(meta, geo, d.cx_mm, d.cy_mm, phi, tx, ty)
+                        sender.send(fmt_disk(t, x, y, d.conf))
+                        last_seen["disk"] = t
+
+                if "block" in sources:
+                    for b in detect_block.detect_blocks(frame, meta):
+                        if b.conf < args.conf_min:
+                            continue
+                        x, y = _to_car(meta, geo, b.cx_mm, b.cy_mm, phi, tx, ty)
+                        sender.send(fmt_block(t, b.cid, x, y, b.conf))
+                        last_seen["block"] = t
+
+                if "ring" in sources:
+                    # 环号按标称外径表定号（漏检不串号）；idx=0 = 对不上表 -> 不发
+                    for r in detect_ring.detect_rings(frame, meta,
+                                                      diameters_mm=args._ring_diam,
+                                                      diameter_tol_mm=args.diameters_tol):
+                        if r.conf < args.conf_min:
+                            continue
+                        if r.idx == 0:
+                            if not args._ring_warned:
+                                args._ring_warned = True
+                                print("WARN: 检出环半径对不上标称外径表 %s mm，已丢弃"
+                                      "（查 H 尺度 / 相机高度 / 打印尺寸）"
+                                      % (args.ring_diameters,), file=sys.stderr)
+                            continue
+                        if r.idx > args.max_ring_idx:
+                            if not args._ring_warned2:
+                                args._ring_warned2 = True
+                                print("WARN: 环号 %d > --max-ring-idx %d，已丢弃"
+                                      % (r.idx, args.max_ring_idx), file=sys.stderr)
+                            continue
+                        x, y = _to_car(meta, geo, r.cx_mm, r.cy_mm, phi, tx, ty)
+                        sender.send(fmt_ring(t, args.station, r.idx, x, y, r.conf))
+                        last_seen["ring"] = t
+
+                qr_every = 1 if args.image else max(args.qr_every, 1)
+                if "qr" in sources and frames % qr_every == 0:
+                    q = detect_qr.detect_qr(frame, meta)
+                    stable = voter.push(q.text if q else "")
+                    if stable:
+                        sender.send(fmt_qr(t, stable))
+                        last_seen["qr"] = t
+                        if stable != getattr(args, "_qr_last", None):
+                            args._qr_last = stable
+                            parsed, err = task_code.try_parse_task_code(stable)
+                            if parsed is None:
+                                print("WARN: 任务码格式不对 %r -> %s" % (stable, err),
+                                      file=sys.stderr)
+                            else:
+                                print("task: " + task_code.canonical(parsed)
+                                      + "  (4 组已解析)", file=sys.stderr)
+
+                # 心跳：某类超过 lost-timeout 没新观测 -> 发一条 lost
+                for k, seen in last_seen.items():
+                    if k not in sources:
+                        continue
+                    if seen == 0.0 and now - t0 < args.lost_timeout:
+                        continue
+                    if now - max(seen, t0) >= args.lost_timeout and \
+                       now - lost_emitted[k] >= args.lost_timeout:
+                        lost_emitted[k] = now
+                        sender.send(fmt_lost(t, k))
+
+            if args.image:
+                break
+            time.sleep(0.002)
+    finally:
+        close_fn()
+        sender.close()
+
+    print("done: frames=%d 发出 %d 行" % (frames, sender.sent), file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------- 主入口
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=6000)
+    ap.add_argument("--seconds", type=float, default=10.0, help="0=不限")
+    ap.add_argument("--hz", type=float, default=30.0, help="检测频率上限")
+    ap.add_argument("--dry-run", action="store_true", help="只打印，不连服务器")
+
+    ap.add_argument("--demo", action="store_true", help="发假数据（自检链路）")
+
+    ap.add_argument("--source", default="disk",
+                    choices=["disk", "ring", "block", "qr", "all"], help="跑哪个检测器")
+    ap.add_argument("--image", default=None, help="单张图片（跑一次就退出）")
+    ap.add_argument("--video", default=None, help="录像文件")
+    ap.add_argument("--index", type=int, default=1, help="相机索引（Windows 本机常为 1）")
+    ap.add_argument("--h", default=os.path.join(HERE, "config", "homography.yaml"))
+    ap.add_argument("--extrinsics", default=os.path.join(HERE, "config", "extrinsics.yaml"),
+                    help="板系->激光点车系外参（phi/t/h）；缺文件或无实测则拒绝发车系")
+
+    # 临时覆盖外参：给了数就视为已实测。平时请改 config/extrinsics.yaml（有注释和实测步骤）
+    ap.add_argument("--phi", type=float, default=None, help="覆盖 phi (rad)")
+    ap.add_argument("--tx", type=float, default=None, help="覆盖 tx (mm)")
+    ap.add_argument("--ty", type=float, default=None, help="覆盖 ty (mm)")
+    ap.add_argument("--allow-placeholder-extrinsic", action="store_true",
+                    help="外参未实测也照发（板系冒充车系，只允许链路调试）")
+
+    ap.add_argument("--station", default="c", help="ring 的工位：c=粗加工 s=暂存")
+    ap.add_argument("--conf-min", type=float, default=0.35, help="低于该置信度不发")
+    ap.add_argument("--lost-timeout", type=float, default=1.0, help="多久没观测就发 lost")
+    ap.add_argument("--qr-every", type=int, default=10, help="每 N 帧解一次 QR")
+    ap.add_argument("--qr-n", type=int, default=5)
+    ap.add_argument("--qr-k", type=int, default=3)
+    ap.add_argument("--disk-polarity", default="dark", choices=["dark", "bright"])
+    ap.add_argument("--ring-diameters", default="53,58,65,75,85,95",
+                    help="标称环外径 mm（逗号分隔，序=环号 1..N）；off=按检出顺序排名")
+    ap.add_argument("--diameters-tol", type=float, default=2.5,
+                    help="检出半径与标称值的最大允许偏差 mm")
+    ap.add_argument("--max-ring-idx", type=int, default=6,
+                    help="协议允许的最大环号（2026-11-05 起 1..6，见 tests/fixtures/obs_lines.txt）")
+    args = ap.parse_args()
+    args._ring_warned = False
+    args._ring_warned2 = False
+    args._res_checked = False
+    args._ring_diam = None
+    if args.ring_diameters and args.ring_diameters.lower() not in ("off", "none", ""):
+        args._ring_diam = tuple(float(x) for x in args.ring_diameters.replace(" ", "").split(",")
+                                if x)
+
+    if args.demo:
+        sender = Sender(args.host, args.port, args.dry_run)
+        print("obs_client: demo %s:%d  %.1f s  %.0f Hz  dry_run=%s"
+              % (args.host, args.port, args.seconds, args.hz, args.dry_run), file=sys.stderr)
+        t0 = time.monotonic()
+        period = 1.0 / max(args.hz, 1.0)
+        next_t = t0
+        while True:
+            now = time.monotonic()
+            if args.seconds > 0 and now - t0 >= args.seconds:
+                break
+            if now < next_t:
+                time.sleep(min(next_t - now, 0.005))
+                continue
+            next_t += period
+            for line in demo_lines(t0):
+                sender.send(line)
+        sender.close()
+        print("done: 发出 %d 行" % sender.sent, file=sys.stderr)
+        return 0
+
+    sender = Sender(args.host, args.port, args.dry_run)
+    return live_loop(args, sender)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

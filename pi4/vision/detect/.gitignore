@@ -1,0 +1,23 @@
+# ---- 数据与产物：不进存档（体积大、可重生成）----
+data/
+out/
+records/raw/
+*.avi
+*.mp4
+*.bag
+
+# ---- Python 缓存 ----
+__pycache__/
+.venv/
+venv/
+*.py[cod]
+.pytest_cache/
+
+# ---- 临时文件 ----
+.tmp/
+*.bak
+*.orig
+
+# ---- 说明 ----
+# 要存档的：*.py, *.md, config/*.yaml（标定结果很小且重要）
+# 不要存档的：录像、原始标定照片、检测输出图

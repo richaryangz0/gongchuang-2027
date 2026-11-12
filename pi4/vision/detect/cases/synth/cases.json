@@ -1,0 +1,160 @@
+{
+  "H": [
+    [
+      0.3247,
+      0.0,
+      -32.47
+    ],
+    [
+      0.0,
+      -0.3247,
+      201.314
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "resolution": [
+    1280,
+    720
+  ],
+  "cases": [
+    {
+      "name": "ring_single",
+      "kind": "ring",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\ring_single.png",
+      "expect": [
+        {
+          "idx": 1,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 40.0
+        }
+      ]
+    },
+    {
+      "name": "ring_six",
+      "kind": "ring",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\ring_six.png",
+      "expect": [
+        {
+          "idx": 1,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 20.0
+        },
+        {
+          "idx": 2,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 35.0
+        },
+        {
+          "idx": 3,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 50.0
+        },
+        {
+          "idx": 4,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 65.0
+        },
+        {
+          "idx": 5,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 80.0
+        },
+        {
+          "idx": 6,
+          "x": 200.0,
+          "y": 100.0,
+          "r": 95.0
+        }
+      ]
+    },
+    {
+      "name": "ring_empty",
+      "kind": "ring",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\ring_empty.png",
+      "expect": []
+    },
+    {
+      "name": "block_six",
+      "kind": "block",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\block_six.png",
+      "expect": [
+        {
+          "cid": 1,
+          "x": 60.0,
+          "y": 120.0
+        },
+        {
+          "cid": 2,
+          "x": 120.0,
+          "y": 120.0
+        },
+        {
+          "cid": 3,
+          "x": 180.0,
+          "y": 120.0
+        },
+        {
+          "cid": 4,
+          "x": 240.0,
+          "y": 120.0
+        },
+        {
+          "cid": 5,
+          "x": 60.0,
+          "y": 60.0
+        },
+        {
+          "cid": 6,
+          "x": 120.0,
+          "y": 60.0
+        }
+      ]
+    },
+    {
+      "name": "block_empty",
+      "kind": "block",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\block_empty.png",
+      "expect": []
+    },
+    {
+      "name": "disk_single",
+      "kind": "disk",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\disk_single.png",
+      "expect": [
+        {
+          "x": 200.0,
+          "y": 100.0,
+          "r": 60.0
+        }
+      ]
+    },
+    {
+      "name": "disk_empty",
+      "kind": "disk",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\disk_empty.png",
+      "expect": []
+    },
+    {
+      "name": "qr_clean",
+      "kind": "qr",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\qr_clean.png",
+      "expect_text": "452+321+254+312"
+    },
+    {
+      "name": "qr_empty",
+      "kind": "qr",
+      "image": "E:\\dsh\\共创\\vision\\cases\\synth\\qr_empty.png",
+      "expect_text": null
+    }
+  ]
+}

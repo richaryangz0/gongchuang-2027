@@ -1,0 +1,103 @@
+# vision —— 视觉工具（zch，2026-10-27）
+
+> 下一步的执行单（今天/本周做什么、验收口径、文档地图）见 `../视觉_现在做什么_2026-10-27.md`。
+
+组长的 `pi4/vision` 只有文档和三个半成品脚本；这里是**能跑通"像素 → 毫米"的实现**，
+目前阶段：单相机、标定板系坐标，未装车、未接外参。
+
+## 文件
+
+| 文件 | 作用 | 状态 |
+|---|---|---|
+| `calib_intr.py` | 内参标定（棋盘格 / 非对称圆点 / ChArUco）：实拍、检出预览、RMS、FOV 与各高度覆盖范围 | 可用（合成自检 `tests/test_calib_intr.py`） |
+| `tools/make_intr_board.py` | 生成 A4 内参板（棋盘格 + 100 mm 标尺，600 dpi 1-bit，PDF/PNG） | 可用；`print/intr_chessboard_9x6_20mm_A4.pdf` 已生成 |
+| `tools/field_review.py` | 场地实拍批量体检：数量 / 环号 / 半径尺度 scale / 耗时 + 失败图（真值从文件名读） | 可用（2026-11-12 加；流程见 `../视觉_场地实测_2026-11-12.md`） |
+| `measure_fov.py` | 用尺子量视场：mm/像素 + 视场尺寸 + 高度换算表 | 可用 |
+| `calib_h.py` | 单应标定（方案 B，决策 #52）：四角点选 → H → holdout 误差验收 | 可用，实测 2.0 mm |
+| `geo.py` | 坐标换算模块：读 H、像素→板系 mm、板系→车系（2D 刚体） | 可用；外参未填 |
+| `detect_circle.py` | 圆形检测 → 板系毫米坐标 + 半径；支持 `--live` 实时预览 | 可用 |
+| `detect_ring.py` | 圆环板：`--method contour`（默认，闭合厚环）/ `--method radial`（印刷同心环板，细线断线；按半径比值定环号，不依赖 H 精度） | 可用（radial 2026-11-12 加） |
+| `camera.py` | 取图（MJPG 1280×720），录像/存图 | 可用 |
+| `replay.py` | 回放录像 | 可用 |
+| `config/homography.yaml` | 标定结果（H + 分辨率 + 高度 + holdout 误差） | **临时**，见下 |
+| `records/` | 实测记录（条件、数据、结论、复盘） | 持续写 |
+
+依赖：**只用 opencv + numpy**，不需要 PyYAML（yaml 读写是自己实现的，方便在没网的机器上跑）。
+
+## 怎么跑（Windows，相机 python 必须在 ASCII 路径）
+
+```powershell
+# 相机用的解释器（路径含中文的 venv 打不开 UVC 相机，见 相机上手_DCXGW10.md 第 5 节）
+$py = "$env:LOCALAPPDATA\camenv\Scripts\python.exe"
+
+# 1) 量视场
+& $py measure_fov.py --index 1
+
+# 2) 标定（先画 200x150 mm 长方形，四角点选）
+& $py calib_h.py --index 1
+
+# 2.5) 内参（棋盘格 9x6 / 格边 25mm；先 --preview 确认每张都检到）
+& $py calib_intr.py --capture out/intr_imgs --index 1 --board chessboard:9x6
+& $py calib_intr.py --dir out/intr_imgs --board chessboard:9x6 --square 25 --preview
+& $py calib_intr.py --dir out/intr_imgs --board chessboard:9x6 --square 25
+
+# 3) 检测圆并输出毫米
+& $py detect_circle.py --index 1 --live
+```
+
+## 实测数据（2026-10-27）
+
+| 项 | 值 | 条件 |
+|---|---|---|
+| 视场 | 415.6 × 233.8 mm | 1280×720，300 mm 高，0.3247 mm/px |
+| 水平视角 | ≈69° | 由上反推 |
+| 单应标定 holdout | 平均 2.00 mm，最大 3.63 mm（3 点） | 200×150 mm 纸，300 mm 高 |
+| 圆检测数学 | 合成环板 6 环，圆心误差 < 0.01 mm，半径全对 | 合成图，非真机 |
+
+## 内参（2026-11-11 起先做这个：组长定"先内参，H/外参后面再改"）
+
+- 内参只跟**相机 + 焦距 + 分辨率**绑定，跟装车位姿、高度无关，所以现在就能在桌上标完。
+- 流程：`--capture` 实拍（画面实时显示有没有检到板）→ `--preview` 逐张打勾 → 默认命令标定。
+- 判据：**RMS < 1.0 px**（< 0.5 好）；产物 `config/camera_intrinsics.yaml`（K/D/分辨率/RMS）。
+- 打印：**等比**（"实际大小"/100%），不要"适应页面"造成拉伸；`--square` 用卡尺量的实际值。
+  等比缩放本身不影响内参（等价于换单位），**横竖比例被改**才会把 fx/fy 带偏。
+  现成板子：`print/intr_chessboard_9x6_20mm_A4.pdf`（9x6 内角点、格边 20 mm、带 100 mm 标尺），
+  打印后量标尺，实测 X mm 就把 `--square` 填 `20*X/100`。
+- [!] 标完不是终点：管线要先 `undistort`、再**重做单应**。现在 `config/homography.yaml`
+  是在原图上点的，直接拿它解去畸变后的图会整体偏小/偏大。
+
+## 已知限制（重要）
+
+1. **标定是临时的**：相机还没固定件，手摆在书堆上；H 只对那一刻的位姿有效，挪动相机就得重标（10 分钟）。
+2. **外参没实测**：`config/extrinsics.yaml` 里 `measured: false`，`obs_client` 会**拒绝**发车系坐标
+   （`--allow-placeholder-extrinsic` 只做链路调试）。到"激光点小车系"还差这一步。
+3. **三类平面各一套 H 还没做**：H 只覆盖一个高度。转盘面高 80~100mm、物块顶面高 80mm，
+   用地面那套 H 解算会**径向放大**（h=300 时 z=80 → ×1.36、z=100 → ×1.50）。
+4. `h_calib=300` 是估的：H 反算的中心尺度 0.2787 mm/px，比尺子量的 0.3247 低 15%，说明实际高度约 260 mm。
+5. 只用过一个相机、一种光照；颜色阈值是手调的（`config/colors.json` 还没生成）。
+
+## 下一步
+
+- [ ] **场地实测一轮（有实物后先做这个）**：拍 17 张带真值命名的图 → 在环那一层标 H → `tools/field_review.py` 看 scale/ids/count，判据与改法见 `../视觉_场地实测_2026-11-12.md`
+- [ ] 装车后：外参 φ/t 实测（`extrinsics.yaml` 的 measured 改 true）+ 三类平面各自一套 H
+- [ ] 去畸变：内参标定 → `config/camera_intrinsics.yaml`，管线加 undistort
+- [ ] `landmark`（3 孔板）检测器，或从协议里删掉这一行
+- [ ] 真图数据集与失败样本归档（`data/` 目前被 .gitignore 排除，注意备份）
+
+## 2026-11-05 这批改动（P0-1/3/5 + 跨语言 fixture）
+
+| 改动 | 文件 | 验收 |
+|---|---|---|
+| 分辨率守卫：帧尺寸 ≠ H 标定分辨率直接退出 | `geo.check_resolution` / `require_resolution` | `tests/test_geo.py` |
+| 外参外置 + `measured` 闸门（没实测拒发车系） | `config/extrinsics.yaml`、`geo.load_extrinsics/require_extrinsics`、`obs_client --extrinsics` | `tests/test_geo.py`；`obs_client --image ...` 应被拦 |
+| 环号按标称外径表（53/58/65/75/85/95）定号，漏检不串号 | `detect_ring._assign_ring_idx`、`--diameters/--diameters-tol` | `tests/test_ring_ladder.py` |
+| 环号上限 1..6（不再丢 4~6 环） | `obs_client --max-ring-idx`（默认 6） | `tests/test_obs_lines.py` |
+| 观测行格式跨语言锁定 | `tests/fixtures/obs_lines.txt` + `tests/test_obs_lines.py` | 全绿；C++ 侧配合见 `tests/fixtures/C++侧改动.md` |
+
+跑全部自检（用 camenv 解释器）：
+
+```powershell
+$py = "$env:LOCALAPPDATA\camenv\Scripts\python.exe"
+foreach ($t in Get-ChildItem tests\test_*.py) { & $py $t.FullName }
+```
+
