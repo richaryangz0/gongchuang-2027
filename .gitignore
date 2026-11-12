@@ -48,3 +48,7 @@ Thumbs.db
 desktop.ini
 calib_captures/
 ~$*
+
+# Tool artifacts
+.trae-html-share-packages/
+.screenshots/
