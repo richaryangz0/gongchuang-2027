@@ -1,0 +1,30 @@
+# extrinsics.yaml —— 板系 -> 激光点车系 的 2D 刚体 + 相机高度
+# 依据: pi4/vision/视觉模块技术路线.md §5.4（装机标定一次写死，不随运动变化）
+#       pi4/Path Planning/docs/important-notes.md 决策 #50-③（原点 = 红点激光落点）
+#
+# p_car = R(phi_rad) * p_board + (tx_mm, ty_mm)
+#
+# [!] measured: false 时 vision 侧**拒绝发车系坐标**（--allow-placeholder-extrinsic 只做链路调试）。
+#     占位 0/0 会把板系当车系发出去，下游看不出来 —— 这是刻意设计的硬闸门。
+#
+# 标定方法（约 10 分钟，装车后做）:
+#   1. 车摆正，在激光点前方已知位置放标记（例如车前 100mm、车左 0：板系要能同时看到）
+#   2. 用 H 解出它在板系的坐标 p_board，量出它在车系的真值 p_car
+#   3. 两点以上解 R/t；2~3 个位置取平均
+#   4. 验证：沿直线推车，H 输出轨迹应是一条直线且方向与车轴平行
+#   5. 把 measured 改 true，h_mm 填实测的相机到**标定平面**高度
+measured: false
+
+phi_rad: 0.0          # 板系 -> 车系 旋转（装歪了多少，不是底盘转角）
+tx_mm: 0.0            # 板系 -> 车系 平移 x
+ty_mm: 0.0            # 板系 -> 车系 平移 y
+
+h_mm: 300.0           # 相机到标定平面的高度（装升降后 = 工作高度）
+h_calib_mm: 300.0     # 标 H 时的高度（= config/homography.yaml 的 h_calib_mm）
+# [!] 已知偏差：h_calib 300 是"手摆在书堆上"量的，H 反算的中心尺度 0.2787 mm/px
+#     与尺子量的 0.3247 差 15%，说明真实高度约 260mm。重标后再填这一项。
+
+# 相机光轴落点（板系 mm）—— 直接从 homography.yaml 抄，单应同一份
+optical_axis_mm: [77.79, 76.90]
+
+note: "装车后实测 phi/t，把 measured 改成 true；没改之前 vision 只做链路调试"

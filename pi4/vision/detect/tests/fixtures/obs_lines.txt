@@ -1,0 +1,45 @@
+# obs_lines.txt —— 观测行协议的**唯一测试向量**（Python 格式化 / C++ 解析 共用）
+#
+# 语法（每条一行）：
+#   VALID| <行原文>    两端都必须逐字节产出/接受
+#   BAD|   <行原文>    必须被解析器拒绝（坏观测不进控制环）
+#   # 开头是注释；空行忽略
+#
+# 用法：
+#   Python 侧：tests/test_obs_lines.py —— 用 obs_client.fmt_* 重新格式化 VALID 行，
+#              必须和原文逐字节一致（防格式化漂移）。
+#   C++   侧：Path Planning/tests/test_obs_fixture.cpp —— 逐行 parseObsLine，
+#              VALID 必须成功且 formatObsLine(parse(line)) == line，
+#              BAD 必须失败（防解析器漂移）。
+#   改协议 = 先改这个文件，两端测试一起红，再改实现。
+#
+# 2026-11-05 起 ring 的 idx 放宽到 1..6（赛题每组 6 个同心环，见 detect_ring.RING_DIAMETERS_MM）。
+#            若最终确认只有 3 环，把 idx 6 那条删掉、obs.h 改回 1..3 即可。
+
+VALID|disk 1234.500 120.50 -30.25 0.920
+VALID|disk 1234.500 -4200.00 0.00 0.500
+VALID|block 1234.500 1 210.00 -15.50 0.880
+VALID|block 1234.500 6 0.00 0.00 1.000
+VALID|ring 1234.500 c 1 100.00 20.00 0.800
+VALID|ring 1234.500 s 6 -50.00 0.00 0.600
+VALID|landmark 1234.500 3 0.00 0.00 0.990
+VALID|qr 1234.500 452+321+254+312
+VALID|qr 1234.500 任务码 带空格
+VALID|lost 1234.500 ring
+BAD|disk 1.0 2.0
+BAD|disk x 2.0 3.0 0.5
+BAD|disk -1.0 2.0 3.0 0.5
+BAD|disk 1.0 6000.0 0.0 0.5
+BAD|disk 1.0 2.0 3.0 1.5
+BAD|disk 1.0 2.0 3.0 -0.1
+BAD|block 1.0 0 2.0 3.0 0.5
+BAD|block 1.0 7 2.0 3.0 0.5
+BAD|block 1.0 2.5 2.0 3.0 0.5
+BAD|ring 1.0 x 1 0.0 0.0 0.5
+BAD|ring 1.0 c 0 0.0 0.0 0.5
+BAD|ring 1.0 c 7 0.0 0.0 0.5
+BAD|landmark 1.0 -1 0.0 0.0 0.5
+BAD|qr 1.0
+BAD|lost 1.0
+BAD|unknown 1.0 2.0 3.0 0.5
+BAD|

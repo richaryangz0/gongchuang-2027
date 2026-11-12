@@ -1,0 +1,88 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [5 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 1686 >>
+stream
+q
+0.00 g BT /F1 7.50 Tf 34.016 807.874 Td (HOMOGRAPHY CALIB  rect 200x150 mm   origin = BL corner) Tj ET
+0.00 g BT /F1 7.00 Tf 34.016 785.197 Td (print 100%; measure the rect with a ruler and type the real size) Tj ET
+1.42 w 0.00 G 14.173 283.465 566.929 425.197 re S
+1.13 w 0.00 G
+[] 0 d
+0.000 283.465 m 28.346 283.465 l S
+1.13 w 0.00 G
+[] 0 d
+14.173 269.291 m 14.173 297.638 l S
+0.00 g BT /F1 6.00 Tf -8.504 257.953 Td (0,0) Tj ET
+1.13 w 0.00 G
+[] 0 d
+566.929 283.465 m 595.276 283.465 l S
+1.13 w 0.00 G
+[] 0 d
+581.102 269.291 m 581.102 297.638 l S
+0.00 g BT /F1 6.00 Tf 558.425 257.953 Td (200,0) Tj ET
+1.13 w 0.00 G
+[] 0 d
+566.929 708.661 m 595.276 708.661 l S
+1.13 w 0.00 G
+[] 0 d
+581.102 694.488 m 581.102 722.835 l S
+0.00 g BT /F1 6.00 Tf 558.425 683.150 Td (200,150) Tj ET
+1.13 w 0.00 G
+[] 0 d
+0.000 708.661 m 28.346 708.661 l S
+1.13 w 0.00 G
+[] 0 d
+14.173 694.488 m 14.173 722.835 l S
+0.00 g BT /F1 6.00 Tf -8.504 683.150 Td (0,150) Tj ET
+0.85 w 0.00 G
+[] 0 d
+174.331 396.850 m 194.173 396.850 l S
+0.85 w 0.00 G
+[] 0 d
+184.252 386.929 m 184.252 406.772 l S
+0.00 g BT /F1 5.50 Tf 195.591 405.354 Td (60,40) Tj ET
+0.85 w 0.00 G
+[] 0 d
+344.409 510.236 m 364.252 510.236 l S
+0.85 w 0.00 G
+[] 0 d
+354.331 500.315 m 354.331 520.157 l S
+0.00 g BT /F1 5.50 Tf 365.669 518.740 Td (120,80) Tj ET
+0.85 w 0.00 G
+[] 0 d
+457.795 368.504 m 477.638 368.504 l S
+0.85 w 0.00 G
+[] 0 d
+467.717 358.583 m 467.717 378.425 l S
+0.00 g BT /F1 5.50 Tf 479.055 377.008 Td (160,30) Tj ET
+0.00 g BT /F1 6.50 Tf 14.173 249.449 Td (holdout points: 60,40 / 120,80 / 160,30 \(mm from BL corner\)) Tj ET
+0.00 g BT /F1 6.50 Tf 14.173 229.606 Td (no circles on this sheet - detect_circle would grab them) Tj ET
+Q
+
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.890] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000185 00000 n 
+0000001923 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2057
+%%EOF
