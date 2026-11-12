@@ -1,0 +1,96 @@
+Option Explicit
+Dim sw As Object
+Dim fs As Object
+Dim folder As String
+Dim template As String
+Dim log As Object
+
+Function NewSketch(ByVal doc As Object) As Object
+    Dim f As Object, s As Object
+    Set f = doc.FirstFeature
+    Do While Not f Is Nothing
+        If f.GetTypeName2 = "RefPlane" Then Exit Do
+        Set f = f.GetNextFeature
+    Loop
+    If f Is Nothing Then Err.Raise 1, , "No reference plane in part template"
+    If Not f.Select2(False, 0) Then Err.Raise 2, , "Plane selection failed"
+    doc.SketchManager.InsertSketch True
+    Set s = doc.GetActiveSketch2
+    If s Is Nothing Then Err.Raise 3, , "Cannot start sketch"
+    Set NewSketch = doc.FeatureByPositionReverse(0)
+End Function
+
+Sub ExtrudeAndSave(ByVal doc As Object, ByVal sketch As Object, ByVal height As Double, ByVal name As String)
+    Dim feat As Object, errors As Long, warnings As Long, ok As Boolean
+    doc.SketchManager.InsertSketch True
+    doc.ClearSelection2 True
+    If Not sketch.Select2(False, 0) Then Err.Raise 4, , "Sketch selection failed"
+    Set feat = doc.FeatureManager.FeatureExtrusion2(True, False, False, 0, 0, height, 0, False, False, False, False, 0, 0, False, False, False, False, True, True, True, 0, 0, False)
+    If feat Is Nothing Then Err.Raise 5, , "Extrusion failed: " & name
+    feat.Name = name
+    doc.ViewZoomtofit2
+    ok = doc.Extension.SaveAs(folder & "\" & name & ".SLDPRT", 0, 1, Nothing, errors, warnings)
+    log.WriteLine name & vbTab & ok & vbTab & errors & vbTab & warnings
+    If Not ok Or errors <> 0 Then Err.Raise 6, , "Save failed: " & name
+End Sub
+
+Sub CreatePost(ByVal name As String, ByVal diameter As Double, ByVal height As Double, ByVal drill As Double)
+    Dim doc As Object, sketch As Object, segment As Object
+    Set doc = sw.NewDocument(template, 0, 0, 0)
+    If doc Is Nothing Then Err.Raise 7, , "Part creation failed"
+    Set sketch = NewSketch(doc)
+    sketch.Name = "POST_PROFILE"
+    Set segment = doc.SketchManager.CreateCircleByRadius(0, 0, 0, diameter / 2000)
+    Set segment = doc.SketchManager.CreateCircleByRadius(0, 0, 0, drill / 2000)
+    ExtrudeAndSave doc, sketch, height / 1000, name
+End Sub
+
+Sub CreatePiTray()
+    Dim doc As Object, sketch As Object, segment As Object, lines As Variant
+    Dim x As Variant, y As Variant
+    Set doc = sw.NewDocument(template, 0, 0, 0)
+    If doc Is Nothing Then Err.Raise 8, , "Part creation failed"
+    Set sketch = NewSketch(doc)
+    sketch.Name = "PI4_TRAY_PROFILE_MM_58x49"
+    lines = doc.SketchManager.CreateCornerRectangle(-0.0125, -0.012, 0, 0.0975, 0.068, 0)
+    For Each x In Array(0.0035, 0.0615)
+        For Each y In Array(0.0035, 0.0525)
+            Set segment = doc.SketchManager.CreateCircleByRadius(CDbl(x), CDbl(y), 0, 0.0014)
+        Next y
+    Next x
+    For Each x In Array(-0.006, 0.091)
+        For Each y In Array(-0.006, 0.062)
+            Set segment = doc.SketchManager.CreateCircleByRadius(CDbl(x), CDbl(y), 0, 0.00165)
+        Next y
+    Next x
+    ExtrudeAndSave doc, sketch, 0.003, "PI4_TRAY_110_80_T3"
+End Sub
+
+Sub main()
+    Dim original As Object, originalTitle As String, e As Long
+    Set sw = Application.SldWorks
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    Set original = sw.ActiveDoc
+    If Not original Is Nothing Then originalTitle = original.GetTitle
+    template = sw.GetUserPreferenceStringValue(8)
+    If Not fs.FileExists(template) Then
+        MsgBox "Default part template not configured. No source file changed.": Exit Sub
+    End If
+    folder = fs.GetParentFolderName(sw.GetCurrentMacroPathName) & "\native_" & Format(Now, "yyyymmdd_hhnnss")
+    fs.CreateFolder folder
+    Set log = fs.CreateTextFile(folder & "\native_build.tsv", True, True)
+    On Error GoTo failed
+    CreatePost "F407_POST_D6_H12_M3_TAP_DRILL", 6, 12, 2.5
+    CreatePost "PI4_POST_D5_H10_M2P5_TAP_DRILL", 5, 10, 2.05
+    CreatePost "CHASSIS_COLUMN_D10_H40_CLEAR_M3", 10, 40, 3.3
+    CreatePiTray
+    log.WriteLine "COMPLETE"
+    log.Close
+    If originalTitle <> "" Then sw.ActivateDoc3 originalTitle, False, 0, e
+    MsgBox "Candidate parts created in: " & folder & vbCrLf & "Not installed in the vehicle. Thread bores are simplified."
+    Exit Sub
+failed:
+    log.WriteLine "ERROR" & vbTab & Err.Number & vbTab & Err.Description
+    log.Close
+    MsgBox "Stopped: " & Err.Description & vbCrLf & "No original assembly saved."
+End Sub
