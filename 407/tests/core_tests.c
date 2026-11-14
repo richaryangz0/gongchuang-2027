@@ -3,6 +3,7 @@
 #include "pd42_sched.h"
 #include "mpu6050.h"
 #include "encoder.h"
+#include "motion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -519,6 +520,48 @@ static void test_pd42_sched(void) {
     CHECK(s.ok == 2);
     ++checks;
 }
+static void test_motion(void) {
+    Motion m;
+    int16_t w[4] = {0, 0, 0, 0};
+    float rpm = 0.0f;
+    const float spr = 3200.0f; /* 200 整步 × 16 细分，换算示例 */
+    motion_init(&m, 7);
+    /* 未使能：只能制动，且只制动一次 */
+    CHECK(motion_step(&m, 0, w, 7, spr, &rpm) == MOTION_BRAKE);
+    motion_sent(&m, MOTION_BRAKE, 0);
+    CHECK(motion_step(&m, 0, w, 7, spr, &rpm) == MOTION_NONE);
+    /* 使能但目标为零：已经停住，不必重复发制动 */
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_NONE);
+    /* 单轴目标 → 速度，单位换算 3200 步/转：3200 步/s = 60rpm */
+    w[0] = 3200;
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_SPEED);
+    CHECK(fabsf(rpm - 60.0f) < 1e-4f);
+    motion_sent(&m, MOTION_SPEED, w[0]);
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_NONE); /* 目标没变不重复发 */
+    w[0] = -1600;
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_SPEED);
+    CHECK(fabsf(rpm + 30.0f) < 1e-4f);
+    motion_sent(&m, MOTION_SPEED, w[0]);
+    /* 其它轴非零 = 本固件执行不了的四轮指令：保持停车，且不清零它的记忆 */
+    w[2] = 100;
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_BRAKE);
+    motion_sent(&m, MOTION_BRAKE, 0);
+    CHECK(m.unsupported && m.rejects == 1);
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_NONE);
+    w[2] = 0;
+    CHECK(motion_step(&m, 1, w, 7, spr, &rpm) == MOTION_NONE); /* 仍锁存，需重新使能 */
+    /* stop_epoch 变化（撤销/故障）= 新会话：解除锁存；已经制动过就不必重复发 */
+    CHECK(motion_step(&m, 1, w, 8, spr, &rpm) == MOTION_NONE);
+    CHECK(!m.unsupported && m.epoch == 8);
+    w[0] = 3200;
+    CHECK(motion_step(&m, 1, w, 8, spr, &rpm) == MOTION_SPEED);
+    motion_sent(&m, MOTION_SPEED, 3200);
+    /* 换算没标定（整步/细分没量）：换目标时拒绝，不猜一个转速出来 */
+    w[0] = 1600;
+    CHECK(motion_step(&m, 1, w, 8, 0.0f, &rpm) == MOTION_BRAKE);
+    CHECK(m.rejects == 2);
+    ++checks;
+}
 int main(void) {
     test_wire();
     test_safety();
@@ -527,8 +570,9 @@ int main(void) {
     test_imu();
     test_encoder();
     test_pd42_sched();
+    test_motion();
     printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
-           "PD42 bus scheduling)\n",
+           "PD42 bus scheduling, single-axis motion)\n",
            checks);
     return 0;
 }

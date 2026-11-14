@@ -1,9 +1,12 @@
 /* Bench firmware; original board examples: LXB / ALIENTEK.
- * No CAN/PWM output path. Never auto-start a motor on boot. */
+ * 默认镜像没有任何执行器输出。唯一的动作通路是 BOARD_MOTION_ENABLE（默认 0）：
+ * 打开后只驱动 1 号地址的单根轴，且必须先填实测的 STEPS_PER_REV。
+ * 不会在上电时自动转动任何电机。 */
 #include "board.h"
 #include "stm32f4xx.h"
 #include "safety.h"
 #include "pd42_sched.h"
+#include "motion.h"
 #include <string.h>
 
 /* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */
@@ -46,6 +49,48 @@ static void can_service(PD42Sched *s, Safety *safety) {
 }
 #endif
 
+#if BOARD_MOTION_ENABLE
+/* 单轴动作服务：先收 ACK，再推事务，最后按决策发下一笔。
+ * 只在执行器已上电且无故障时运行；故障停车靠拉低 PC1 切断驱动器供电，
+ * 不依赖"制动帧一定能发出去"——驱动器没电时它根本收不到。 */
+static void motion_service(PD42Transaction *tx, Motion *m, Safety *safety) {
+    PD42Request req;
+    uint32_t now = board_micros(), id;
+    uint8_t data[8], len;
+    int extended, remote, r, action;
+    float rpm = 0.0f;
+    unsigned n;
+    for (n = 0; n < 8u; n++) {
+        r = board_can_read(&id, &extended, &remote, data, &len);
+        if (!r)
+            break;
+        if (r < 0) {
+            safety_fault(safety, FAULT_CAN);
+            return;
+        }
+        pd42_receive(tx, id, extended, remote, data, len, now);
+    }
+    pd42_tick(tx, now);
+    if (tx->state == PD42_ERROR) {
+        safety_fault(safety, FAULT_CAN); /* 失败锁存：不自动重试 */
+        return;
+    }
+    if (tx->state != PD42_IDLE && tx->state != PD42_OK)
+        return; /* 还有一笔在途，等它收尾 */
+    action = motion_step(m, safety->state == SAFE_ARMED, safety->wheel, safety->stop_epoch,
+                         (float)BOARD_MOTION_STEPS_PER_REV, &rpm);
+    if (action == MOTION_BRAKE) {
+        if (pd42_brake(&req, (uint8_t)BOARD_MOTION_ADDR) &&
+            pd42_begin(tx, 0x1000u | BOARD_MOTION_ADDR, BOARD_MOTION_RX_ID, &req, now))
+            motion_sent(m, action, 0);
+    } else if (action == MOTION_SPEED) {
+        if (pd42_speed(&req, (uint8_t)BOARD_MOTION_ADDR, rpm, (uint8_t)BOARD_MOTION_ACCEL) &&
+            pd42_begin(tx, 0x1000u | BOARD_MOTION_ADDR, BOARD_MOTION_RX_ID, &req, now))
+            motion_sent(m, action, safety->wheel[MOTION_AXIS]);
+    }
+}
+#endif
+
 int main(void) {
     Safety safety;
     WireParser parser;
@@ -58,6 +103,10 @@ int main(void) {
     int tx;
 #if BOARD_CAN_SCHED_ENABLE
     PD42Sched sched;
+#endif
+#if BOARD_MOTION_ENABLE
+    PD42Transaction motion_tx;
+    Motion motion;
 #endif
     memset(&parser, 0, sizeof(parser));
     memset(&imu, 0, sizeof(imu));
@@ -81,6 +130,10 @@ int main(void) {
         }
     }
 #endif
+#if BOARD_MOTION_ENABLE
+    pd42_transaction_init(&motion_tx, board_can_bus(), board_micros());
+    motion_init(&motion, safety.stop_epoch);
+#endif
     for (;;) {
         loop_start = board_micros();
         now = loop_start;
@@ -103,11 +156,6 @@ int main(void) {
             if (wire_feed(&parser, byte, &in))
                 safety_receive(&safety, &in, board_micros(), board_live_faults());
         }
-#if BOARD_CAN_SCHED_ENABLE
-        /* 只读轮询在故障后停止，避免持续重发把总线拖进 bus-off。 */
-        if (!safety.faults)
-            can_service(&sched, &safety);
-#endif
         /* ---- 上电时序状态机 ---- */
         btn = btn_debounced();
         if (pw_stage == PW_OFF) {
@@ -133,8 +181,22 @@ int main(void) {
          * 真正的死机/复位由 IWDG 复位兜底：复位后引脚浮空，开关电路下拉默认断电。 */
         if (safety.faults)
             board_power_set(BOARD_PWR_ACTUATORS, 0);
+        /* ---- CAN 业务：只有执行器真的上电了才碰总线 ----
+         * 驱动器没供电时它不会 ACK，此时发任何帧都只是在累计错误计数，
+         * 很快就会把 CAN 推进 bus-off；所以两道门（上电阶段 + 无故障）缺一不可。 */
+#if BOARD_CAN_SCHED_ENABLE
+        if (pw_stage == PW_ACTUATOR && !safety.faults)
+            can_service(&sched, &safety);
+#endif
+#if BOARD_MOTION_ENABLE
+        if (pw_stage == PW_ACTUATOR && !safety.faults)
+            motion_service(&motion_tx, &motion, &safety);
+#endif
         btn_prev = btn;
         caps = BOARD_CAPABILITIES;
+#if BOARD_MOTION_ENABLE
+        caps |= CAP_MOTION; /* 本镜像确实具备单轴运动输出能力，照实上报 */
+#endif
         now = board_micros();
         if ((uint32_t)(now - last_status) >= 20000u) {
             if (imu.valid && (uint32_t)(now - imu.sampled_us) <= 20000u)

@@ -4,8 +4,8 @@
 #include "pd42.h"
 #include "mpu6050.h"
 #include "encoder.h"
-/* No actuator output path in this bench image. Production needs reviewed
- * addresses, units, signs and independent enable/stop hardware. */
+/* 默认镜像没有执行器输出通路。打开 BOARD_MOTION_ENABLE 才有一条单轴通路，
+ * 仍需复核地址、单位、符号与独立使能/停机硬件。 */
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 0 /* opt-in provisional PB8=SCL, PB9=SDA; 3.3V pullups */
@@ -45,9 +45,38 @@
 
 /* ---- CAN2 只读轮询开关（默认关）----
  * 打开后会按 1..4 号地址轮询四轮电机轴 RPM，只读状态、不发速度/使能。
- * 必须有驱动器在线并会 ACK，否则重发会让总线进 bus-off；台架无驱动器时保持 0。 */
+ * 必须有驱动器在线并会 ACK，否则重发会让总线进 bus-off；台架无驱动器时保持 0。
+ * 只读轮询与单轴运动各自持有一个事务，同一总线不能同时开（见下方 #error）。 */
 #ifndef BOARD_CAN_SCHED_ENABLE
 #define BOARD_CAN_SCHED_ENABLE 0
+#endif
+
+/* ---- 单轴运动通路开关（默认关）----
+ * 打开后只驱动 1 号地址（FL 42 步进），其余三轮必须为零；上层发四轮非零指令时
+ * 本固件不执行、保持停车。这是"实机第一个功能"的最小通路，不是整车运动固件。
+ *
+ * BOARD_MOTION_STEPS_PER_REV 必须实测后填写：SESSION_CMD 的 wheel 字段单位是
+ * "等效步/s"，而 PD42 的 F1 要的是电机轴 RPM，换算依赖整步/转与驱动器细分。
+ * 没量就填等于编数，所以默认 0，且打开运动开关时若仍为 0 直接编译报错。
+ * 例：整步 200 × 细分 16 = 3200 步/转。 */
+#ifndef BOARD_MOTION_ENABLE
+#define BOARD_MOTION_ENABLE 0
+#endif
+#ifndef BOARD_MOTION_STEPS_PER_REV
+#define BOARD_MOTION_STEPS_PER_REV 0
+#endif
+#ifndef BOARD_MOTION_ACCEL
+#define BOARD_MOTION_ACCEL 0 /* 0 = 直接启动；带载后必须给加速度 */
+#endif
+#define BOARD_MOTION_ADDR 1u
+#define BOARD_MOTION_RX_ID 0x101u
+
+/* #error 用英文：ARMCC 按本地代码页输出，中文在构建日志里会变乱码。 */
+#if BOARD_MOTION_ENABLE && (BOARD_MOTION_STEPS_PER_REV <= 0)
+#error "BOARD_MOTION_ENABLE=1 requires measured BOARD_MOTION_STEPS_PER_REV (full steps/rev x microstep)"
+#endif
+#if BOARD_MOTION_ENABLE && BOARD_CAN_SCHED_ENABLE
+#error "single-axis motion and read-only polling each own a PD42 transaction; enable only one"
 #endif
 
 void board_init(void);

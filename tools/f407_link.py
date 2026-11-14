@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """F407 binary-link monitor / zero-output bench acceptance. Python stdlib +
 optional pyserial for real ports. --peer runs the actual portable C core on a PTY.
-This tool NEVER sends nonzero wheel or servo commands.
+
+默认只监听与零速验收，绝不发送非零轮速。唯一的例外是 --single-axis：它只在固件
+自报 CAP_MOTION 时才会运行，退出（含异常/Ctrl-C）时无条件归零并撤销使能。
 """
 import argparse
 import binascii
@@ -208,19 +210,64 @@ def bench_test(c):
                           final=s), ensure_ascii=False))
 
 
+def single_axis(c, steps_s, seconds):
+    """单轴运动验收（唯一会发非零目标的路径）。
+
+    固件必须自报 CAP_MOTION，否则直接拒绝——那说明镜像没有单轴通路，
+    发非零目标只会被当成"接受但不执行"，看起来成功其实电机不动。
+    无论正常结束、异常还是 Ctrl-C，退出前都归零并撤销使能。
+    """
+    initial = c.expect(lambda s: True)
+    if not initial['capabilities'] & 4:
+        raise RuntimeError('固件未上报 CAP_MOTION：这是无执行器输出的台架镜像，拒绝发非零目标')
+    if initial['state'] == 3:
+        c.control(4)
+        c.expect(lambda s: s['state'] == 0)
+    c.control(1)
+    s = c.expect(lambda s: s['state'] == 1 and s['token'] != 0)
+    token = s['token']
+    _, seq = c.zero(token)
+    c.expect(lambda s: s['state'] == 1 and s['last_seq'] == seq)
+    c.control(2, token)
+    c.expect(lambda s: s['state'] == 2)
+    try:
+        end, next_send = time.monotonic() + seconds, time.monotonic()
+        while time.monotonic() < end:
+            if time.monotonic() >= next_send:
+                c.send(SESSION_CMD, struct.pack('<IBB4h3H', token, 1, 0, steps_s, 0, 0, 0, 0, 0, 0))
+                next_send += .01
+            c.poll()
+    finally:
+        c.zero(token)
+        time.sleep(.05)
+        c.poll()
+        c.control(3)
+        s = c.expect(lambda s: s['state'] == 0)
+    print(json.dumps(dict(result='PASS', layer='single-axis motion (hardware, unverified tool)',
+                          steps_s=steps_s, seconds=seconds, final=s), ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument('--port', help='real serial port, e.g. COM3')
     group.add_argument('--peer', help='Linux bench_peer executable (software test)')
-    ap.add_argument('--bench-test', action='store_true', help='logical arm with zero commands, CAP_BENCH firmware only')
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--bench-test', action='store_true',
+                      help='logical arm with zero commands, CAP_BENCH firmware only')
+    mode.add_argument('--single-axis', type=int, metavar='STEPS_S',
+                      help='drive axis 1 only (CAP_MOTION firmware); zeroes and disarms on exit')
     ap.add_argument('--seconds', type=float, default=5.0)
     args = ap.parse_args()
+    if args.single_axis is not None and not 0 < abs(args.single_axis) <= 4000:
+        raise SystemExit('--single-axis 必须在 ±4000 等效步/s 的软件包络内且非零')
     transport = Peer(args.peer) if args.peer else SerialPort(args.port)
     try:
         c = Client(transport)
         if args.bench_test:
             bench_test(c)
+        elif args.single_axis is not None:
+            single_axis(c, args.single_axis, args.seconds)
         else:
             end = time.monotonic() + args.seconds
             while time.monotonic() < end:
