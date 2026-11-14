@@ -804,6 +804,7 @@
             <File><FileName>wire.c</FileName><FileType>1</FileType><FilePath>.\Core\wire.c</FilePath></File>
             <File><FileName>safety.c</FileName><FileType>1</FileType><FilePath>.\Core\safety.c</FilePath></File>
             <File><FileName>pd42.c</FileName><FileType>1</FileType><FilePath>.\Core\pd42.c</FilePath></File>
+            <File><FileName>pd42_sched.c</FileName><FileType>1</FileType><FilePath>.\Core\pd42_sched.c</FilePath></File>
             <File><FileName>mpu6050.c</FileName><FileType>1</FileType><FilePath>.\Core\mpu6050.c</FilePath></File>
             <File><FileName>encoder.c</FileName><FileType>1</FileType><FilePath>.\Core\encoder.c</FilePath></File>
             <File><FileName>board.c</FileName><FileType>1</FileType><FilePath>.\Board\board.c</FilePath></File>

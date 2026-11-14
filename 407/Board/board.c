@@ -381,6 +381,20 @@ PD42Bus board_can_bus(void) {
     b.abort = can_abort;
     return b;
 }
+int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len) {
+    CanRxMsg m;
+    if (CAN_GetFlagStatus(MOTOR_CAN, CAN_FLAG_BOF) != RESET)
+        return -1; /* 总线关闭：无终端电阻/无对端 ACK 时会在反复重发后进入 */
+    if (!CAN_MessagePending(MOTOR_CAN, CAN_FIFO0))
+        return 0;
+    CAN_Receive(MOTOR_CAN, CAN_FIFO0, &m);
+    *extended = m.IDE == CAN_Id_Extended;
+    *remote = m.RTR != CAN_RTR_Data;
+    *id = *extended ? m.ExtId : m.StdId;
+    *len = m.DLC > 8u ? 8u : m.DLC;
+    memcpy(data, m.Data, *len);
+    return 1;
+}
 int board_can_init(void) {
     CAN_InitTypeDef c;
     CAN_FilterInitTypeDef f;
