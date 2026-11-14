@@ -22,5 +22,6 @@ typedef struct {
 
 void encoder_init(Encoder *e, uint32_t raw, uint32_t mask);
 int32_t encoder_update(Encoder *e, uint32_t raw);
+int64_t encoder_counts_to_um(int32_t counts);
 int64_t encoder_distance_um(const Encoder *e);
 #endif

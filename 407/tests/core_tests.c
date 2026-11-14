@@ -2,6 +2,7 @@
 #include "pd42.h"
 #include "mpu6050.h"
 #include "encoder.h"
+#include "odom.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -421,6 +422,63 @@ static void test_encoder(void) {
     CHECK(encoder_distance_um(&e) > 0);
     ++checks;
 }
+static void test_odom(void) {
+    /* 正交两轮：轮 0 在 x=+0.1 测 y 向，轮 1 在 y=+0.1 测 x 向。
+     * c₀=+0.1、c₁=−0.1 —— 纯旋转时两个轮子必然读到相反符号。 */
+    const OdomWheel w2[2] = {{0.10f, 0.00f, 0.0f, 1.0f}, {0.00f, 0.10f, 1.0f, 0.0f}};
+    OdomWheel w3[3];
+    OdomSolver s;
+    OdomDelta d;
+    float ds[3];
+    unsigned k;
+
+    CHECK(!odom_solver_init(&s, w2, 1)); /* 两轮才有两条方程，单独一轮无解 */
+    CHECK(odom_solver_init(&s, w2, 2));
+    CHECK(s.det > 0.999f && s.det < 1.001f); /* 正交 → 行列式 1 */
+    /* 纯平移：Δsᵢ 直接就是该轮测到的方向分量 */
+    ds[0] = 0.07f;
+    ds[1] = -0.03f;
+    CHECK(odom_solve(&s, ds, 0.0f, &d));
+    CHECK(fabsf(d.dx + 0.03f) < 1e-5f && fabsf(d.dy - 0.07f) < 1e-5f);
+    CHECK(d.residual_rms < 1e-5f);
+    /* 纯原地转：位移必须是 0，转角项不能漏进平移 */
+    ds[0] = 0.1f * 0.05f;
+    ds[1] = -0.1f * 0.05f;
+    CHECK(odom_solve(&s, ds, 0.05f, &d));
+    CHECK(fabsf(d.dx) < 1e-6f && fabsf(d.dy) < 1e-6f);
+    /* 方向不是单位向量 → 拒绝，不做静默归一化 */
+    w3[0] = w2[0];
+    w3[0].tx = 0.5f;
+    CHECK(!odom_solver_init(&s, w3, 2));
+    /* 两轮平行：不可观测，拒绝而不是给个看起来合理的数 */
+    w3[0] = (OdomWheel){0.0f, 0.0f, 0.0f, 1.0f};
+    w3[1] = (OdomWheel){0.1f, 0.0f, 0.0f, 1.0f};
+    CHECK(!odom_solver_init(&s, w3, 2));
+    /* 脏数据不能变成 NaN 位移继续传播 */
+    CHECK(odom_solver_init(&s, w2, 2));
+    ds[0] = NAN;
+    CHECK(!odom_solve(&s, ds, 0.0f, &d));
+    ds[0] = 0.0f;
+    CHECK(!odom_solve(&s, ds, INFINITY, &d));
+    /* 三轮过定：先给一致的运动（残差≈0），再把一路读数改错（残差变大 = 打滑指示） */
+    w3[0] = (OdomWheel){0.10f, 0.00f, 0.0f, 1.0f};
+    w3[1] = (OdomWheel){0.00f, 0.10f, 1.0f, 0.0f};
+    w3[2] = (OdomWheel){-0.10f, 0.00f, 0.70710678f, 0.70710678f};
+    CHECK(odom_solver_init(&s, w3, 3));
+    for (k = 0; k < 3; k++) /* 用 Δx=0.01、Δy=−0.02、Δθ=0 反算各轮读数 */
+        ds[k] = w3[k].tx * 0.01f + w3[k].ty * -0.02f;
+    CHECK(odom_solve(&s, ds, 0.0f, &d));
+    CHECK(fabsf(d.dx - 0.01f) < 1e-5f && fabsf(d.dy + 0.02f) < 1e-5f);
+    CHECK(d.residual_rms < 1e-6f);
+    ds[2] += 0.01f; /* 轮 2 多走了 10mm：算法不该假装没发生 */
+    CHECK(odom_solve(&s, ds, 0.0f, &d));
+    CHECK(d.residual_rms > 1e-3f);
+    /* 计数 → 三角里程：整圈必须正好是 π×58mm，不能靠 44µm 累加漂移 */
+    CHECK(encoder_counts_to_um(ENCODER_COUNTS_PER_REV) == ENCODER_UM_PER_REV);
+    CHECK(encoder_counts_to_um(-ENCODER_COUNTS_PER_REV) == -ENCODER_UM_PER_REV);
+    CHECK((float)encoder_counts_to_um(4096) * 1e-6f > 0.18221f);
+    ++checks;
+}
 int main(void) {
     test_wire();
     test_safety();
@@ -428,7 +486,9 @@ int main(void) {
     test_pd42_replies();
     test_imu();
     test_encoder();
-    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder)\n",
+    test_odom();
+    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
+           "odometry)\n",
            checks);
     return 0;
 }

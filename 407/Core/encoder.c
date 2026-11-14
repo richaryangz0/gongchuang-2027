@@ -18,6 +18,9 @@ int32_t encoder_update(Encoder *e, uint32_t raw) {
     return (int32_t)d;
 }
 
-int64_t encoder_distance_um(const Encoder *e) {
-    return ((int64_t)e->total * ENCODER_UM_PER_REV) / ENCODER_COUNTS_PER_REV;
+/* 整转换算，不把 44.48µm 截断成 44µm；int64 容纳 ±2^31 计数不溢出。 */
+int64_t encoder_counts_to_um(int32_t counts) {
+    return ((int64_t)counts * ENCODER_UM_PER_REV) / ENCODER_COUNTS_PER_REV;
 }
+
+int64_t encoder_distance_um(const Encoder *e) { return encoder_counts_to_um(e->total); }
