@@ -46,6 +46,56 @@ void board_power_set(uint16_t pins, int on) {
 int board_button_pressed(void) {
     return GPIO_ReadInputDataBit(BOARD_BTN_PORT, BOARD_BTN_PIN) == Bit_RESET;
 }
+/* ---- 编码器接口模式：TI1 与 TI2 双沿都计数 = A/B 正交四倍频 ----
+ * 滤波 3 档（84MHz 采样窗内数拍），对 2MHz 上限的编码器信号余量充足，
+ * 可滤掉长线引入的窄毛刺；同时不会吃掉 11.2kHz@0.5m/s 的正常边沿。 */
+static void encoder_timer(TIM_TypeDef *tim, uint32_t period) {
+    TIM_TimeBaseInitTypeDef t;
+    TIM_ICInitTypeDef ic;
+    TIM_TimeBaseStructInit(&t);
+    t.TIM_Prescaler = 0; /* 每个有效边沿都计数，不再分频 */
+    t.TIM_Period = period;
+    TIM_TimeBaseInit(tim, &t);
+    TIM_EncoderInterfaceConfig(tim, TIM_EncoderMode_TI12, TIM_ICPolarity_Rising, TIM_ICPolarity_Rising);
+    TIM_ICStructInit(&ic);
+    ic.TIM_ICPolarity = TIM_ICPolarity_Rising;
+    ic.TIM_ICSelection = TIM_ICSelection_DirectTI;
+    ic.TIM_ICPrescaler = TIM_ICPSC_DIV1;
+    ic.TIM_ICFilter = 3;
+    ic.TIM_Channel = TIM_Channel_1;
+    TIM_ICInit(tim, &ic);
+    ic.TIM_Channel = TIM_Channel_2;
+    TIM_ICInit(tim, &ic);
+    TIM_SetCounter(tim, 0);
+    TIM_Cmd(tim, ENABLE);
+}
+void board_encoder_init(void) {
+#if BOARD_ENC_ENABLE
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2 | RCC_APB1Periph_TIM4, ENABLE);
+    gpio_af(BOARD_ENC1_PORT, BOARD_ENC1_PINS, BOARD_ENC1_AF, 0, 1);
+    gpio_af(BOARD_ENC2_PORT, BOARD_ENC2_PINS, BOARD_ENC2_AF, 6, 7);
+    encoder_timer(BOARD_ENC1_TIM, BOARD_ENC1_MASK);
+    encoder_timer(BOARD_ENC2_TIM, BOARD_ENC2_MASK);
+#endif
+}
+uint32_t board_encoder_raw(int index) {
+#if BOARD_ENC_ENABLE
+    /* 直接读 CNT：16 位的 TIM4 高位是 0，配合 board_encoder_mask 交给 encoder_update 解回绕。 */
+    return index ? (BOARD_ENC2_TIM->CNT & BOARD_ENC2_MASK) : (BOARD_ENC1_TIM->CNT & BOARD_ENC1_MASK);
+#else
+    (void)index;
+    return 0;
+#endif
+}
+uint32_t board_encoder_mask(int index) {
+#if BOARD_ENC_ENABLE
+    return index ? BOARD_ENC2_MASK : BOARD_ENC1_MASK;
+#else
+    (void)index;
+    return 0;
+#endif
+}
 void board_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;
