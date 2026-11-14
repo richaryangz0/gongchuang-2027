@@ -1,0 +1,46 @@
+# config/cameras.yaml —— 两台 UVC 相机的固定身份与工作参数（2026-11-13 Pi 5 双相机）
+#
+# 为什么不用 --index：
+#   Linux 下每台 UVC 相机通常占 1~2 个 /dev/videoN（含 metadata 节点），插拔/枚举顺序
+#   一变编号就跳；两台相机时"开错一台"不会报错，只会把另一路画面当本路，解出来的毫米
+#   全错且看不出来。所以 Pi 上按 /dev/v4l/by-id/...（跟着 USB 序列号走）选设备。
+#
+# 查设备（Pi 5 上）：
+#   python3 camera.py --list
+#   ls -l /dev/v4l/by-id/
+#   v4l2-ctl --list-devices
+# 把下面两个 device 里的 PLACEHOLDER 换成实际名字；device 留空则回退到 index（会告警）。
+#
+# 数值来源：docs/接口契约.md「参数默认值」+ 2026-11-13/14 用户确认。
+# 全部是待实测占位，**只改这一处**，不要散落到检测代码里。
+# 本文件只支持"section: + 两格缩进 key: value"一层，不要再往里嵌套。
+
+top:
+  # 升降机构上的下视相机：识别转盘/盘心、物料、圆环；抓取时相机固定不动
+  device: /dev/v4l/by-id/usb-TOP_CAMERA_PLACEHOLDER-video-index0
+  index_win: 1              # Windows 本机调试用（每台机器可能不同）
+  port: 6000                # 观测端口：端口即角色，行格式不含相机字段
+  width: 1280               # 必须等于 H/内参的标定分辨率
+  height: 720
+  fps: 30
+  mount: vertical-down
+  height_mm: 300            # 离地约 30 cm（随升降可动；视觉时锁在标定高度）
+  tilt_deg: 0
+  h_floor: config/homography_top_floor.yaml    # 地面/环板面 z≈0 的 H
+  h_table: config/homography_top_table.yaml    # 转盘面 z≈80~100mm 的 H
+  # 注意：h_floor/h_table 目前只是登记（--h 还是单个参数）。
+  # 按检测器/平面自动选 H 在下一批做，做之前别把两个文件当已接线。
+
+rear:
+  # 车后转盘相机：二维码 + 障碍物扫描 + 起点黄白地标
+  device: /dev/v4l/by-id/usb-REAR_CAMERA_PLACEHOLDER-video-index0
+  index_win: 2
+  port: 6001
+  width: 1280
+  height: 720
+  fps: 30
+  mount: tilt
+  height_mm: 159            # 离地（2026-11-13 用户确认，可调）
+  tilt_deg: 28              # 下倾角（方案 A：二维码居中，地面盲区约 137 mm）
+  standoff_mm: 100          # 到二维码板面的水平工作距离（对应 qr 站点 x=0.24）
+  h_floor: config/homography_rear_floor.yaml   # 地面（障碍物柱底、起点地标）

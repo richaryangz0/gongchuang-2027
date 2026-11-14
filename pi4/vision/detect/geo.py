@@ -70,6 +70,42 @@ def _read_minimal_yaml(path):
     return meta
 
 
+def read_config(path):
+    """读"一级嵌套 + 标量"的 YAML 子集：给 config/cameras.yaml 这类小配置用。
+
+    支持两种写法（可混用，缩进用空格）：
+        section:
+          key: value
+        key: value
+    不支持多级嵌套、锚点、多行字符串——这里不需要，缺了也能一眼看出来。
+
+    为什么不直接用 PyYAML：Pi 上少一个依赖，且现有标定文件都是这个子集
+    （同 _read_minimal_yaml 的取舍；那个是扁平的，这个多一层 section）。
+    """
+    out, section = {}, None
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip("\r\n")
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            indented = line[:1].isspace()
+            if not indented and s.endswith(":"):
+                section = s[:-1].strip()
+                out.setdefault(section, {})
+                continue
+            if ":" not in s:
+                continue
+            key, val = s.split(":", 1)
+            value = _parse_scalar(val)
+            if indented and section is not None:
+                out[section][key.strip()] = value
+            else:
+                section = None
+                out[key.strip()] = value
+    return out
+
+
 def load_homography(path):
     """读 calib_h.py 生成的 homography.yaml（不依赖 PyYAML）。"""
     meta = _read_minimal_yaml(path)
