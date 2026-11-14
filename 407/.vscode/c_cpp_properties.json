@@ -3,15 +3,16 @@
         {
             "name": "Target 1",
             "includePath": [
-                "${workspaceFolder}/Library/CMSIS/Include",
-                "${workspaceFolder}/Library/STM32F4xx_StdPeriph_Driver/inc",
-                "${workspaceFolder}/System",
-                "${workspaceFolder}/User",
-                "${workspaceFolder}/Hardware",
-                "${workspaceFolder}/Core",
-                "${workspaceFolder}/Board",
-                "D:/Keil5/ARM/ARMCC/include",
-                "D:/Keil5/ARM/ARMCC/include/rw"
+                "d:\\gongchuang\\407\\Library\\CMSIS\\Include",
+                "d:\\gongchuang\\407\\Library\\STM32F4xx_StdPeriph_Driver\\inc",
+                "d:\\gongchuang\\407\\System",
+                "d:\\gongchuang\\407\\User",
+                "d:\\gongchuang\\407\\Hardware",
+                "d:\\gongchuang\\407\\Core",
+                "d:\\gongchuang\\407\\Board",
+                "D:\\Keil5\\ARM\\ARMCC\\include",
+                "D:\\Keil5\\ARM\\ARMCC\\include\\rw",
+                "d:\\gongchuang\\407\\Library\\STM32F4xx_StdPeriph_Driver\\src"
             ],
             "defines": [
                 "STM32F40_41xxx",
