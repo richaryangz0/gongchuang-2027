@@ -293,6 +293,107 @@ TEST(steps_conversion_sane) {
     CHECK_NEAR(vision::stepsToWheel(s, 30.0f, 200u * 16u), 1.0f, 1e-4);
 }
 
+// ================= v2 协议编解码（F407 台架新 TYPE） =================
+
+TEST(v2_control_layout_and_roundtrip) {
+    vision::ControlMsg in{};
+    in.op = vision::CTRL_ARM; in.version = 2; in.reserved = 0; in.token = 0xDEADBEEFu;
+    uint8_t payload[vision::CONTROL_PAYLOAD_LEN];
+    CHECK(vision::packControl(in, payload) == vision::CONTROL_PAYLOAD_LEN);
+    CHECK(payload[0] == 2);                                  // op
+    CHECK(payload[1] == 2);                                  // version
+    CHECK(payload[2] == 0 && payload[3] == 0);               // reserved u16
+    CHECK(payload[4] == 0xEF && payload[5] == 0xBE && payload[6] == 0xAD && payload[7] == 0xDE); // token LE
+
+    uint8_t frame[vision::FRAME_MAX];
+    const size_t l = vision::buildFrame(vision::TYPE_CONTROL, 3, payload, sizeof(payload), frame);
+    CHECK(l == 6 + vision::CONTROL_PAYLOAD_LEN + 2);
+    vision::FrameParser p;
+    CHECK(p.feed(frame, l) == 1);
+    CHECK(p.lastType == vision::TYPE_CONTROL);
+    vision::ControlMsg out{};
+    vision::unpackControl(p.lastPayload, out);
+    CHECK(out.op == in.op && out.version == in.version && out.token == in.token);
+}
+
+TEST(v2_session_cmd_layout_and_roundtrip) {
+    vision::SessionCmd in{};
+    in.token = 0x01020304u; in.mode = 1; in.flags = 0;
+    in.wheel[0] = 100; in.wheel[1] = -200; in.wheel[2] = 300; in.wheel[3] = -400;
+    uint8_t payload[vision::SESSION_CMD_PAYLOAD_LEN];
+    CHECK(vision::packSessionCmd(in, payload) == vision::SESSION_CMD_PAYLOAD_LEN);
+    CHECK(payload[0] == 0x04 && payload[1] == 0x03 && payload[2] == 0x02 && payload[3] == 0x01); // token LE
+    CHECK(payload[4] == 1);                                  // mode
+    CHECK(payload[5] == 0);                                  // flags
+    CHECK(payload[6] == 0x64 && payload[7] == 0x00);         // wheel[0]=100 → 0x0064 LE
+    CHECK(payload[8] == 0x38 && payload[9] == 0xFF);         // wheel[1]=-200 → 0xFF38 LE
+    for (int i = 14; i < 20; ++i) CHECK(payload[i] == 0);    // servo[3] 全 0
+
+    uint8_t frame[vision::FRAME_MAX];
+    const size_t l = vision::buildFrame(vision::TYPE_SESSION_CMD, 5, payload, sizeof(payload), frame);
+    CHECK(l == 6 + vision::SESSION_CMD_PAYLOAD_LEN + 2);
+    vision::FrameParser p;
+    CHECK(p.feed(frame, l) == 1);
+    vision::SessionCmd out{};
+    vision::unpackSessionCmd(p.lastPayload, out);
+    CHECK(out.token == in.token && out.mode == in.mode && out.flags == in.flags);
+    for (int i = 0; i < 4; ++i) CHECK(out.wheel[i] == in.wheel[i]);
+}
+
+TEST(v2_imu_accel_before_gyro) {
+    vision::ImuMsg in{};
+    in.ts_us = 0x11223344u;
+    in.accel[0] = 1; in.accel[1] = 2; in.accel[2] = 3;
+    in.gyro[0] = 4; in.gyro[1] = 5; in.gyro[2] = 6;
+    in.temp = 7; in.sample_seq = 0x89AB;
+    uint8_t payload[vision::IMU_PAYLOAD_LEN];
+    CHECK(vision::packImu(in, payload) == vision::IMU_PAYLOAD_LEN);
+    CHECK(payload[0] == 0x44 && payload[1] == 0x33 && payload[2] == 0x22 && payload[3] == 0x11); // ts LE
+    CHECK(payload[4] == 1 && payload[5] == 0);   // accel[0] 在 4..5（accel 在 gyro 之前）
+    CHECK(payload[6] == 2 && payload[7] == 0);   // accel[1]
+    CHECK(payload[8] == 3 && payload[9] == 0);   // accel[2]
+    CHECK(payload[10] == 4 && payload[11] == 0); // gyro[0] 在 10..11
+    CHECK(payload[16] == 7 && payload[17] == 0); // temp
+    CHECK(payload[18] == 0xAB && payload[19] == 0x89); // sample_seq LE
+
+    uint8_t frame[vision::FRAME_MAX];
+    const size_t l = vision::buildFrame(vision::TYPE_IMU, 7, payload, sizeof(payload), frame);
+    vision::FrameParser p;
+    CHECK(p.feed(frame, l) == 1);
+    CHECK(p.lastType == vision::TYPE_IMU);
+    vision::ImuMsg out{};
+    vision::unpackImu(p.lastPayload, out);
+    CHECK(out.ts_us == in.ts_us && out.temp == in.temp && out.sample_seq == in.sample_seq);
+    for (int i = 0; i < 3; ++i) { CHECK(out.accel[i] == in.accel[i]); CHECK(out.gyro[i] == in.gyro[i]); }
+}
+
+TEST(v2_status_layout_and_roundtrip) {
+    vision::StatusMsg in{};
+    in.version = 2; in.state = vision::STATE_ARMED; in.faults = 0x0001;
+    in.token = 0x0A0B0C0Du; in.boot_id = 0xDEADBEEFu; in.age_us = 0x00011111u;
+    in.last_seq = 0x1234; in.capabilities = 0x07; in.reserved = 0;
+    in.rejected = 0; in.rx_errors = 0; in.stop_epoch = 1;
+    in.wheel[0] = 50; in.wheel[1] = -50; in.wheel[2] = 0; in.wheel[3] = 0;
+    uint8_t payload[vision::STATUS_PAYLOAD_LEN];
+    CHECK(vision::packStatus(in, payload) == vision::STATUS_PAYLOAD_LEN);
+    CHECK(payload[0] == 2);                                  // version
+    CHECK(payload[1] == vision::STATE_ARMED);                // state
+    CHECK(payload[2] == 0x01 && payload[3] == 0x00);         // faults LE
+    CHECK(payload[4] == 0x0D && payload[5] == 0x0C && payload[6] == 0x0B && payload[7] == 0x0A); // token LE
+    CHECK(payload[32] == 50 && payload[33] == 0);            // wheel[0]=50
+    CHECK(payload[34] == 0xCE && payload[35] == 0xFF);       // wheel[1]=-50 → 0xFFCE LE
+
+    uint8_t frame[vision::FRAME_MAX];
+    const size_t l = vision::buildFrame(vision::TYPE_STATUS, 9, payload, sizeof(payload), frame);
+    vision::FrameParser p;
+    CHECK(p.feed(frame, l) == 1);
+    CHECK(p.lastType == vision::TYPE_STATUS);
+    vision::StatusMsg out{};
+    vision::unpackStatus(p.lastPayload, out);
+    CHECK(out.state == in.state && out.token == in.token && out.faults == in.faults);
+    for (int i = 0; i < 4; ++i) CHECK(out.wheel[i] == in.wheel[i]);
+}
+
 // ================= 主入口 =================
 
 int main() {

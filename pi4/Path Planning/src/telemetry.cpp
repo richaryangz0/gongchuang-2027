@@ -150,6 +150,14 @@ void Telemetry::pose(double t, double ts_sim, float x, float y, float th,
     raw(buf);
 }
 
+void Telemetry::truth(double t, float x, float y, float th) {
+    if (!any_sink_) return;
+    char buf[128];
+    std::snprintf(buf, sizeof buf,
+        "{\"type\":\"truth\",\"t\":%.4f,\"x\":%.4f,\"y\":%.4f,\"th\":%.4f}\n", t, x, y, th);
+    raw(buf);
+}
+
 void Telemetry::cmd(double t, uint8_t mode, const int16_t wheel[4]) {
     if (!any_sink_) return;
     char buf[128];
@@ -172,6 +180,16 @@ void Telemetry::event(double t, const std::string& name) {
     char buf[128];
     std::snprintf(buf, sizeof buf, "{\"type\":\"event\",\"t\":%.4f,\"name\":\"%s\"}\n",
                   t, name.c_str());
+    raw(buf);
+}
+
+void Telemetry::eventAt(double t, const std::string& name, float x, float y) {
+    if (!any_sink_) return;
+    // name 为固定 ASCII 标识，无转义需求
+    char buf[192];
+    std::snprintf(buf, sizeof buf,
+        "{\"type\":\"event\",\"t\":%.4f,\"name\":\"%s\",\"x\":%.4f,\"y\":%.4f}\n",
+        t, name.c_str(), x, y);
     raw(buf);
 }
 

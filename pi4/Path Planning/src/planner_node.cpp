@@ -1,4 +1,5 @@
 #include <vision/planner_node.h>
+#include <vision/evlog.h>
 #include <vision/telemetry.h>
 #include <cmath>
 #include <cstdio>
@@ -12,9 +13,10 @@ static constexpr int kHoldRetryTicks = 20;    // A* 无路保持期重规划节�
                                               // （d-T17 教训：全网格 A* 搜索不得进 100Hz 临界区）
 
 PlannerNode::PlannerNode(Mailbox<PoseMsg>& pose_in, Mailbox<CmdMsg>& cmd_out,
-                         MapData map, const PlannerLimits& lim, Telemetry* tele)
+                         MapData map, const PlannerLimits& lim, Telemetry* tele,
+                         EventLog* evlog)
     : mb_pose_(pose_in), mb_cmd_(cmd_out), map_(std::move(map)), lim_(lim),
-      pp_(map_), tele_(tele) {
+      pp_(map_), tele_(tele), evlog_(evlog) {
     {
         PidConfig c;
         c.kp = lim_.kp_xy;                    // 位置环：纯 P（决策 #13）
@@ -32,6 +34,11 @@ PlannerNode::PlannerNode(Mailbox<PoseMsg>& pose_in, Mailbox<CmdMsg>& cmd_out,
     next_tick_ = clock_::now() + TICK;
 }
 
+void PlannerNode::logEvent(const char* code, const std::string& params) {
+    if (!evlog_) return;
+    evlog_->event(evlogNowUs(), "pi:planner", code, params);
+}
+
 void PlannerNode::initPhaseFor(const Waypoint& wp) {
     switch (wp.motion) {
     case Motion::SPIN:      phase_ = Phase::TURN_TO_THETA;   break;
@@ -40,17 +47,24 @@ void PlannerNode::initPhaseFor(const Waypoint& wp) {
     }
     hold_t_ = 0;
     align_warned_ = false;
+    decel_logged_ = false;
     leg_planned_ = false;   // M1.7：新腿懒规划（腿首 tick 用最新位姿+物块集跑 A*）
     leg_hold_ = false;      // 决策 #48：保持状态随腿复位
     hold_retry_ = 0;
     leg_path_.clear();
     leg_i_ = 0;
+    char p[160];
+    std::snprintf(p, sizeof p, "wp=%zu;x=%.4f;y=%.4f;th=%.4f", idx_, wp.x, wp.y, wp.theta);
+    logEvent("PLAN_TARGET", p);
 }
 
 void PlannerNode::setBlocks(const std::vector<BlockObstacle>& blocks) {
     pp_.setBlocks(blocks);
     leg_planned_ = false;   // 当前腿用新块集重规划（下一 tick 生效）
     std::printf("[PLANNER] 物块注入 %zu 块（世界系），当前腿将重规划\n", blocks.size());
+    char q[64];
+    std::snprintf(q, sizeof q, "blocks=%zu", blocks.size());
+    logEvent("PLAN_REPLAN", q);
 }
 
 void PlannerNode::setBlocksCarFrame(const std::vector<std::pair<float, float>>& fwd_side,
@@ -84,6 +98,9 @@ void PlannerNode::ensureLegPlanned(const PoseMsg& p) {
                 const double t = std::chrono::duration<double>(clock_::now().time_since_epoch()).count();
                 tele_->event(t, "astar_fail");   // 真实时钟秒（与 path 行同时基，勿硬编码 0.0）
             }
+            char q[128];
+            std::snprintf(q, sizeof q, "wp=%zu;x=%.4f;y=%.4f", idx_, p.x, p.y);
+            logEvent("PLAN_ASTAR_FAIL", q);
         }
         leg_path_.clear();   // 清残留：中途改块集致失败时，旧子路径不能继续直驱
         leg_i_ = 0;
@@ -93,6 +110,9 @@ void PlannerNode::ensureLegPlanned(const PoseMsg& p) {
     if (leg_hold_) {   // 保持中恢复
         leg_hold_ = false;
         std::printf("[PLANNER] 航点 %zu 重规划成功，恢复行驶\n", idx_);
+        char q[128];
+        std::snprintf(q, sizeof q, "wp=%zu;x=%.4f;y=%.4f", idx_, p.x, p.y);
+        logEvent("PLAN_REPLAN", q);
     }
     if (path.size() > 1) {
         astar_legs_++;
@@ -144,6 +164,15 @@ void PlannerNode::publishCmd(uint8_t mode, float vx, float vy, float w) {
         c.wheel[i] = int16_t(std::clamp(steps[i], -MAX_WHEEL_STEPS, MAX_WHEEL_STEPS));
     for (int i = 0; i < 3; ++i) c.servo[i] = 1500;   // 舵机中位（M1 不动机构）
     mb_cmd_.publish(c);
+
+    if (last_mode_ != 0xFF && last_mode_ != mode) {
+        char q[64];
+        std::snprintf(q, sizeof q, "from=%u;to=%u", unsigned(last_mode_), unsigned(mode));
+        logEvent("MODE_CHANGE", q);
+    }
+    last_mode_ = mode;
+    if (evlog_)
+        evlog_->cmd(evlogNowUs(), "pi:planner", ++cmd_seq_, mode, c.wheel);
 }
 
 void PlannerNode::step() {
@@ -160,10 +189,20 @@ void PlannerNode::step() {
         std::chrono::duration<double>(clock_::now().time_since_epoch()).count() - last_pose_t_ > POSE_STALE_S;
     if (stale) {
         if (done_) return;                    // 已完成：不再刷急停帧
+        if (!stale_logged_ && have_pose_) {   // 启动尚未收到首帧位姿不算故障
+            stale_logged_ = true;
+            char q[160];
+            std::snprintf(q, sizeof q, "age_ms=%.0f;x=%.4f;y=%.4f",
+                          1e3 * (std::chrono::duration<double>(
+                                     clock_::now().time_since_epoch()).count() - last_pose_t_),
+                          last_pose_.x, last_pose_.y);
+            logEvent("PLAN_FAILSAFE", q);
+        }
         ++failsafe_;
         publishCmd(0x00, 0, 0, 0);
         return;
     }
+    stale_logged_ = false;
     if (done_) { publishCmd(0x00, 0, 0, 0); return; }
 
     // ---- 解耦位置环（决策 #34）：用户系目标 → 三段状态机 ----
@@ -196,8 +235,16 @@ void PlannerNode::step() {
     // 航点推进：到位计数 + 切下一腿的初始相位（按 motion 类型分派）
     const auto advance = [&]() {
         ++reached_;
+        {
+            char q[160];
+            std::snprintf(q, sizeof q, "wp=%zu;n=%zu;err_m=%.4f", idx_, reached_, dist);
+            logEvent("PLAN_ARRIVE", q);
+        }
         if (++idx_ >= map_.waypoints.size()) {
             done_ = true;
+            char q[96];
+            std::snprintf(q, sizeof q, "n=%zu", reached_);
+            logEvent("PLAN_DONE", q);
         } else {
             initPhaseFor(map_.waypoints[idx_]);
         }
@@ -229,6 +276,13 @@ void PlannerNode::step() {
                      : 0.0f;
             hold_t_ = 0;
         } else {                          // 进入到位圈：停轮计时（防路过误判）
+            if (!decel_logged_) {
+                decel_logged_ = true;
+                char q[128];
+                std::snprintf(q, sizeof q, "wp=%zu;dist_m=%.4f;x=%.4f;y=%.4f",
+                              idx_, dist, p.x, p.y);
+                logEvent("PLAN_DECEL", q);
+            }
             pid_v_.reset(); pid_w_.reset();
             hold_t_ += 0.01f;
             if (hold_t_ >= lim_.hold_s) {
@@ -286,6 +340,13 @@ void PlannerNode::step() {
         } else if (!final_tgt) {
             ++leg_i_;                     // A* 中间子点：15mm 内切换下一段，不停车（决策 #36 连续性）
         } else {                          // 腿终点到位圈：停移计时（航向保持不动）
+            if (final_tgt && !decel_logged_) {
+                decel_logged_ = true;
+                char q[128];
+                std::snprintf(q, sizeof q, "wp=%zu;dist_m=%.4f;x=%.4f;y=%.4f",
+                              idx_, dist, p.x, p.y);
+                logEvent("PLAN_DECEL", q);
+            }
             pid_v_.reset(); pid_w_.reset();
             hold_t_ += 0.01f;
             if (hold_t_ >= lim_.hold_s) {

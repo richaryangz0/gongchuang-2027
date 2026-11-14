@@ -122,4 +122,90 @@ void unpackSensor(const uint8_t* p, SensorMsg& s) {
     s.temp = getI16(&p[30]);
 }
 
+// ---- v2 CONTROL (0x10) ----
+size_t packControl(const ControlMsg& c, uint8_t out[CONTROL_PAYLOAD_LEN]) {
+    out[0] = c.op;
+    out[1] = c.version;
+    putU16(&out[2], c.reserved);
+    putU32(&out[4], c.token);
+    return CONTROL_PAYLOAD_LEN;
+}
+
+void unpackControl(const uint8_t* p, ControlMsg& c) {
+    c.op       = p[0];
+    c.version  = p[1];
+    c.reserved = getU16(&p[2]);
+    c.token    = getU32(&p[4]);
+}
+
+// ---- v2 SESSION_CMD (0x12)：token + CMD16 ----
+size_t packSessionCmd(const SessionCmd& c, uint8_t out[SESSION_CMD_PAYLOAD_LEN]) {
+    putU32(&out[0], c.token);
+    out[4] = c.mode;
+    out[5] = c.flags;
+    for (int i = 0; i < 4; ++i) putI16(&out[6 + 2 * i], c.wheel[i]);
+    for (int i = 0; i < 3; ++i) putU16(&out[14 + 2 * i], c.servo[i]);
+    return SESSION_CMD_PAYLOAD_LEN;
+}
+
+void unpackSessionCmd(const uint8_t* p, SessionCmd& c) {
+    c.token = getU32(&p[0]);
+    c.mode  = p[4];
+    c.flags = p[5];
+    for (int i = 0; i < 4; ++i) c.wheel[i] = getI16(&p[6 + 2 * i]);
+    for (int i = 0; i < 3; ++i) c.servo[i] = getU16(&p[14 + 2 * i]);
+}
+
+// ---- v2 STATUS (0x11) ----
+size_t packStatus(const StatusMsg& s, uint8_t out[STATUS_PAYLOAD_LEN]) {
+    out[0] = s.version;
+    out[1] = s.state;
+    putU16(&out[2], s.faults);
+    putU32(&out[4], s.token);
+    putU32(&out[8], s.boot_id);
+    putU32(&out[12], s.age_us);
+    putU16(&out[16], s.last_seq);
+    out[18] = s.capabilities;
+    out[19] = s.reserved;
+    putU32(&out[20], s.rejected);
+    putU32(&out[24], s.rx_errors);
+    putU32(&out[28], s.stop_epoch);
+    for (int i = 0; i < 4; ++i) putI16(&out[32 + 2 * i], s.wheel[i]);
+    return STATUS_PAYLOAD_LEN;
+}
+
+void unpackStatus(const uint8_t* p, StatusMsg& s) {
+    s.version      = p[0];
+    s.state        = p[1];
+    s.faults       = getU16(&p[2]);
+    s.token        = getU32(&p[4]);
+    s.boot_id      = getU32(&p[8]);
+    s.age_us       = getU32(&p[12]);
+    s.last_seq     = getU16(&p[16]);
+    s.capabilities = p[18];
+    s.reserved     = p[19];
+    s.rejected     = getU32(&p[20]);
+    s.rx_errors    = getU32(&p[24]);
+    s.stop_epoch   = getU32(&p[28]);
+    for (int i = 0; i < 4; ++i) s.wheel[i] = getI16(&p[32 + 2 * i]);
+}
+
+// ---- v2 IMU (0x13)：accel 在 gyro 之前 ----
+size_t packImu(const ImuMsg& m, uint8_t out[IMU_PAYLOAD_LEN]) {
+    putU32(&out[0], m.ts_us);
+    for (int i = 0; i < 3; ++i) putI16(&out[4 + 2 * i], m.accel[i]);
+    for (int i = 0; i < 3; ++i) putI16(&out[10 + 2 * i], m.gyro[i]);
+    putI16(&out[16], m.temp);
+    putU16(&out[18], m.sample_seq);
+    return IMU_PAYLOAD_LEN;
+}
+
+void unpackImu(const uint8_t* p, ImuMsg& m) {
+    m.ts_us = getU32(&p[0]);
+    for (int i = 0; i < 3; ++i) m.accel[i] = getI16(&p[4 + 2 * i]);
+    for (int i = 0; i < 3; ++i) m.gyro[i]  = getI16(&p[10 + 2 * i]);
+    m.temp       = getI16(&p[16]);
+    m.sample_seq = getU16(&p[18]);
+}
+
 } // namespace vision

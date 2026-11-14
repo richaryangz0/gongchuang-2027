@@ -85,6 +85,9 @@ class State:
         self.path_pts = []       # [(x,y), ...] 规划路径航点
         self.target = None       # (x, y, th)
         self.trail = []          # [(x,y), ...] 位姿轨迹（激光点轨迹）
+        self.truth_trail = []    # [(x,y), ...] 真值轨迹（回放/仿真对照）
+        self.events = []         # [(x,y,name), ...] 带位置的事件点
+        self.last_event = None   # (name, t) 最近事件（无位置也显示）
         self.pose = None         # 最新 (x, y, th)
         self.lock = threading.Lock()
 
@@ -97,6 +100,16 @@ class State:
                 self.path_pts = [tuple(p) for p in j["pts"]]
             elif t == "target":
                 self.target = (j["x"], j["y"], j["th"])
+            elif t == "truth":
+                self.truth_trail.append((j["x"], j["y"]))
+                if len(self.truth_trail) > 4000:
+                    self.truth_trail = self.truth_trail[-2000:]
+            elif t == "event":
+                self.last_event = (j.get("name", "event"), j.get("t", 0.0))
+                if "x" in j and "y" in j:
+                    self.events.append((j["x"], j["y"], j.get("name", "event")))
+                    if len(self.events) > 500:
+                        self.events = self.events[-300:]
             elif t == "pose":
                 self.pose = (j["x"], j["y"], j["th"])
                 self.trail.append((j["x"], j["y"]))
@@ -106,8 +119,9 @@ class State:
     def render_img(self, font, font_s):
         """渲染一帧 PIL 图（GTK 上屏 / PNG 落盘共用）。"""
         with self.lock:
-            map_pts, path_pts, target, trail, pose = (
-                self.map_pts, self.path_pts, self.target, self.trail, self.pose)
+            map_pts, path_pts, target, trail, pose, truth_trail, events, last_event = (
+                self.map_pts, self.path_pts, self.target, self.trail, self.pose,
+                self.truth_trail, self.events, self.last_event)
 
         W = H = int(FIELD * S) + 2 * MARGIN
         img = Image.new("RGB", (W, H), (255, 255, 255))
@@ -123,6 +137,12 @@ class State:
                 dashed_line(dr, to_px(*a), to_px(*b), (0, 170, 0), dash=8, width=3)
         if len(trail) >= 2:                                # 轨迹：浅蓝实线
             dr.line([to_px(*p) for p in trail], fill=(120, 180, 255), width=2)
+        if len(truth_trail) >= 2:                          # 真值：灰色虚线（回放对照）
+            for a, b in zip(truth_trail, truth_trail[1:]):
+                dashed_line(dr, to_px(*a), to_px(*b), (150, 150, 150), dash=6, width=2)
+        for (ex, ey, _name) in events:                     # 事件点：品红小圈
+            x, y = to_px(ex, ey)
+            dr.ellipse([x - 4, y - 4, x + 4, y + 4], fill=(210, 0, 160))
         if target:                                         # 目标：橙十字 + 位姿→目标橙线
             x, y = to_px(target[0], target[1])
             dr.line([x - 12, y, x + 12, y], fill=(255, 120, 0), width=4)
@@ -132,10 +152,14 @@ class State:
         if pose:                                           # 车廓（黄凹形）+ 红点激光
             car_outline(dr, pose[:2], pose[2])
 
-        dr.text((MARGIN, 12), "pc_viewer  |  green dashes = path, blue = trail, "
-                              "orange cross = target, yellow notch + red dot = car, "
-                              "black squares = blocks",
+        dr.text((MARGIN, 12), "pc_viewer  |  green dashes = path, blue = est trail, "
+                              "gray dashes = truth, orange cross = target, "
+                              "yellow notch + red dot = car, black squares = blocks, "
+                              "magenta dots = events",
                 fill=(0, 0, 0), font=font)
+        if last_event:
+            dr.text((MARGIN, 36), f"last event: {last_event[0]}  t={last_event[1]:.2f}s",
+                    fill=(150, 0, 110), font=font_s)
         return img
 
     @staticmethod
@@ -199,6 +223,7 @@ def stream_thread(st, args):
 def png_only_loop(st, args, fonts):
     """降级模式（--no-window / 无 GTK / 无 DISPLAY）：收流线程 + 主线程节流写 PNG。"""
     font, font_s = fonts
+    threading.Thread(target=stream_thread, args=(st, args), daemon=True).start()
     last_draw = 0.0
     while True:
         now = time.time()

@@ -45,4 +45,50 @@ struct CmdMsg {
     uint16_t servo[3];         // 三个舵机角度，0.1° 为单位
 };
 
+// ---- v2 帧（F407 台架，docs/接口契约.md 是唯一权威）----
+
+// IMU 帧(0x13) 载荷镜像：传感器寄存器原轴；无轮速、无磁力计
+struct ImuMsg {
+    uint32_t seq;         // 帧头 SEQ（丢帧检测用）
+    uint32_t ts_us;       // F407 采样时刻 µs（轮询开始，非 DRDY 同步）
+    int16_t  accel[3];    // accel/8192 → g
+    int16_t  gyro[3];     // gyro/65.5 → °/s；gyro×π/(180×65.5) → rad/s
+    int16_t  temp;        // temp/340 + 36.53 → °C
+    uint16_t sample_seq;  // 成功新样本 +1；TX 忙丢遥测会跳号
+};
+
+// STATUS 帧(0x11) 载荷镜像
+struct StatusMsg {
+    uint8_t  version;     // =2
+    uint8_t  state;       // 0=DISARMED 1=READY 2=ARMED 3=FAULT
+    uint16_t faults;      // timeout1、RX2、CAN4、platform8
+    uint32_t token;       // 会话 token（无会话 0）
+    uint32_t boot_id;     // 本次启动 RNG 值
+    uint32_t age_us;      // 距最后合法 SESSION_CMD 的 us；无已接受序号时 FFFFFFFF
+    uint16_t last_seq;    // 最后合法 SESSION_CMD 序号；无序号 0（非有效标志）
+    uint8_t  capabilities;// BENCH1、IMU_VALID2、MOTION4
+    uint8_t  reserved;    // =0
+    uint32_t rejected;    // 语义拒绝计数
+    uint32_t rx_errors;   // CRC/坏长度/残帧计数
+    uint32_t stop_epoch;  // 每次撤销/故障递增
+    int16_t  wheel[4];    // 接受的目标等效步/s（非电机实际反馈）
+};
+
+// CONTROL 帧(0x10) 载荷
+struct ControlMsg {
+    uint8_t  op;          // 1=HELLO 2=ARM 3=DISARM 4=CLEAR
+    uint8_t  version;     // =2
+    uint16_t reserved;    // =0
+    uint32_t token;       // HELLO/CLEAR 必须 0；ARM 必须匹配；DISARM 不检查
+};
+
+// SESSION_CMD 帧(0x12) 载荷 = token + CMD16（CMD16 复用 v1 CMD 16B 布局）
+struct SessionCmd {
+    uint32_t token;
+    uint8_t  mode;        // 0=撤销/停止 1=目标
+    uint8_t  flags;       // 必须 0
+    int16_t  wheel[4];    // 四轮 i16 等效步/s，±4000 软件包络
+    uint16_t servo[3];    // 必须全 0（保留，当前不执行）
+};
+
 } // namespace vision

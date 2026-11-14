@@ -8,6 +8,7 @@
 
 # Native and MCU build output
 build/
+build-ci/
 bin/
 obj/
 Objects/

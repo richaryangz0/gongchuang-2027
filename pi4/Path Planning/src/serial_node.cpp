@@ -44,8 +44,7 @@ bool SerialNode::tryOpen() {
     tio.c_cflag |= CLOCAL | CREAD;
     tio.c_cc[VMIN] = 0;                      // 配合 poll：读永不阻塞
     tio.c_cc[VTIME] = 0;
-    ::cfsetispeed(&tio, B921600);            // pty 上只被记录；真机上是真波特率
-    ::cfsetospeed(&tio, B921600);
+    // USB CDC（ttyACM）无波特率概念；v1 仅在 pty 仿真使用，无需设波特率
     if (::tcsetattr(fd_, TCSANOW, &tio) != 0) { closeFd(); return false; }
     ::tcflush(fd_, TCIOFLUSH);               // 丢弃打开前的残留字节
     ++st_.reconnects;
