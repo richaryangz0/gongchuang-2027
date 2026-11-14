@@ -68,8 +68,11 @@ int main(void) {
         btn = btn_debounced();
         if (pw_stage == PW_OFF) {
             if (btn && !btn_prev) {
-                /* 先给传感器/外设上电，再初始化依赖供电的 IMU 芯片 */
+                /* 先给传感器/外设上电，再初始化依赖供电的 IMU 芯片与编码器 */
                 board_power_set(BOARD_PWR_AUX, 1);
+                /* 编码器是纯输入，定时器只计数、不驱动外部器件；放在 AUX 上电之后清零 CNT，
+                 * 让计数零点对应编码器已经供电的时刻。 */
+                board_encoder_init();
 #if BOARD_IMU_ENABLE
                 mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
 #endif

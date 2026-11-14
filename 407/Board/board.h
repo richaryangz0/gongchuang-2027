@@ -3,6 +3,7 @@
 #include "wire.h"
 #include "pd42.h"
 #include "mpu6050.h"
+#include "encoder.h"
 /* No actuator output path in this bench image. Production needs reviewed
  * addresses, units, signs and independent enable/stop hardware. */
 #define BOARD_CAPABILITIES 1u
@@ -22,6 +23,26 @@
 #define BOARD_BTN_PORT      GPIOC
 #define BOARD_BTN_PIN       GPIO_Pin_13 /* PC13 启动按键，内部上拉，低电平触发 */
 
+/* ---- 独立里程计编码器（PD-1503-ENC ABZ，TIM 编码器接口模式四倍频）----
+ * 2026-11-14 分配：ENC1=TIM2 CH1/CH2(PA0/PA1，32 位)；ENC2=TIM4 CH1/CH2(PB6/PB7，16 位)。
+ * 两组脚在 DS8626 Table 7 均为 FT（5V 容忍输入），编码器 5V 推挽供电可直接接入。
+ * 纯输入、内部上拉：编码器未供电时 A/B 同为高，不产生伪计数；本模块不驱动任何外部器件。
+ * Z（每转 1 个 4µs 脉冲）本轮不接，预留 TIM3_CH1/CH2(PA6/PA7) 输入捕获做每转标定/打滑检测。 */
+#ifndef BOARD_ENC_ENABLE
+#define BOARD_ENC_ENABLE 1
+#endif
+#define BOARD_ENC_COUNT     2
+#define BOARD_ENC1_TIM      TIM2
+#define BOARD_ENC1_PORT     GPIOA
+#define BOARD_ENC1_PINS     (GPIO_Pin_0 | GPIO_Pin_1)
+#define BOARD_ENC1_AF       GPIO_AF_TIM2
+#define BOARD_ENC1_MASK     0xFFFFFFFFu
+#define BOARD_ENC2_TIM      TIM4
+#define BOARD_ENC2_PORT     GPIOB
+#define BOARD_ENC2_PINS     (GPIO_Pin_6 | GPIO_Pin_7)
+#define BOARD_ENC2_AF       GPIO_AF_TIM4
+#define BOARD_ENC2_MASK     0x0000FFFFu
+
 void board_init(void);
 uint32_t board_micros(void);
 uint32_t board_boot_id(void);
@@ -33,6 +54,9 @@ void board_watchdog_feed(void);
 void board_power_init(void);
 void board_power_set(uint16_t pins, int on);
 int board_button_pressed(void);
+void board_encoder_init(void);
+uint32_t board_encoder_raw(int index);
+uint32_t board_encoder_mask(int index);
 MPU6050Bus board_imu_bus(void);
 /* Compiled CAN2 adapter: PB12=RX, PB13=TX. Bench main still does not
  * initialize CAN or call it, so this change cannot move a real motor. */

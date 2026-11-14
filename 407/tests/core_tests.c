@@ -1,6 +1,7 @@
 #include "safety.h"
 #include "pd42.h"
 #include "mpu6050.h"
+#include "encoder.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -387,12 +388,47 @@ static void test_imu(void) {
     CHECK(m.errors == 2);
     ++checks;
 }
+static void test_encoder(void) {
+    Encoder e;
+    CHECK(ENCODER_COUNTS_PER_REV / ENCODER_PPR_X1 == 4); /* 正交四倍频 */
+    /* 32 位定时器：正反两个方向跨 0xFFFFFFFF 回绕 */
+    encoder_init(&e, 0xfffffffeu, 0xffffffffu);
+    CHECK(e.ready && !e.total);
+    CHECK(encoder_update(&e, 5u) == 7);
+    CHECK(encoder_update(&e, 0xfffffffcu) == -9);
+    CHECK(e.total == -2);
+    CHECK(!encoder_update(&e, 0xfffffffcu)); /* 重复读数不产生增量 */
+    CHECK(e.total == -2);
+    /* 16 位定时器（TIM4）：同样的回绕在 65536 处也必须连续 */
+    encoder_init(&e, 65530u, 0xffffu);
+    CHECK(encoder_update(&e, 3u) == 9);
+    CHECK(encoder_update(&e, 65530u) == -9);
+    CHECK(!e.total);
+    /* 58mm 从动轮、4096 counts/rev：整圈 = π×58mm，残数不截断 */
+    encoder_init(&e, 0, 0xffffffffu);
+    CHECK(encoder_update(&e, 4096u) == 4096);
+    CHECK(encoder_distance_um(&e) == ENCODER_UM_PER_REV);
+    CHECK(encoder_update(&e, 8192u) == 4096);
+    CHECK(encoder_distance_um(&e) == 2 * ENCODER_UM_PER_REV);
+    CHECK(encoder_update(&e, 0u) == -8192);
+    CHECK(!encoder_distance_um(&e));
+    encoder_init(&e, 0, 0xffffffffu);
+    CHECK(encoder_update(&e, 1u) == 1);
+    CHECK(encoder_distance_um(&e) == ENCODER_UM_PER_REV / ENCODER_COUNTS_PER_REV); /* 44µm/计数 */
+    /* 极端累计不溢出 int64 */
+    encoder_init(&e, 0, 0xffffffffu);
+    CHECK(encoder_update(&e, 0x7fffffffu) > 0);
+    CHECK(encoder_distance_um(&e) > 0);
+    ++checks;
+}
 int main(void) {
     test_wire();
     test_safety();
     test_pd42();
     test_pd42_replies();
     test_imu();
-    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050)\n", checks);
+    test_encoder();
+    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder)\n",
+           checks);
     return 0;
 }
