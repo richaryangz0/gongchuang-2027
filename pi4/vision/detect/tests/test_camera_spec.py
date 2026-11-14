@@ -80,30 +80,37 @@ def main():
               "%r" % (conf["top"],))
         check("read_config_str", conf["rear"]["device"].endswith("usb-rear-video-index0"))
 
-        # 角色 -> 设备/端口
-        spec, meta = camera.resolve(role="top", conf=conf, verbose=False)
+        # 角色 -> 设备/端口：先造一个"存在的设备"，Linux 才不会在 resolve 里硬停
+        fake_dev = os.path.join(tmp, "video-index0")
+        write(fake_dev, "")
+        conf_ok = {"top": {"device": fake_dev, "index_win": 1, "port": 6000}}
+        spec, meta = camera.resolve(role="top", conf=conf_ok, verbose=False)
         check("resolve_role_meta", meta.get("port") == 6000, "%r" % (meta.get("port"),))
         if camera.platform_name() == "linux":
-            # 设备是占位名，不存在 -> 必须硬停（不能静默退回编号）
-            expect_exit("resolve_role_missing_device",
-                        lambda: camera.resolve(role="top", conf=conf, verbose=False),
-                        "设备不存在")
+            check("resolve_role_device_path", spec == fake_dev, repr(spec))
         else:
             check("resolve_role_windows_index", spec == 1, repr(spec))
 
-        # 设备存在时（Linux）按路径返回
-        fake_dev = os.path.join(tmp, "video-index0")
-        write(fake_dev, "")
-        conf2 = {"cam": {"device": fake_dev, "index_win": 3, "port": 6100}}
-        spec2, meta2 = camera.resolve(role="cam", conf=conf2, verbose=False)
+        # 设备不存在：Linux 必须硬停（不能静默退回编号）；Windows 走 index_win，不查路径
+        conf_bad = {"top": {"device": "/dev/v4l/by-id/does-not-exist", "index_win": 1,
+                            "port": 6000}}
         if camera.platform_name() == "linux":
-            check("resolve_role_device_path", spec2 == fake_dev, repr(spec2))
+            expect_exit("resolve_role_missing_device",
+                        lambda: camera.resolve(role="top", conf=conf_bad, verbose=False),
+                        "设备不存在")
         else:
-            check("resolve_role_windows_prefers_index", spec2 == 3, repr(spec2))
-        check("resolve_role_port_passthrough", meta2.get("port") == 6100)
+            spec_bad, _ = camera.resolve(role="top", conf=conf_bad, verbose=False)
+            check("resolve_role_windows_ignores_path", spec_bad == 1, repr(spec_bad))
+
+        # 编号兜底（Linux 会告警，但仍是合法返回值）
+        conf_idx = {"cam": {"index": 2, "index_win": 3, "port": 6100}}
+        spec4, meta4 = camera.resolve(role="cam", conf=conf_idx, verbose=False)
+        check("resolve_role_port_passthrough", meta4.get("port") == 6100)
+        check("resolve_role_index_fallback",
+              spec4 == (3 if camera.platform_name() == "windows" else 2), repr(spec4))
 
         # device 显式优先于 role/index
-        spec3, _ = camera.resolve(role="cam", device="7", index=2, conf=conf2, verbose=False)
+        spec3, _ = camera.resolve(role="cam", device="7", index=2, conf=conf_idx, verbose=False)
         check("resolve_device_priority", spec3 == 7, repr(spec3))
 
         # 未知角色
@@ -138,6 +145,25 @@ def main():
           set(obs_client.ROLE_SOURCES) == {"top", "rear"}
           and all(set(v) <= sources_ok for v in obs_client.ROLE_SOURCES.values()),
           "%r" % (obs_client.ROLE_SOURCES,))
+
+    # ---- 6. 模拟 Linux 分支：本地 Windows 也要能验证"设备不存在就硬停"
+    real_platform = camera.platform_name
+    try:
+        camera.platform_name = lambda: "linux"
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = os.path.join(tmp, "video0")
+            write(dev, "")
+            spec, _ = camera.resolve(role="x", conf={"x": {"device": dev}}, verbose=False)
+            check("linux_role_uses_device", spec == dev, repr(spec))
+            expect_exit("linux_missing_device_stops",
+                        lambda: camera.resolve(role="x",
+                                               conf={"x": {"device": "/dev/v4l/by-id/none"}},
+                                               verbose=False),
+                        "设备不存在")
+            spec2, _ = camera.resolve(role="x", conf={"x": {"index": 2}}, verbose=False)
+            check("linux_index_fallback_ok", spec2 == 2, repr(spec2))
+    finally:
+        camera.platform_name = real_platform
 
     print("\n=== %s ===" % ("全部通过" if not FAILS else "有失败项: %s" % FAILS))
     return 0 if not FAILS else 1

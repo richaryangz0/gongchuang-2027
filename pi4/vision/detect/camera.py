@@ -115,10 +115,11 @@ def _role_spec(role, item, verbose=True):
                     "  查一下： ls -l /dev/v4l/by-id/   （或 python3 camera.py --list）\n"
                     "  再改 %s 里的 device。" % (role, dev, CONFIG_PATH))
             return str(dev)
-        if idx is not None and verbose:
-            print("[相机] 警告：角色 %r 只配了编号 %s。Linux 上编号不保证指向同一台"
-                  "相机（插拔/枚举会跳），正式跑请配 device=/dev/v4l/by-id/..."
-                  % (role, idx), file=sys.stderr)
+        if idx is not None:
+            if verbose:
+                print("[相机] 警告：角色 %r 只配了编号 %s。Linux 上编号不保证指向同一台"
+                      "相机（插拔/枚举会跳），正式跑请配 device=/dev/v4l/by-id/..."
+                      % (role, idx), file=sys.stderr)
             return int(idx)
     raise SystemExit("[相机] 角色 %r 既没有可用的 device 也没有 index（%s）。"
                      % (role, CONFIG_PATH))
