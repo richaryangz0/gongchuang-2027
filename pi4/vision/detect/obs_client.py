@@ -12,9 +12,10 @@
     # 2) 单张图片跑真检测器（验证"检测 -> 观测行"）
     python3 obs_client.py --image out/disk.png --source disk --h config/homography.yaml
 
-    # 3) 相机实时（真正上场时的形态）
-    python3 obs_client.py --index 1 --source all --h config/homography.yaml
-    python3 obs_client.py --index 0 --source qr --qr-every 10 --h config/homography.yaml
+    # 3) 相机实时（真正上场时的形态）：按角色选设备与端口
+    python3 obs_client.py --camera top                       # 6000: disk/ring/block
+    python3 obs_client.py --camera rear                      # 6001: qr
+    python3 obs_client.py --index 1 --source all --h config/homography.yaml   # Windows 单相机调试
 
     # 4) 录像回放（离线调参/回归）
     python3 obs_client.py --video data/real/w1.avi --source ring --h config/homography.yaml
@@ -50,10 +51,19 @@ import cv2
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import camera  # noqa: E402
 import task_code  # noqa: E402
 
 # 六色编号（与任务码一致）
 COLOR_NAMES = {1: "red", 2: "yellow", 3: "blue", 4: "green", 5: "black", 6: "lblue"}
+
+# 角色默认检测器（2026-11-13 用户确认的分工；--source 显式给值时以命令行为准）
+#    top   6000：转盘/盘心、物料、圆环
+#    rear  6001：二维码；障碍物扫描与起点判定随后接入（见 records/pi5-dual-camera-*.md）
+ROLE_SOURCES = {
+    "top": ("disk", "ring", "block"),
+    "rear": ("qr",),
+}
 
 
 # ---------------------------------------------------------------- 行格式
@@ -209,18 +219,20 @@ def open_source(args):
             return True, img
         return one, (lambda: None), "image:%s" % args.image
 
-    be = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_V4L2
-    params = [cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"),
-              cv2.CAP_PROP_FRAME_WIDTH, 1280, cv2.CAP_PROP_FRAME_HEIGHT, 720,
-              cv2.CAP_PROP_FPS, 30]
-    try:
-        cap = cv2.VideoCapture(args.index, be, params)
-    except TypeError:
-        cap = cv2.VideoCapture(args.index, be)
-    if not cap.isOpened():
-        raise SystemExit("相机打不开（index=%d）；换个 --index 或关掉占用它的程序" % args.index)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    return (lambda: cap.read()), cap.release, "camera:%d" % args.index
+    # 相机：统一走 camera.py（Pi 上按角色→by-id，Windows 上按编号）
+    spec = getattr(args, "_cam_spec", None)
+    meta = getattr(args, "_cam_meta", None) or {}
+    if spec is None:
+        spec, meta = camera.resolve(role=args.camera, device=args.device, index=args.index)
+        args._cam_spec, args._cam_meta = spec, meta
+    cap = camera.open_cap(spec,
+                          meta.get("width", camera.WANT_W),
+                          meta.get("height", camera.WANT_H),
+                          meta.get("fps", camera.WANT_FPS),
+                          # 只在"没指定角色/设备、纯靠编号"时保留 Windows 自动试探
+                          probe=not args.camera and not args.device)
+    print("camera: %s  <- %r" % (camera.describe(cap), spec), file=sys.stderr)
+    return (lambda: cap.read()), cap.release, "camera:%s" % (spec,)
 
 
 def np_fromfile(path):
@@ -265,9 +277,15 @@ def live_loop(args, sender):
     tx = ext.get("tx_mm", 0.0) if ext else 0.0
     ty = ext.get("ty_mm", 0.0) if ext else 0.0
 
-    sources = {"all": ("disk", "ring", "block", "qr")}.get(args.source, (args.source,))
+    # 检测器：显式 --source 优先；否则按角色默认（top=disk/ring/block，rear=qr）
+    role_sources = getattr(args, "_role_sources", None)
+    if role_sources:
+        sources = tuple(role_sources)
+    else:
+        sources = {"all": ("disk", "ring", "block", "qr")}.get(args.source, (args.source,))
     next_frame, close_fn, name = open_source(args)
-    print("source: %s   detectors: %s  hz<=%.0f" % (name, ",".join(sources), args.hz), file=sys.stderr)
+    print("source: %s   role: %s   detectors: %s  hz<=%.0f"
+          % (name, args.camera or "-", ",".join(sources), args.hz), file=sys.stderr)
 
     # 单张图只有一帧，没有"多帧投票"可言：直接采用
     voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
@@ -385,15 +403,21 @@ def live_loop(args, sender):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=6000)
+    ap.add_argument("--port", type=int, default=None,
+                    help="观测端口；不给则取 config/cameras.yaml 里该角色的 port，再缺省 6000")
+    ap.add_argument("--camera", default=None,
+                    help="相机角色（config/cameras.yaml 里的 top/rear）；给了就按角色选设备+端口+检测器")
+    ap.add_argument("--device", default=None,
+                    help="直接指定设备路径（/dev/v4l/by-id/...），优先于 --camera")
     ap.add_argument("--seconds", type=float, default=10.0, help="0=不限")
     ap.add_argument("--hz", type=float, default=30.0, help="检测频率上限")
     ap.add_argument("--dry-run", action="store_true", help="只打印，不连服务器")
 
     ap.add_argument("--demo", action="store_true", help="发假数据（自检链路）")
 
-    ap.add_argument("--source", default="disk",
-                    choices=["disk", "ring", "block", "qr", "all"], help="跑哪个检测器")
+    ap.add_argument("--source", default=None,
+                    choices=["disk", "ring", "block", "qr", "all"],
+                    help="跑哪个检测器；不给则用角色的默认组合（top: disk/ring/block，rear: qr）")
     ap.add_argument("--image", default=None, help="单张图片（跑一次就退出）")
     ap.add_argument("--video", default=None, help="录像文件")
     ap.add_argument("--index", type=int, default=1, help="相机索引（Windows 本机常为 1）")
@@ -429,6 +453,22 @@ def main():
     if args.ring_diameters and args.ring_diameters.lower() not in ("off", "none", ""):
         args._ring_diam = tuple(float(x) for x in args.ring_diameters.replace(" ", "").split(",")
                                 if x)
+
+    # 角色 -> 设备 + 端口 + 默认检测器（2026-11-13 双相机；端口即角色）
+    args._cam_spec, args._cam_meta = None, {}
+    args._role_sources = None
+    conf = camera.load_cameras()
+    if args.camera or args.device:
+        spec, meta = camera.resolve(role=args.camera, device=args.device, index=None, conf=conf)
+        args._cam_spec, args._cam_meta = spec, meta
+        if args.port is None:
+            args.port = meta.get("port")
+        if args.source is None and args.camera in ROLE_SOURCES:
+            args._role_sources = ROLE_SOURCES[args.camera]
+    if args.port is None:
+        args.port = 6000
+    if args.source is None and args._role_sources is None:
+        args.source = "disk"        # 老行为：单相机调试默认只看盘心
 
     if args.demo:
         sender = Sender(args.host, args.port, args.dry_run)

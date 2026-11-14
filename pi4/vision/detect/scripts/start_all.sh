@@ -10,7 +10,7 @@
 #   PLANNER_BIN  C++ 主程序（默认 ~/pi4/build/vision_main）
 #   SERIAL_DEV   串口设备（默认 /dev/ttyACM0；台架可不存在，靠 MODE=idle 跑）
 #   MODE         idle|manual|plan（默认 idle）
-#   OBS_PORT     观测端口（默认 6000）
+#   ROLE         视觉角色 top|rear（默认 top；端口取 config/cameras.yaml）
 #   LOG_DIR      日志目录（默认 /tmp）
 #
 # 顺序说明:
@@ -24,7 +24,6 @@ cd "$HERE" || exit 1
 PLANNER_BIN="${PLANNER_BIN:-$HOME/pi4/build/vision_main}"
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 MODE="${MODE:-idle}"
-OBS_PORT="${OBS_PORT:-6000}"
 LOG_DIR="${LOG_DIR:-/tmp}"
 
 echo "== 1) 自检 =="
@@ -38,8 +37,9 @@ fi
 
 echo
 echo "== 2) 启动 C++ 规划进程（后台）=="
-"$PLANNER_BIN" --device "$SERIAL_DEV" --mode "$MODE" \
-               --obs-port "$OBS_PORT" --time 86400 \
+# 注意：vision_main 目前不认 --obs-port（未知参数会直接退出），观测监听随
+# C++ 观测消费者一起加；这里先不传，避免一启动就挂。
+"$PLANNER_BIN" --device "$SERIAL_DEV" --mode "$MODE" --time 86400 \
                > "$LOG_DIR/planner.log" 2>&1 &
 PLANNER_PID=$!
 echo "   pid=$PLANNER_PID  log=$LOG_DIR/planner.log"
@@ -53,14 +53,13 @@ cleanup() {
 }
 trap cleanup INT TERM
 
-# 等观测端口被监听（最多 5 s）
-for _ in $(seq 1 50); do
-    if (echo > "/dev/tcp/127.0.0.1/$OBS_PORT") 2>/dev/null; then
-        break
-    fi
-    sleep 0.1
-done
+# 等 C++ 进程活过 1 s（端口监听还没有，只能看进程）
+sleep 1
+if ! kill -0 "$PLANNER_PID" 2>/dev/null; then
+    echo "!! C++ 进程启动后立刻退出，看 $LOG_DIR/planner.log"
+    exit 1
+fi
 
 echo
 echo "== 3) 启动视觉进程（前台，Ctrl+C 结束全部）=="
-bash scripts/run_vision.sh 2>&1 | tee "$LOG_DIR/vision.log"
+ROLE="${ROLE:-top}" bash scripts/run_vision.sh 2>&1 | tee "$LOG_DIR/vision.log"

@@ -1,0 +1,26 @@
+[Unit]
+Description=Vision observer (%i: camera -> obs lines over TCP)
+After=network.target planner.service
+Wants=planner.service
+# 两路各自独立：一路崩只重启自己，不拖累另一路，也不拖累规划进程。
+# 端口与设备由 %i 角色决定（config/cameras.yaml）：top=6000、rear=6001。
+#
+# 启用：
+#   sudo cp scripts/vision@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now vision@top vision@rear
+#   journalctl -u vision@top -f
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/pi4/vision/detect
+Environment=ROLE=%i
+ExecStart=/home/ubuntu/pi4/vision/detect/scripts/run_vision.sh
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
