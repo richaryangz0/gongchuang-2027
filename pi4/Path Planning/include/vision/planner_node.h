@@ -33,12 +33,14 @@
 #include <vision/pid.h>
 #include <chrono>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace vision {
 
 class Telemetry;   // 可选遥测（规划路径行），只存指针
+class EventLog;    // 可选关键事件日志（docs/关键事件日志格式.md），只存指针
 
 struct PlannerLimits {
     float v_max        = V_MAX_MPS;   // GLOBAL_NAV 限速
@@ -55,7 +57,8 @@ struct PlannerLimits {
 class PlannerNode : public NodeBase {
 public:
     PlannerNode(Mailbox<PoseMsg>& pose_in, Mailbox<CmdMsg>& cmd_out,
-                MapData map, const PlannerLimits& lim, Telemetry* tele = nullptr);
+                MapData map, const PlannerLimits& lim, Telemetry* tele = nullptr,
+                EventLog* evlog = nullptr);
     ~PlannerNode() override { stop(); }
 
     bool   done() const { return done_; }             // 航点全部走完
@@ -78,6 +81,7 @@ protected:
 private:
     void publishCmd(uint8_t mode, float vx, float vy, float w);
     void initPhaseFor(const Waypoint& wp);   // 航点切换时按 motion 类型置初始相位
+    void logEvent(const char* code, const std::string& params);  // 事件日志（无日志时零开销）
     void ensureLegPlanned(const PoseMsg& p); // TRANSLATE 腿懒规划；无路→原地保持周期重试（决策 #48）
 
     // 相位：AUTO=旧三段；SPIN=原地转身；TRANSLATE_ALIGN/TRANSLATE=耦合平移两段
@@ -93,11 +97,16 @@ private:
     Pid            pid_v_, pid_w_;   // 直行速度 P / 航向 P（纯 P，决策 #13）
     PathPlanner    pp_;              // 分段 A*（M1.7）
     Telemetry*     tele_ = nullptr;  // 可选：规划出绕障路径时发 path 行
+    EventLog*      evlog_ = nullptr; // 可选：关键事件日志
 
     Phase    phase_ = Phase::TURN_TO_BEARING;
     size_t   idx_ = 0;
     bool     done_ = false;
     bool     align_warned_ = false;   // TRANSLATE_ALIGN 告警每腿只打一次
+    bool     decel_logged_ = false;   // 进减速圈事件每腿只记一次
+    bool     stale_logged_ = false;   // 断流急停每段只记一次
+    uint8_t  last_mode_ = 0xFF;       // MODE_CHANGE 检测
+    uint32_t cmd_seq_ = 0;            // 指令日志序号
     size_t   reached_ = 0;
     float    hold_t_ = 0;
     uint32_t failsafe_ = 0;

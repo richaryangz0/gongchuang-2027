@@ -33,9 +33,11 @@ public:
     void target(double t, float x, float y, float th); // 当前目标航点（M1.5c）：换航点时发
     void pose(double t, double ts_sim, float x, float y, float th,
               float vx, float vy, float w);
+    void truth(double t, float x, float y, float th);     // 真值轨迹（回放对齐用）
     void cmd(double t, uint8_t mode, const int16_t wheel[4]);
     void sensor(double t, const int16_t wheel_meas[4]);   // 低频采样，看轮速归零用
     void event(double t, const std::string& name);
+    void eventAt(double t, const std::string& name, float x, float y);  // 带位置的事件点
 
 private:
     void raw(const std::string& s, std::string* memo = nullptr);  // 已带 \n 的整行（文件+TCP 双汇，唯一写入口）

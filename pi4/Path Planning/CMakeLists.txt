@@ -20,6 +20,8 @@ add_library(vision_core STATIC
     src/map.cpp
     src/telemetry.cpp
     src/serial_node.cpp
+    src/serial_node_v2.cpp
+    src/evlog.cpp
     src/fusion_node.cpp
     src/planner_node.cpp
     src/pathplanner.cpp)
@@ -52,12 +54,26 @@ add_executable(vision_main src/vision_main.cpp)
 target_link_libraries(vision_main PRIVATE vision_core)
 target_compile_options(vision_main PRIVATE -Wall -Wextra)
 
+# v2 握手最小验证工具（对着真 407 跑，全程零速）
+add_executable(serial_v2_smoke src/serial_v2_smoke.cpp)
+target_link_libraries(serial_v2_smoke PRIVATE vision_core)
+target_compile_options(serial_v2_smoke PRIVATE -Wall -Wextra)
+
+# 关键事件日志回放（离线）：报告 + 喂回规划器 + 推现有 viewer
+add_executable(evlog_replay src/evlog_replay.cpp)
+target_link_libraries(evlog_replay PRIVATE vision_core)
+target_compile_options(evlog_replay PRIVATE -Wall -Wextra)
+
 # Run from the source directory because map tests use config/map_field.yaml.
 add_test(NAME base COMMAND vision_test)
 add_test(NAME m1 COMMAND vision_test_m1)
 add_executable(vision_test_regressions tests/test_regressions.cpp)
 target_link_libraries(vision_test_regressions PRIVATE vision_core util)
 add_test(NAME audit_regressions COMMAND vision_test_regressions)
-set_tests_properties(base m1 audit_regressions PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+add_executable(vision_test_evlog tests/test_evlog.cpp)
+target_link_libraries(vision_test_evlog PRIVATE vision_core)
+target_compile_options(vision_test_evlog PRIVATE -Wall -Wextra)
+add_test(NAME evlog COMMAND vision_test_evlog)
+set_tests_properties(base m1 audit_regressions evlog PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）

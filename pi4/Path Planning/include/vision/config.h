@@ -19,7 +19,7 @@ constexpr float ACCEL_LSB_PER_G    = 8192.0f; // ±4g 量程
 constexpr float GRAVITY_MPS2       = 9.80665f;
 
 // ---- 链路与频率 ----
-constexpr int      SERIAL_BAUD     = 921600;  // 决策 #15
+constexpr int      SERIAL_BAUD     = 921600;  // v1/USART 参考；USB CDC（ttyACM）无波特率概念
 constexpr uint32_t SENSOR_HZ       = 200;
 constexpr uint32_t CMD_HZ          = 100;
 constexpr uint32_t WATCHDOG_MS     = 200;     // 决策 #16（F407 侧 + Pi 侧新鲜度共用）

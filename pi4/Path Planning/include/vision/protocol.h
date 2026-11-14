@@ -13,14 +13,38 @@ namespace vision {
 
 constexpr uint8_t  FRAME_HEAD0   = 0xAA;
 constexpr uint8_t  FRAME_HEAD1   = 0x55;
-constexpr uint8_t  TYPE_CMD      = 0x01;   // Pi→F407，100Hz
-constexpr uint8_t  TYPE_SENSOR   = 0x02;   // F407→Pi，200Hz
+constexpr uint8_t  TYPE_CMD      = 0x01;   // v1 Pi→F407，100Hz（仿真冒烟保留）
+constexpr uint8_t  TYPE_SENSOR   = 0x02;   // v1 F407→Pi，200Hz（仿真冒烟保留）
 constexpr uint8_t  TYPE_DEBUG    = 0x03;   // 双向文本，可选
+
+// ---- v2（F407 台架新 TYPE，Pi 真机唯一权威；与 docs/接口契约.md 一致）----
+constexpr uint8_t  TYPE_CONTROL     = 0x10;   // Pi→F407 会话控制
+constexpr uint8_t  TYPE_STATUS      = 0x11;   // F407→Pi 状态，目标 50Hz
+constexpr uint8_t  TYPE_SESSION_CMD = 0x12;   // Pi→F407 会话内指令，100Hz
+constexpr uint8_t  TYPE_IMU         = 0x13;   // F407→Pi 原始 IMU，200Hz
+constexpr uint8_t  TYPE_OBSTACLE    = 0x14;   // 预留（未实现）
+
+constexpr uint8_t  CTRL_HELLO   = 1;   // token 必须 0，设备返回新 token
+constexpr uint8_t  CTRL_ARM     = 2;   // token 匹配
+constexpr uint8_t  CTRL_DISARM  = 3;   // token 不检查
+constexpr uint8_t  CTRL_CLEAR   = 4;   // token 必须 0 且当前 FAULT、live_faults=0
+
+constexpr uint8_t  STATE_DISARMED = 0;
+constexpr uint8_t  STATE_READY    = 1;
+constexpr uint8_t  STATE_ARMED    = 2;
+constexpr uint8_t  STATE_FAULT    = 3;
+
+constexpr uint8_t  PROTO_V2_VERSION = 2;
 
 constexpr size_t   PAYLOAD_MAX   = 64;
 constexpr size_t   FRAME_MAX     = 2 + 1 + 1 + 2 + PAYLOAD_MAX + 2;   // 72
 constexpr size_t   CMD_PAYLOAD_LEN  = 16;   // mode+flags+wheel[4]+servo[3]
 constexpr size_t   SENSOR_PAYLOAD_LEN = 32; // ts+gyro[3]+accel[3]+mag[3]+wheel[4]+temp
+
+constexpr size_t   CONTROL_PAYLOAD_LEN     = 8;    // op+version+reserved u16+token u32
+constexpr size_t   SESSION_CMD_PAYLOAD_LEN = 20;   // token u32 + CMD16
+constexpr size_t   STATUS_PAYLOAD_LEN      = 40;
+constexpr size_t   IMU_PAYLOAD_LEN         = 20;   // ts+accel[3]+gyro[3]+temp+sample_seq
 
 // ---- 字节序助手（显式小端，不依赖平台） ----
 inline void putU16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v & 0xFF); p[1] = uint8_t(v >> 8); }
@@ -67,5 +91,21 @@ void   unpackCmd(const uint8_t* p, struct CmdMsg& m);
 // ---- SENSOR (0x02) 载荷 32B：ts u32 + gyro[3] + accel[3] + mag[3] + wheel[4] i16 + temp i16 ----
 size_t packSensor(const struct SensorMsg& s, uint8_t out[SENSOR_PAYLOAD_LEN]);
 void   unpackSensor(const uint8_t* p, struct SensorMsg& s);
+
+// ---- v2 CONTROL (0x10) ----
+size_t packControl(const struct ControlMsg& c, uint8_t out[CONTROL_PAYLOAD_LEN]);
+void   unpackControl(const uint8_t* p, struct ControlMsg& c);
+
+// ---- v2 SESSION_CMD (0x12)：token + CMD16（CMD16 复用 v1 CMD 布局）----
+size_t packSessionCmd(const struct SessionCmd& c, uint8_t out[SESSION_CMD_PAYLOAD_LEN]);
+void   unpackSessionCmd(const uint8_t* p, struct SessionCmd& c);
+
+// ---- v2 STATUS (0x11) ----
+size_t packStatus(const struct StatusMsg& s, uint8_t out[STATUS_PAYLOAD_LEN]);
+void   unpackStatus(const uint8_t* p, struct StatusMsg& s);
+
+// ---- v2 IMU (0x13)：accel 在 gyro 之前（与 v1 SENSOR 顺序不同）----
+size_t packImu(const struct ImuMsg& m, uint8_t out[IMU_PAYLOAD_LEN]);
+void   unpackImu(const uint8_t* p, struct ImuMsg& m);
 
 } // namespace vision

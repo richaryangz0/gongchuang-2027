@@ -13,8 +13,14 @@
 //   ./build/vision_main ... --tcp-port 9000 ...
 //   python3 tools/pc_viewer.py --port 9000          # PIL 实时渲染，eog 看 build/viewer.png
 //
+// 关键事件日志（赛后回放，docs/关键事件日志格式.md）：
+//   ./build/vision_main ... --log /tmp/z2.evlog --log-hz 10 --truth /tmp/z2.csv
+//   ./build/evlog_replay --log /tmp/z2.evlog --report
+//   ./build/evlog_replay --log /tmp/z2.evlog --play --port 9001
+//
 // 模式：idle(发停指令喂狗) / manual(匀速直行) / plan(航点闭环) / watchdog(1s 后彻底哑火测对端看门狗)
 #include <vision/config.h>
+#include <vision/evlog.h>
 #include <vision/fusion_node.h>
 #include <vision/mailbox.h>
 #include <vision/map.h>
@@ -31,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <random>
 #include <sstream>
 #include <string>
@@ -57,6 +64,8 @@ struct Args {
     std::string map_file;      // --map（plan 用）
     int zone = 0;              // --zone 1|2（plan 用：选出发点，缺省 0=未选）
     std::string telemetry;     // --telemetry
+    std::string log_file;      // --log（关键事件日志，docs/关键事件日志格式.md）
+    int log_hz = 10;           // --log-hz 位姿/指令日志采样上限（10=约 1MB/10min，100=严格复现）
     std::string truth;         // --truth（对拍）
     int pose_hz = 50;          // --pose-hz 遥测采样
     int tcp_port = 0;          // --tcp-port（M1.5c：TCP NDJSON 推流，PC 上位机连此端口看实时图）
@@ -80,6 +89,8 @@ Args parseArgs(int argc, char** argv) {
         else if (s == "--map")       a.map_file = need(i);
         else if (s == "--zone")      a.zone = std::atoi(need(i));
         else if (s == "--telemetry") a.telemetry = need(i);
+        else if (s == "--log")       a.log_file = need(i);
+        else if (s == "--log-hz")    a.log_hz = std::atoi(need(i));
         else if (s == "--tcp-port")  a.tcp_port = std::atoi(need(i));
         else if (s == "--truth")     a.truth = need(i);
         else if (s == "--pose-hz")   a.pose_hz = std::atoi(need(i));
@@ -501,7 +512,43 @@ int main(int argc, char** argv) {
     if (a.tcp_port > 0 && !tele.listenTcp(uint16_t(a.tcp_port)))
         std::printf("警告：TCP 端口 %d 监听失败（继续跑）\n", a.tcp_port);
 
-    PlannerNode planner(mb_pose, mb_cmd, map, lim, &tele);
+    // 关键事件日志（docs/关键事件日志格式.md）：与遥测并存；默认 10Hz，约 1MB/10min
+    EventLog evlog;
+    if (!a.log_file.empty()) {
+        char run_id[64];
+        const std::time_t tt = std::time(nullptr);
+        std::tm tmv{};
+        localtime_r(&tt, &tmv);
+        std::strftime(run_id, sizeof run_id, "%Y%m%dT%H%M%S", &tmv);
+        if (!evlog.open(a.log_file, run_id)) {
+            std::printf("警告：事件日志打不开 %s（继续跑）\n", a.log_file.c_str());
+        } else {
+            const uint64_t hz = a.log_hz > 0 ? uint64_t(a.log_hz) : 10;
+            evlog.setMinIntervalUs(1000000 / hz, 1000000 / hz, 200000, 500000, 100000);
+            evlog.event(evlogNowUs(), "pi:main", "SYS_BOOT", "ver=1");
+            for (size_t i = 0; i < map.waypoints.size(); ++i) {
+                const auto& w = map.waypoints[i];
+                evlog.waypoint(evlogNowUs(), "pi:main", uint32_t(i), w.x, w.y, w.theta,
+                               int(w.motion), w.reverse, w.rect_exempt);
+            }
+            for (size_t i = 0; i < field_rects.size(); ++i) {
+                const auto& r = field_rects[i];
+                evlog.rect(evlogNowUs(), "pi:main", uint32_t(i),
+                           r.x0, r.y0, r.x1, r.y1, r.margin, r.core);
+            }
+            for (const auto& b : a.blocks) {
+                char q[64];
+                std::snprintf(q, sizeof q, "x=%.4f;y=%.4f", b.first, b.second);
+                evlog.event(evlogNowUs(), "pi:main", "PLAN_BLOCK", q);
+            }
+            std::printf("事件日志: %s（位姿/指令 %lluHz，约 %.1fMB/10min）\n",
+                        a.log_file.c_str(), static_cast<unsigned long long>(hz),
+                        hz <= 10 ? 1.0 : (hz <= 50 ? 5.0 : 10.0));
+        }
+    }
+
+    PlannerNode planner(mb_pose, mb_cmd, map, lim, &tele,
+                        evlog.enabled() ? &evlog : nullptr);
     planner.setRects(field_rects);   // 定义与注释见上方 field_rects（决策 #42）
     std::printf("避障: 外扩禁区 3 矩形 + 真盘硬核已注入（转盘跑道/粗板/暂存板，决策 #42）\n");
     // M1.7 黑块注入（世界系块心，40×40 足迹）：A* 网格含块重建；未注入 = 无块直连（零行为变化）
@@ -534,6 +581,10 @@ int main(int argc, char** argv) {
     double t_tx_off = -1, t_wheel_zero = -1;
     double t_mission_done = -1;   // plan 模式任务完成时刻（提前收尾用，见下方主循环注释）
     uint32_t mb_seq_pose = 0, mb_seq_sensor = 0;
+    uint32_t evlog_pose_seq = 0, evlog_cmd_seq = 0;
+    uint64_t evlog_anchor_us = 0;      // 最近一条 P 的 Pi 时钟
+    double   evlog_anchor_ts = 0;      // 同一时刻的 F407 采样时间戳
+    bool     evlog_anchor_ok = false;
     const double min_pose_dt = 1.0 / a.pose_hz;
     double last_pose_logged = 0;
     size_t last_wp_sent = size_t(-1);   // M1.5c：已发 target 的航点下标（首次必发）
@@ -559,6 +610,7 @@ int main(int argc, char** argv) {
                     serial.setTxEnabled(false);   // 模拟 Pi 死机：一个字节都不发
                     t_tx_off = t;
                     tele.event(t, "tx_off");
+                    evlog.event(evlogNowUs(), "pi:main", "SYS_TX_OFF", "");
                     std::printf("[EVENT] t=%.3f 停止发送（等对端看门狗）\n", t);
                 } else if (t_tx_off < 0) {
                     CmdMsg c{};
@@ -573,6 +625,8 @@ int main(int argc, char** argv) {
                         wheelToSteps(ws.rr, GEAR_RATIO, STEPS_PER_REV)};
                     for (int i = 0; i < 4; ++i) c.wheel[i] = int16_t(steps[i]);
                     mb_cmd.publish(c);
+                    if (evlog.enabled())
+                        evlog.cmd(evlogNowUs(), "pi:main", ++evlog_cmd_seq, c.mode, c.wheel);
                 }
             } else if (a.mode == "manual") {
                 CmdMsg c{};
@@ -587,10 +641,14 @@ int main(int argc, char** argv) {
                     wheelToSteps(ws.rr, GEAR_RATIO, STEPS_PER_REV)};
                 for (int i = 0; i < 4; ++i) c.wheel[i] = int16_t(steps[i]);
                 mb_cmd.publish(c);
+                if (evlog.enabled())
+                    evlog.cmd(evlogNowUs(), "pi:main", ++evlog_cmd_seq, c.mode, c.wheel);
             } else { // idle
                 CmdMsg c{};
                 c.mode = 0x00;
                 mb_cmd.publish(c);
+                if (evlog.enabled())
+                    evlog.cmd(evlogNowUs(), "pi:main", ++evlog_cmd_seq, c.mode, c.wheel);
             }
         }
 
@@ -602,6 +660,16 @@ int main(int argc, char** argv) {
                 last_pose_logged = t;
                 tele.pose(t, ts_sim, p.x, p.y, p.theta, p.vx, p.vy, p.w);
                 est.push_back({ts_sim, p.x, p.y, p.theta});
+            }
+            // 事件日志：喂给规划器的那份位姿（内部再按 --log-hz 限频）
+            if (evlog.enabled()) {
+                const uint64_t t_log = evlogNowUs();
+                evlog_pose_seq++;
+                evlog.pose(t_log, "pi:fusion", evlog_pose_seq,
+                           p.x, p.y, p.theta, p.vx, p.vy, p.w);
+                evlog_anchor_us = t_log;
+                evlog_anchor_ts = ts_sim;
+                evlog_anchor_ok = true;
             }
         }
 
@@ -660,7 +728,23 @@ int main(int argc, char** argv) {
         std::printf("TCP: 端口=%d 末态=%s（收流总量与文件一致，见遥测行数）\n",
                     a.tcp_port, tele.clients() ? "有客户端连接" : "无客户端连接");
 
-    if (!a.truth.empty() && loadTruth(a.truth, tv)) reportCompare(tv, est);
+    if (!a.truth.empty() && loadTruth(a.truth, tv)) {
+        // 把 sim 真值按 F407 采样时钟映射到 Pi 单调时钟，写进日志（2Hz 限频）
+        // 这样日志自带真值，回放不需要外部 CSV，也不存在两个进程起点错位。
+        if (evlog.enabled() && evlog_anchor_ok) {
+            for (size_t i = 0; i < tv.size(); ++i) {
+                const double pi_us = double(evlog_anchor_us) +
+                                     (tv[i].t - evlog_anchor_ts) * 1e6;
+                if (pi_us < 0) continue;
+                evlog.truth(uint64_t(pi_us), "sim:truth", uint32_t(i),
+                            tv[i].x, tv[i].y, tv[i].th);
+            }
+        }
+        reportCompare(tv, est);
+    }
+    evlog.event(evlogNowUs(), "pi:main", "SYS_SHUTDOWN", "reason=normal");
+    evlog.flush();
+    evlog.close();
     tele.close();
     return 0;
 }
