@@ -12,3 +12,4 @@ python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
 # 但 .venv 体积大且不入库，用 -x 排除；CI 上本来也没有 .venv）
 python3 -m compileall -q -x '(\.venv|__pycache__)' "$VISION"
 python3 "$VISION/tests/test_camera_spec.py"
+python3 "$VISION/tests/test_start_synthetic.py"

@@ -1,0 +1,32 @@
+# config/start_zone.yaml —— 黄白起点地标检测参数（2026-11-14）
+#
+# 用途：判定从启停区 1 还是 2 出发（一键启动）。相机是 rear（车后转盘，159mm/下倾 28°）。
+# 本文件是这组参数的唯一来源；现场只改这里，不要改代码。
+#
+# 阈值怎么调：先跑
+#   python3 detect_start.py --image out/start.png --out out/start_ann.png
+# 看标注图里黄/白是不是都框住了；黄太严就放宽 h0/h1 或降 s0，白混进太多就降 v_min。
+
+yellow:
+  h0: 18        # HSV 色相下限（OpenCV 0~179）
+  h1: 35
+  s0: 90
+  s1: 255
+  v0: 90
+  v1: 255
+
+white:
+  s_max: 60     # 白 = 低饱和 + 高亮；S 上限太高会把灰地胶收进来
+  v_min: 160
+
+min_area_px: 800        # 黄+白合并区域的最小面积（1280x720 下约 3% 视场）
+min_yellow_px: 200      # 区域内黄色像素下限
+min_white_px: 200       # 区域内"贴着黄的白"像素下限
+adj_px: 15              # 判"白贴黄"的膨胀核（奇数）
+
+split_ratio: 0.5        # 画面中线；u < ratio*W 记为左侧
+zone_left: 1            # 地标在左 => 1 号启停区（现场摆车方向变了就改这两行）
+zone_right: 2
+
+vote_n: 7               # 最近 7 帧
+vote_k: 5               # 同一侧出现 5 次才认（锁存，防一键启动来回切区）
