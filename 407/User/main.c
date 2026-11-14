@@ -3,6 +3,7 @@
 #include "board.h"
 #include "stm32f4xx.h"
 #include "safety.h"
+#include "pd42_sched.h"
 #include <string.h>
 
 /* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */
@@ -22,6 +23,29 @@ static uint8_t btn_debounced(void) {
     return stable;
 }
 
+#if BOARD_CAN_SCHED_ENABLE
+/* 只读服务：先把 FIFO0 里的回帧分发给调度器，再推它一拍。
+ * 这里只会产生"读 RPM"请求，不构造速度/使能指令。 */
+static void can_service(PD42Sched *s, Safety *safety) {
+    uint32_t id;
+    uint8_t data[8], len;
+    int extended, remote, r;
+    unsigned n;
+    for (n = 0; n < 8u; n++) {
+        r = board_can_read(&id, &extended, &remote, data, &len);
+        if (!r) {
+            break;
+        }
+        if (r < 0) {
+            safety_fault(safety, FAULT_CAN); /* bus-off 只能复位恢复，不自动重试 */
+            return;
+        }
+        pd42_sched_receive(s, id, extended, remote, data, len, board_micros());
+    }
+    pd42_sched_tick(s, board_micros());
+}
+#endif
+
 int main(void) {
     Safety safety;
     WireParser parser;
@@ -32,6 +56,9 @@ int main(void) {
     uint8_t byte, caps, pw_stage = PW_OFF, btn = 0, btn_prev = 0;
     unsigned budget, i;
     int tx;
+#if BOARD_CAN_SCHED_ENABLE
+    PD42Sched sched;
+#endif
     memset(&parser, 0, sizeof(parser));
     memset(&imu, 0, sizeof(imu));
     board_init();
@@ -42,6 +69,18 @@ int main(void) {
      * 先一起使能时钟再初始化 CAN2）。失败则锁 FAULT，执行器不会上电。 */
     if (!board_can_init())
         safety_fault(&safety, FAULT_CAN);
+#if BOARD_CAN_SCHED_ENABLE
+    {
+        /* 地址 1..4、上行 ID 0x101..0x104 取自引脚使用表的出厂默认值，逐台上电后固化。
+         * 只读轮询，不产生速度/使能指令。 */
+        unsigned k;
+        pd42_sched_init(&sched, board_can_bus(), board_micros());
+        for (k = 0; k < 4u; k++) {
+            pd42_sched_add(&sched, (uint8_t)(k + 1u), 0x101u + k);
+            pd42_sched_set_job(&sched, k, PD42_JOB_RPM);
+        }
+    }
+#endif
     for (;;) {
         loop_start = board_micros();
         now = loop_start;
@@ -64,6 +103,11 @@ int main(void) {
             if (wire_feed(&parser, byte, &in))
                 safety_receive(&safety, &in, board_micros(), board_live_faults());
         }
+#if BOARD_CAN_SCHED_ENABLE
+        /* 只读轮询在故障后停止，避免持续重发把总线拖进 bus-off。 */
+        if (!safety.faults)
+            can_service(&sched, &safety);
+#endif
         /* ---- 上电时序状态机 ---- */
         btn = btn_debounced();
         if (pw_stage == PW_OFF) {

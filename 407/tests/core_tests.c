@@ -1,5 +1,6 @@
 #include "safety.h"
 #include "pd42.h"
+#include "pd42_sched.h"
 #include "mpu6050.h"
 #include "encoder.h"
 #include <stdio.h>
@@ -421,6 +422,103 @@ static void test_encoder(void) {
     CHECK(encoder_distance_um(&e) > 0);
     ++checks;
 }
+typedef struct {
+    uint32_t last_id;
+    uint8_t len[8], bytes[64];
+    unsigned sends;
+    int status;
+} SchedFake;
+static int sched_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
+    SchedFake *f = ctx;
+    f->last_id = id;
+    if (f->sends < 8u) {
+        f->len[f->sends] = n;
+        memcpy(f->bytes + f->sends * 8u, p, n);
+    }
+    ++f->sends;
+    return 0;
+}
+static int sched_poll(void *ctx, int mb) {
+    (void)mb;
+    return ((SchedFake *)ctx)->status;
+}
+static void sched_abort(void *ctx, int mb) {
+    (void)ctx;
+    (void)mb;
+}
+/* 0x29 读转速回帧：帧头/地址/功能码/成功标志/转速大端/累加校验/帧尾 */
+static void rpm_ack(uint8_t b[8], uint8_t addr, int16_t v) {
+    b[0] = 0xc5;
+    b[1] = addr;
+    b[2] = 0x29;
+    b[3] = 1;
+    b[4] = (uint8_t)((uint16_t)v >> 8);
+    b[5] = (uint8_t)((uint16_t)v & 0xffu);
+    b[6] = (uint8_t)(b[0] + b[1] + b[2] + b[3] + b[4] + b[5]);
+    b[7] = 0x5c;
+}
+/* 跑完一笔成功的读事务并收割，返回收割时刻 */
+static uint32_t sched_one_ok(PD42Sched *s, SchedFake *f, uint8_t addr, int16_t rpm, uint32_t t) {
+    uint8_t ack[8];
+    pd42_sched_tick(s, t);
+    pd42_sched_tick(s, t + 1u);
+    pd42_sched_tick(s, t + 2u);
+    CHECK(s->tx.state == PD42_ACK);
+    CHECK(f->last_id == 0x1000u + addr); /* 下行 ID = 0x1000|地址 */
+    rpm_ack(ack, addr, rpm);
+    CHECK(pd42_sched_receive(s, 0x100u + addr, 1, 0, ack, 8, t + 3u));
+    pd42_sched_tick(s, t + 3u);
+    return t + 3u;
+}
+static void test_pd42_sched(void) {
+    PD42Sched s;
+    SchedFake fake = {0};
+    PD42Bus bus = {&fake, sched_send, sched_poll, sched_abort};
+    uint32_t t;
+    unsigned k;
+    fake.status = 1;
+    pd42_sched_init(&s, bus, 0);
+    CHECK(!s.count && s.in_flight == PD42_SCHED_NONE);
+    pd42_sched_tick(&s, 0); /* 空调度不产生任何总线动作 */
+    CHECK(!fake.sends);
+    for (k = 0; k < 4u; k++) {
+        CHECK(pd42_sched_add(&s, (uint8_t)(k + 1u), 0x101u + k) == (int)k);
+        pd42_sched_set_job(&s, k, PD42_JOB_RPM);
+    }
+    CHECK(pd42_sched_add(&s, 9, 0x109u) == 4); /* 第 5 个节点没有任务，应被跳过 */
+    CHECK(pd42_sched_add(&s, 0, 0x10au) < 0);  /* 地址 0 是广播，不允许 */
+    /* 轮询顺序 1→2→3→4→回到 1：每次只允许一笔在途 */
+    t = sched_one_ok(&s, &fake, 1, -31, 0);
+    CHECK(s.node[0].rpm == -31 && (s.node[0].flags & PD42_NODE_RPM_VALID));
+    CHECK(s.in_flight == PD42_SCHED_NONE);
+    /* 2ms 事务间隔：刚收割完立刻 tick 不允许开下一笔 */
+    pd42_sched_tick(&s, t + 1u);
+    CHECK(s.in_flight == PD42_SCHED_NONE);
+    t = sched_one_ok(&s, &fake, 2, 100, t + 2000u);
+    CHECK(s.node[1].rpm == 100);
+    /* 节点 3 不应答：事务超时后该节点锁存故障并让出总线 */
+    pd42_sched_tick(&s, t + 2000u);
+    CHECK(s.in_flight == 2);
+    pd42_sched_tick(&s, t + 2001u);
+    CHECK(fake.last_id == 0x1003u && fake.sends == 3);
+    pd42_sched_tick(&s, t + 32000u); /* 事务从 4006 起算，30ms 后超时 */
+    CHECK(s.node[2].flags & PD42_NODE_FAULT); /* 事务已被重建，故障只留在节点上 */
+    CHECK(!(s.node[2].flags & PD42_NODE_RPM_VALID));
+    CHECK(s.faults == 1 && s.in_flight == PD42_SCHED_NONE);
+    /* 故障节点被跳过，下一笔轮到第 4 个节点；不是自动重试节点 3 */
+    pd42_sched_tick(&s, t + 32001u);
+    CHECK(s.in_flight == PD42_SCHED_NONE); /* 2ms 间隔仍未到 */
+    pd42_sched_tick(&s, t + 34000u);
+    CHECK(s.in_flight == 3);
+    pd42_sched_tick(&s, t + 34001u);
+    CHECK(fake.last_id == 0x1004u);
+    CHECK(pd42_sched_add(&s, 8, 0x108u) == 5); /* 第 6 个仍可加 */
+    CHECK(pd42_sched_add(&s, 10, 0x10au) < 0); /* 满 6 个后拒绝 */
+    pd42_sched_clear_fault(&s, 2);
+    CHECK(!s.node[2].flags);
+    CHECK(s.ok == 2);
+    ++checks;
+}
 int main(void) {
     test_wire();
     test_safety();
@@ -428,7 +526,9 @@ int main(void) {
     test_pd42_replies();
     test_imu();
     test_encoder();
-    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder)\n",
+    test_pd42_sched();
+    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
+           "PD42 bus scheduling)\n",
            checks);
     return 0;
 }

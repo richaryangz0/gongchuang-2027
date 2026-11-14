@@ -43,6 +43,13 @@
 #define BOARD_ENC2_AF       GPIO_AF_TIM4
 #define BOARD_ENC2_MASK     0x0000FFFFu
 
+/* ---- CAN2 只读轮询开关（默认关）----
+ * 打开后会按 1..4 号地址轮询四轮电机轴 RPM，只读状态、不发速度/使能。
+ * 必须有驱动器在线并会 ACK，否则重发会让总线进 bus-off；台架无驱动器时保持 0。 */
+#ifndef BOARD_CAN_SCHED_ENABLE
+#define BOARD_CAN_SCHED_ENABLE 0
+#endif
+
 void board_init(void);
 uint32_t board_micros(void);
 uint32_t board_boot_id(void);
@@ -62,4 +69,7 @@ MPU6050Bus board_imu_bus(void);
  * initialize CAN or call it, so this change cannot move a real motor. */
 PD42Bus board_can_bus(void);
 int board_can_init(void);
+/* CAN2 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=当前无帧，
+ * -1=总线关闭/硬件错误。调用方负责按 ID 分发给事务或调度器。 */
+int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
 #endif
