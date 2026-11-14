@@ -1,13 +1,15 @@
 [Unit]
-Description=Pi4 planner (C++ vision_main, listens on obs port)
+Description=Pi5 planner (C++ vision_main)
 After=network.target
 
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/home/ubuntu/pi4
-# 观测端口必须与 vision.service 的 OBS_PORT 一致
-ExecStart=/home/ubuntu/pi4/build/vision_main --device /dev/ttyACM0 --mode idle --obs-port 6000 --time 86400
+WorkingDirectory=/home/ubuntu/pi4/Path Planning
+# 观测监听尚未实现：vision_main 目前不认 --obs-port，传了会以"未知参数"退出。
+# 双端口（top=6000 / rear=6001）随 C++ 观测消费者一起加，届时这里改成
+#   --obs-port-top 6000 --obs-port-rear 6001
+ExecStart=/home/ubuntu/pi4/build/vision_main --device /dev/ttyACM0 --mode idle --time 86400
 Restart=always
 RestartSec=3
 StandardOutput=journal

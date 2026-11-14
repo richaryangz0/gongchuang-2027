@@ -17,7 +17,8 @@
 | `geo.py` | 坐标换算模块：读 H、像素→板系 mm、板系→车系（2D 刚体） | 可用；外参未填 |
 | `detect_circle.py` | 圆形检测 → 板系毫米坐标 + 半径；支持 `--live` 实时预览 | 可用 |
 | `detect_ring.py` | 圆环板：`--method contour`（默认，闭合厚环）/ `--method radial`（印刷同心环板，细线断线；按半径比值定环号，不依赖 H 精度） | 可用（radial 2026-11-12 加） |
-| `camera.py` | 取图（MJPG 1280×720），录像/存图 | 可用 |
+| `camera.py` | **统一取图入口**：按角色（`top`/`rear`）/ by-id 设备路径 / 编号选相机，MJPG 1280×720，录像/存图，`--list` 列设备、`--check` 自检 | 可用（2026-11-14 双相机改造） |
+| `config/cameras.yaml` | 两台相机的设备、端口、分辨率、挂高/俯角（**参数单一来源**） | 待填真实 by-id |
 | `replay.py` | 回放录像 | 可用 |
 | `config/homography.yaml` | 标定结果（H + 分辨率 + 高度 + holdout 误差） | **临时**，见下 |
 | `records/` | 实测记录（条件、数据、结论、复盘） | 持续写 |
@@ -44,6 +45,30 @@ $py = "$env:LOCALAPPDATA\camenv\Scripts\python.exe"
 # 3) 检测圆并输出毫米
 & $py detect_circle.py --index 1 --live
 ```
+
+## Pi 5 双相机（2026-11-13 起）
+
+| 角色 | 位置 | 离地 / 俯角 | 任务 | 端口 |
+|---|---|---|---|---|
+| `top` | 升降机构上，垂直向下（抓取时不动） | 300 mm / 0° | 转盘盘心、物料、圆环 | **6000** |
+| `rear` | 车后转盘 | 159 mm / 下倾 28° | 二维码、障碍物扫描、起点黄白地标 | **6001** |
+
+**端口即角色**：观测行里没有相机字段，C++ 侧按端口区分来源（两个监听端口尚未实现）。
+
+```bash
+# Pi 上：先按实际设备改 config/cameras.yaml 的 by-id（查法见下）
+python3 camera.py --list                 # /dev/video* + /dev/v4l/by-id/* + 配置里的角色
+python3 camera.py --check --camera top   # 能打开 + 能读到一帧（0=通过）
+python3 camera.py --check --camera rear
+
+# 两路各起一个进程（systemd 模板：vision@top / vision@rear）
+ROLE=top  bash scripts/run_vision.sh     # 6000: disk/ring/block
+ROLE=rear bash scripts/run_vision.sh     # 6001: qr
+ROLE=rear bash scripts/preflight.sh rear # 跑前自检
+```
+
+Windows 调试仍可用编号：`python3 camera.py --index 1`、`obs_client.py --index 1 --source all`。
+Linux 上用编号会告警——编号随插拔跳，**开错一台不报错但毫米全错**，所以上车只认 by-id。
 
 ## 实测数据（2026-10-27）
 
