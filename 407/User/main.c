@@ -1,8 +1,27 @@
 /* Bench firmware; original board examples: LXB / ALIENTEK.
  * No CAN/PWM output path. Never auto-start a motor on boot. */
 #include "board.h"
+#include "stm32f4xx.h"
 #include "safety.h"
 #include <string.h>
+
+/* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */
+enum { PW_OFF = 0, PW_WAIT_PI = 1, PW_ACTUATOR = 2 };
+
+/* 按键消抖：稳定 30ms 才判定（低电平 = 按下）。 */
+static uint8_t btn_debounced(void) {
+    static uint32_t last_change = 0;
+    static uint8_t last_raw = 0, stable = 0;
+    uint8_t raw = board_button_pressed();
+    if (raw != last_raw) {
+        last_raw = raw;
+        last_change = board_micros();
+    } else if ((uint32_t)(board_micros() - last_change) >= 30000u) {
+        stable = raw;
+    }
+    return stable;
+}
+
 int main(void) {
     Safety safety;
     WireParser parser;
@@ -10,7 +29,7 @@ int main(void) {
     MPU6050 imu;
     uint32_t now, last_status = 0, loop_start, last_rx = 0;
     uint16_t fault, tx_seq = 0;
-    uint8_t byte, caps;
+    uint8_t byte, caps, pw_stage = PW_OFF, btn = 0, btn_prev = 0;
     unsigned budget, i;
     int tx;
     memset(&parser, 0, sizeof(parser));
@@ -19,9 +38,10 @@ int main(void) {
     safety_init(&safety, board_boot_id());
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
-#if BOARD_IMU_ENABLE
-    mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
-#endif
+    /* CAN2 外设寄存器初始化不依赖外部供电，上电即做（CAN2 与 CAN1 共享时钟，
+     * 先一起使能时钟再初始化 CAN2）。失败则锁 FAULT，执行器不会上电。 */
+    if (!board_can_init())
+        safety_fault(&safety, FAULT_CAN);
     for (;;) {
         loop_start = board_micros();
         now = loop_start;
@@ -44,6 +64,29 @@ int main(void) {
             if (wire_feed(&parser, byte, &in))
                 safety_receive(&safety, &in, board_micros(), board_live_faults());
         }
+        /* ---- 上电时序状态机 ---- */
+        btn = btn_debounced();
+        if (pw_stage == PW_OFF) {
+            if (btn && !btn_prev) {
+                /* 先给传感器/外设上电，再初始化依赖供电的 IMU 芯片 */
+                board_power_set(BOARD_PWR_AUX, 1);
+#if BOARD_IMU_ENABLE
+                mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
+#endif
+                pw_stage = PW_WAIT_PI;
+            }
+        } else if (pw_stage == PW_WAIT_PI) {
+            /* 等 Pi 就绪握手(HELLO 使 safety 进入 READY)后再给执行器上电 */
+            if (safety.state == SAFE_READY) {
+                board_power_set(BOARD_PWR_ACTUATORS, 1);
+                pw_stage = PW_ACTUATOR;
+            }
+        }
+        /* 故障/失联：立即断执行器电源（比赛停机=退赛，不自动恢复上电）。
+         * 真正的死机/复位由 IWDG 复位兜底：复位后引脚浮空，开关电路下拉默认断电。 */
+        if (safety.faults)
+            board_power_set(BOARD_PWR_ACTUATORS, 0);
+        btn_prev = btn;
         caps = BOARD_CAPABILITIES;
         now = board_micros();
         if ((uint32_t)(now - last_status) >= 20000u) {

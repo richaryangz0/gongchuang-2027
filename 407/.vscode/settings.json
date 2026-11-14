@@ -1,4 +1,5 @@
 {
   "files.autoGuessEncoding": true,
-  "C_Cpp.errorSquiggles": "enabled"
+  "C_Cpp.errorSquiggles": "enabled",
+  "cmake.sourceDirectory": "D:/gongchuang/407/tests"
 }

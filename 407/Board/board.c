@@ -21,6 +21,31 @@ static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first
     GPIO_PinAFConfig(port, first, af);
     GPIO_PinAFConfig(port, last, af);
 }
+void board_power_init(void) {
+    GPIO_InitTypeDef g;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = BOARD_PWR_ACTUATORS | BOARD_PWR_AUX;
+    g.GPIO_Mode = GPIO_Mode_OUT;
+    g.GPIO_OType = GPIO_OType_PP;
+    g.GPIO_Speed = GPIO_Speed_2MHz;
+    GPIO_ResetBits(BOARD_POWER_PORT, g.GPIO_Pin); /* 上电默认全低：执行器/外设断电 */
+    GPIO_Init(BOARD_POWER_PORT, &g);
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = BOARD_BTN_PIN;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
+    GPIO_Init(BOARD_BTN_PORT, &g);
+}
+void board_power_set(uint16_t pins, int on) {
+    if (on)
+        GPIO_SetBits(BOARD_POWER_PORT, pins);
+    else
+        GPIO_ResetBits(BOARD_POWER_PORT, pins);
+}
+int board_button_pressed(void) {
+    return GPIO_ReadInputDataBit(BOARD_BTN_PORT, BOARD_BTN_PIN) == Bit_RESET;
+}
 void board_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;
@@ -63,6 +88,7 @@ void board_init(void) {
     USART_ITConfig(USART1, USART_IT_ERR, ENABLE);
     USART_Cmd(USART1, ENABLE);
     USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
+    board_power_init(); /* 电源开关默认全低 + 启动按键输入上拉 */
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
     IWDG_SetPrescaler(IWDG_Prescaler_32);
     IWDG_SetReload(99);
