@@ -1,0 +1,35 @@
+# config/turntable.yaml —— 转盘动态外参（rear 相机绕回转中心公转）
+#
+# 口径：docs/接口契约.md「光心与回转中心不共心 -> 动态外参」
+#     p_t = p_c + b                     # p_c: H 输出的板系 mm；b: 光轴落点在转盘系的位置
+#     p_b = R_z(θ_t + 零位) · p_t + c   # c: 回转轴在车体系（激光点原点）的位置
+#
+# [!] 本文件目前全是**占位值**，measured: false 时 scan_turntable 会拒绝出车系坐标。
+#     实测后把 measured 改成 true，只改这一处。
+
+measured: false
+
+# 光轴落点（H 的原点）在"以回转轴为原点"的转盘坐标系下的固定位置（mm）
+# 直觉：相机装在转盘上、离轴约 50 mm；正负号按实际安装定，装车后用"已知点反解"确认。
+cam_bx_mm: 0.0
+cam_by_mm: 50.0
+
+# 回转轴在车体系（激光点原点）的位置（mm）
+# 车后转盘在激光点后方约 140 mm 量级，横向按实际安装填。
+axis_x_mm: 0.0
+axis_y_mm: 140.0
+
+# 零位偏置（度）与正方向（+1/-1）：转盘"0°"不一定是机械零位，回差也要实测
+zero_offset_deg: 0.0
+sign: 1.0
+
+# 不确定度占位（接口契约：@1.8 m 横向 15~30 mm、视线 30~80 mm）
+#   σ_lat   = sigma_lat_mm_at_1m + sigma_lat_mm_per_m · d[m]
+#   σ_depth = sigma_depth_mm_at_1m · (d[m])²
+sigma_lat_mm_at_1m: 15.0
+sigma_lat_mm_per_m: 3.0
+sigma_depth_mm_at_1m: 15.0
+
+# 多角度去重：同一柱子在相邻角度的位置差小于这个半径就合成一条
+cluster_radius_mm: 40.0
+ttl_s: 0.5

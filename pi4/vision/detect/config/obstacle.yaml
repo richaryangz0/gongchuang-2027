@@ -1,0 +1,30 @@
+# config/obstacle.yaml —— 黑色障碍柱检测参数（rear 转盘相机，2026-11-14）
+#
+# 口径：docs/接口契约.md「障碍物观测几何」。柱高 100 mm、柱径 50 mm（待实测），
+# 锚点取"柱底与地面的接触线"。本文件是这组参数的唯一来源，实测后只改这里。
+#
+# 调试：
+#   python3 detect_obstacle.py --image out/rear_000.png --h config/homography_rear_floor.yaml
+# 看 out/obstacle.png 里红点是不是落在柱底、有没有把阴影/接缝框进来。
+
+v_max: 70              # 暗区亮度上限（HSV 的 V）；浅色地胶约 180~220
+use_adaptive: true     # 自适应阈值再补一刀，抗光照不均
+adaptive_block: 31
+adaptive_c: 12
+
+min_area_px: 120       # 1280x720 下约 0.01% 视场
+max_area_px: 20000
+min_aspect: 0.35       # 宽/高；低视角看柱子是竖条，横的接缝/阴影会被滤掉
+max_aspect: 2.2
+border_margin_px: 2    # 贴边目标不可信（被画面截断）
+
+# 地面接触约束：柱底宽度应接近"50 mm 在该距离下应有的像素宽"
+width_tol: [0.45, 2.2]
+
+# 距离闸门（mm）
+min_range_mm: 137.0    # 近端盲区：159 mm 高 / 下倾 28° / 垂直半视角 21.3° 推算
+max_range_mm: 1350.0   # 远端上限：10 mm 柱在 1.35 m 处约 6 px，再远不可信
+
+diameter_mm: 50.0      # 柱径（宽度约束用）
+height_mm: 100.0       # 柱高（只进置信度，不做硬闸门）
+ttl_s: 0.5             # 单帧观测有效期
