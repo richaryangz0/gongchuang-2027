@@ -58,43 +58,50 @@ def run(cmd, cwd=None, timeout=900):
 
 # ---------------------------------------------------------------- G 金标准
 
-def golden_servo() -> bool:
-    """资料公式：PWM = (角度/180)*1000 + 250，输入按 [0,180] 截断，0 表示脱力。"""
+def golden_wire() -> bool:
+    """资料独立手算：CRC-16/CCITT-FALSE（poly=0x1021、init=0xFFFF、不反射、xorout=0），
+    帧 = AA 55 TYPE LEN SEQ(小端) PAYLOAD CRC(小端)，总长 = LEN + 8。"""
     core = ROOT / "407" / "Core"
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
-        exe = td / "golden_servo"
+        exe = td / "golden_wire"
         code, out = run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-O1",
-                         str(FIXTURES / "golden_servo.c"), str(core / "servo.c"),
+                         str(FIXTURES / "golden_wire.c"), str(core / "wire.c"),
                          "-I", str(core), "-o", str(exe)])
         if code != 0:
             say(out)
-            return record(False, "G-servo-build", "金标准靶编译失败")
+            return record(False, "G-wire-build", "金标准靶编译失败")
         code, out = run([str(exe)])
         if code != 0:
-            return record(False, "G-servo-run", f"exit={code}")
+            return record(False, "G-wire-run", f"exit={code}")
 
-    # 独立手算：只依据资料公式，不看实现
-    expected = {}
-    for a in (0, 1, 45, 90, 180):
-        v = 250 + (a * 1000) // 180
-        expected[a] = min(max(v, 250), 1250)
-    expected_off = 0  # 资料：比较值 0 = 持续低电平 = 脱力
+    # 独立手算：只依据契约里的多项式与帧布局，不看实现
+    payload = bytes([0x01, 0x00, 0xFF])
+    seq = 0x1234
+    body = bytes([0x01, len(payload), seq & 0xFF, seq >> 8]) + payload
+    crc = 0xFFFF
+    for byte in body:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    frame = bytes([0xAA, 0x55]) + body + bytes([crc & 0xFF, crc >> 8])
 
-    got = {}
-    off = None
+    got_crc = got_len = None
+    got_frame = ""
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[0] == "off":
-            off = int(parts[1])
-        elif len(parts) == 2:
-            got[int(parts[0])] = int(parts[1])
+        if len(parts) == 2 and parts[0] == "crc":
+            got_crc = int(parts[1], 16)
+        elif len(parts) == 2 and parts[0] == "len":
+            got_len = int(parts[1])
+        elif len(parts) == 2 and parts[0] == "frame":
+            got_frame = parts[1].upper()
 
-    ok = True
-    for a, want in expected.items():
-        have = got.get(a)
-        ok &= record(have == want, f"G-servo-{a}deg", f"实测={have} 手算={want}")
-    ok &= record(off == expected_off, "G-servo-off", f"实测={off} 手算={expected_off}")
+    got_crc_text = f"0x{got_crc:04X}" if got_crc is not None else "missing"
+    ok = record(got_crc == 0x29B1, "G-wire-crc-check", f"实测={got_crc_text} 手算=0x29B1")
+    ok &= record(got_len == len(frame), "G-wire-frame-len", f"实测={got_len} 手算={len(frame)}")
+    ok &= record(got_frame == frame.hex().upper(), "G-wire-frame-bytes",
+                 f"实测={got_frame or 'missing'} 手算={frame.hex().upper()}")
     return ok
 
 
@@ -214,7 +221,7 @@ def main() -> int:
         return 0
 
     say("=== L1 判据有效性 ===")
-    ok = golden_servo()
+    ok = golden_wire()
     if not args.golden:
         first = MUTANTS[0]
         ok &= _mutant(first, control=True)

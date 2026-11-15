@@ -61,13 +61,15 @@ DOC_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".pdf", ".docx", ".SLDPR
 
 
 def changed_files(base: str, head: str) -> list[str]:
-    p = subprocess.run(["git", "diff", "--name-only", f"{base}...{head}"],
-                       cwd=str(ROOT), text=True,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # 用 -z 取 NUL 分隔的原始路径：git 默认 core.quotepath=true 会把非 ASCII 路径
+    # 输出成 "docs/\346\216\245..."，与 RISK_DOCS 的精确匹配必然失败。
+    p = subprocess.run(["git", "diff", "--name-only", "-z", f"{base}...{head}"],
+                       cwd=str(ROOT),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
-        sys.stderr.write(p.stdout)
+        sys.stderr.write(p.stderr.decode("utf-8", "replace"))
         sys.exit(2)
-    return [line.strip() for line in p.stdout.splitlines() if line.strip()]
+    return [x.decode("utf-8", "replace") for x in p.stdout.split(b"\0") if x]
 
 
 def classify(files: list[str]) -> dict[str, list[str]]:
