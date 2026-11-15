@@ -31,7 +31,7 @@ BUILD_PI = ROOT / "pi4" / "Path Planning" / "build"
 FLOORS = {
     "vision_test": 20,        # 项测试
     "vision_test_m1": 589,    # 项检查
-    "core_tests": 8,          # 个 group
+    "core_tests": 7,          # 个 group（main 实测 7；舵机组在开发分支，合入后抬回 8）
     "unittest": 4,            # 个 test
 }
 CTEST_FLOOR = 6          # pi4 4 个 + 407 2 个
