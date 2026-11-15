@@ -31,9 +31,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_ioreq.h"
-#if ! defined (USE_STM32446_EVAL) && ! defined (USE_STM32469I_EVAL)
-#include "lcd_log.h"
-#endif
+/* 本板移植：无 LCD 日志外设，去掉 lcd_log.h 依赖（ST 原版在非 EVAL 宏下包含它）。 */
 /** @addtogroup USBD_USER
   * @{
   */

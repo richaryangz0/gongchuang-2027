@@ -30,28 +30,9 @@
 #define __USB_CONF__H__
 
 /* Includes ------------------------------------------------------------------*/
-#if defined (USE_STM322xG_EVAL)
- #include "stm322xg_eval.h"
- #include "stm322xg_eval_lcd.h"
-
-#elif defined(USE_STM324xG_EVAL)
- #include "stm32f4xx.h"
- #include "stm324xg_eval.h" 
- #include "stm324xg_eval_lcd.h"
-
-#elif defined(USE_STM324x9I_EVAL)
- #include "stm32f4xx.h"
- #include "stm324x9i_eval.h" 
- #include "stm324x9i_eval_lcd.h"
-
-#elif defined (USE_STM3210C_EVAL)
- #include "stm32f10x.h"
- #include "stm3210c_eval.h" 
- #include "stm3210c_eval_lcd.h"
-
-#else
- #error "Missing define: Evaluation board (ie. USE_STM322xG_EVAL)"
-#endif
+/* 本板移植：非 EVAL 板，直接包含 SPL 设备头（工程已定义 STM32F40_41xxx +
+   USE_STDPERIPH_DRIVER）。ST 原版的 EVAL 板分支与 #error 已按板裁剪。 */
+#include "stm32f4xx.h"
 
 
 /** @addtogroup USB_OTG_DRIVER
@@ -79,7 +60,7 @@
 *  when FS core is used.
 *******************************************************************************/
 #ifndef USE_USB_OTG_FS
-/* #define USE_USB_OTG_FS */
+#define USE_USB_OTG_FS /* 本板：核心板 Type-C 直连 PA11/PA12，用 FS 内核 */
 #endif /* USE_USB_OTG_FS */
 
 #ifdef USE_USB_OTG_FS 
@@ -196,13 +177,10 @@
 #endif
 
 /****************** USB OTG MISC CONFIGURATION ********************************/
-#if defined(USE_STM324x9I_EVAL)
+/* 本板必须禁用 VBUS 检测：核心板 Type-C 的 VBUS 接降压芯片、未连 PA9（PA9 是
+   USART1_TX 日志）。开着检测只会去 PA9 读串口电平，设备永远判不了"已连接"。
+   保持禁用时 DCD_Init 会置 GCCFG.NOVBUSSENS，OTG 强制认为已连接。 */
 /* #define VBUS_SENSING_ENABLED */
-   /* VBUS sensing is disabled because in the USART RX/TX pins are shared with USB Pins
-      PA9/PA10 in the STM324x9I_EVAL */
-#else
-#define VBUS_SENSING_ENABLED
-#endif
 
 /****************** USB OTG MODE CONFIGURATION ********************************/
 /* #define USE_HOST_MODE */

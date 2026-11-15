@@ -1,247 +1,90 @@
 /**
   ******************************************************************************
   * @file    usbd_usr.c
-  * @author  MCD Application Team
-  * @version V1.2.0
-  * @date    09-November-2015
-  * @brief   This file includes the user application layer
+  * @brief   用户回调（LXBF407VET6 核心板移植版）
   ******************************************************************************
-  * @attention
-  *
-  * <h2><center>&copy; COPYRIGHT 2015 STMicroelectronics</center></h2>
-  *
-  * Licensed under MCD-ST Liberty SW License Agreement V2, (the "License");
-  * You may not use this file except in compliance with the License.
-  * You may obtain a copy of the License at:
-  *
-  *        http://www.st.com/software_license_agreement_liberty_v2
-  *
-  * Unless required by applicable law or agreed to in writing, software 
-  * distributed under the License is distributed on an "AS IS" BASIS, 
-  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-  * See the License for the specific language governing permissions and
-  * limitations under the License.
-  *
+  * ST 原版满篇 LCD_LOG/STM_EVAL 依赖且无 EVAL 宏时触发 #error；
+  * 本板没有这些外设，全部回调改为空实现 + 一个可查询的配置标志。
+  * ST 原始例程依赖 MCD-ST Liberty SW License Agreement V2：
+  *   http://www.st.com/software_license_agreement_liberty_v2
   ******************************************************************************
-  */ 
+  */
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_usr.h"
 
-/** @addtogroup STM32_USB_OTG_DEVICE_LIBRARY
-* @{
-*/
+static volatile uint8_t usb_configured;
 
-/** @defgroup USBD_USR 
-* @brief    This file includes the user application layer
-* @{
-*/ 
-
-/** @defgroup USBD_USR_Private_TypesDefinitions
-* @{
-*/ 
 /**
-* @}
-*/ 
+ * @brief  USBD_USR_Init
+ */
+void USBD_USR_Init(void)
+{
+    usb_configured = 0;
+}
 
-
-/** @defgroup USBD_USR_Private_Defines
-* @{
-*/ 
 /**
-* @}
-*/ 
+ * @brief  USBD_USR_DeviceReset / DeviceConfigured / ...
+ *         只维护配置标志，供诊断查询；不做任何外设动作。
+ */
+void USBD_USR_DeviceReset(uint8_t speed)
+{
+    (void)speed;
+    usb_configured = 0;
+}
 
+void USBD_USR_DeviceConfigured(void)
+{
+    usb_configured = 1;
+}
 
-/** @defgroup USBD_USR_Private_Macros
-* @{
-*/ 
-/**
-* @}
-*/ 
+void USBD_USR_DeviceSuspended(void)
+{
+    usb_configured = 0;
+}
 
+void USBD_USR_DeviceResumed(void)
+{
+}
 
-/** @defgroup USBD_USR_Private_Variables
-* @{
-*/ 
+void USBD_USR_DeviceConnected(void)
+{
+}
+
+void USBD_USR_DeviceDisconnected(void)
+{
+    usb_configured = 0;
+}
 
 USBD_Usr_cb_TypeDef USR_cb =
 {
-  USBD_USR_Init,
-  USBD_USR_DeviceReset,
-  USBD_USR_DeviceConfigured,
-  USBD_USR_DeviceSuspended,
-  USBD_USR_DeviceResumed,
-  
-  
-  USBD_USR_DeviceConnected,
-  USBD_USR_DeviceDisconnected,    
+    USBD_USR_Init,
+    USBD_USR_DeviceReset,
+    USBD_USR_DeviceConfigured,
+    USBD_USR_DeviceSuspended,
+    USBD_USR_DeviceResumed,
+    USBD_USR_DeviceConnected,
+    USBD_USR_DeviceDisconnected,
 };
 
-/**
-* @}
-*/
-
-/** @defgroup USBD_USR_Private_Constants
-* @{
-*/ 
-
-/**
-* @}
-*/
-
-
-
-/** @defgroup USBD_USR_Private_FunctionPrototypes
-* @{
-*/ 
-/**
-* @}
-*/ 
-
-
-/** @defgroup USBD_USR_Private_Functions
-* @{
-*/ 
-
-/**
-* @brief  USBD_USR_Init 
-*         Displays the message on LCD for host lib initialization
-* @param  None
-* @retval None
-*/
-void USBD_USR_Init(void)
-{  
-  /* Initialize LEDs */
-  STM_EVAL_LEDInit(LED1);
-  STM_EVAL_LEDInit(LED2);
-  STM_EVAL_LEDInit(LED3);
-  STM_EVAL_LEDInit(LED4);   
-  
-  /* Initialize the LCD */
-#if defined (USE_STM322xG_EVAL)
-  STM322xG_LCD_Init();
-#elif defined(USE_STM324xG_EVAL)
-  STM324xG_LCD_Init();
-  
-#elif defined(USE_STM324x9I_EVAL)
-  
-  LCD_Init();
-  LCD_LayerInit();
-  
-  /* Enable The Display */
-  LCD_DisplayOn(); 
-  /* Connect the Output Buffer to LCD Background Layer  */
-  LCD_SetLayer(LCD_FOREGROUND_LAYER);
-  
-  /* Clear the Background Layer */ 
-  LCD_Clear(LCD_COLOR_WHITE);
-  
-#elif defined (USE_STM3210C_EVAL)
-  STM3210C_LCD_Init();
-#else
- #error "Missing define: Evaluation board (ie. USE_STM322xG_EVAL)"
-#endif
-
-  LCD_LOG_Init();
-  
-#ifdef USE_USB_OTG_HS 
-  LCD_LOG_SetHeader((uint8_t*)" USB OTG HS VCP Device");
-#else
-  LCD_LOG_SetHeader((uint8_t*)" USB OTG FS VCP Device");
-#endif
-  LCD_UsrLog("> USB device library started.\n"); 
-  LCD_LOG_SetFooter ((uint8_t*)"     USB Device Library v1.2.0" );
-}
-
-/**
-* @brief  USBD_USR_DeviceReset 
-*         Displays the message on LCD on device Reset Event
-* @param  speed : device speed
-* @retval None
-*/
-void USBD_USR_DeviceReset(uint8_t speed )
+/* FS/HS 双套回调本板不用（只用 FS core），按头文件声明补空实例避免链接缺符号。 */
+USBD_Usr_cb_TypeDef USR_FS_cb =
 {
- switch (speed)
- {
-   case USB_OTG_SPEED_HIGH: 
-     LCD_LOG_SetFooter ((uint8_t*)"     USB Device Library v1.2.0 [HS]" );
-     break;
+    USBD_USR_Init,          USBD_USR_DeviceReset, USBD_USR_DeviceConfigured,
+    USBD_USR_DeviceSuspended, USBD_USR_DeviceResumed, USBD_USR_DeviceConnected,
+    USBD_USR_DeviceDisconnected,
+};
 
-  case USB_OTG_SPEED_FULL: 
-     LCD_LOG_SetFooter ((uint8_t*)"     USB Device Library v1.2.0 [FS]" );
-     break;
- default:
-     LCD_LOG_SetFooter ((uint8_t*)"     USB Device Library v1.2.0 [??]" );
- }
-}
-
-
-/**
-* @brief  USBD_USR_DeviceConfigured
-*         Displays the message on LCD on device configuration Event
-* @param  None
-* @retval Status
-*/
-void USBD_USR_DeviceConfigured (void)
+USBD_Usr_cb_TypeDef USR_HS_cb =
 {
-  LCD_UsrLog("> VCP Interface configured.\n");
-}
+    USBD_USR_Init,          USBD_USR_DeviceReset, USBD_USR_DeviceConfigured,
+    USBD_USR_DeviceSuspended, USBD_USR_DeviceResumed, USBD_USR_DeviceConnected,
+    USBD_USR_DeviceDisconnected,
+};
 
-/**
-* @brief  USBD_USR_DeviceSuspended 
-*         Displays the message on LCD on device suspend Event
-* @param  None
-* @retval None
-*/
-void USBD_USR_DeviceSuspended(void)
+int board_usb_configured(void)
 {
-  LCD_UsrLog("> USB Device in Suspend Mode.\n");
-  /* Users can do their application actions here for the USB-Reset */
+    return usb_configured;
 }
-
-
-/**
-* @brief  USBD_USR_DeviceResumed 
-*         Displays the message on LCD on device resume Event
-* @param  None
-* @retval None
-*/
-void USBD_USR_DeviceResumed(void)
-{
-  LCD_UsrLog("> USB Device in Idle Mode.\n");
-  /* Users can do their application actions here for the USB-Reset */
-}
-
-
-/**
-* @brief  USBD_USR_DeviceConnected
-*         Displays the message on LCD on device connection Event
-* @param  None
-* @retval Status
-*/
-void USBD_USR_DeviceConnected (void)
-{
-  LCD_UsrLog("> USB Device Connected.\n");
-}
-
-
-/**
-* @brief  USBD_USR_DeviceDisonnected
-*         Displays the message on LCD on device disconnection Event
-* @param  None
-* @retval Status
-*/
-void USBD_USR_DeviceDisconnected (void)
-{
-  LCD_UsrLog("> USB Device Disconnected.\n");
-}
-/**
-* @}
-*/ 
-
-/**
-* @}
-*/ 
 
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/

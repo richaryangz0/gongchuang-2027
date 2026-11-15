@@ -1,8 +1,13 @@
 #include "stm32f4xx_it.h"
 #include "delay.h"
+#if BOARD_USB_ENABLE
+#include "usb_dcd_int.h"
+#include "board.h"
+extern USB_OTG_CORE_HANDLE USB_OTG_dev;
+#endif
 
 /******************************************************************************/
-/*            Cortex-M4 ´¦ÀíÆ÷Òì³£´¦Àíº¯Êı                                     */
+/*            Cortex-M4 å¤„ç†å™¨å¼‚å¸¸å¤„ç†å‡½æ•°                                     */
 /******************************************************************************/
 
 void NMI_Handler(void)
@@ -51,11 +56,11 @@ void PendSV_Handler(void)
 
 void SysTick_Handler(void)
 {
-	TimingDelay_Decrement();	//Ã¿1msµİ¼õÒ»´ÎÑÓÊ±¼ÆÊı,Delay_msÒÀÀµ´ËÖĞ¶Ï
+	TimingDelay_Decrement();	//æ¯1msé€’å‡ä¸€æ¬¡å»¶æ—¶è®¡æ•°,Delay_msä¾èµ–æ­¤ä¸­æ–­
 }
 
 /******************************************************************************/
-/*                 STM32F4xx ÍâÉèÖĞ¶Ï´¦Àíº¯Êı                                 */
+/*                 STM32F4xx å¤–è®¾ä¸­æ–­å¤„ç†å‡½æ•°                                 */
 /******************************************************************************/
 
 /*
@@ -63,3 +68,12 @@ void PPP_IRQHandler(void)
 {
 }
 */
+
+#if BOARD_USB_ENABLE
+/* USB OTG_FS ä¸­æ–­ï¼šå…¥å£åœ¨ usb_dcd_int.cï¼ˆUSBD_OTG_ISR_Handlerï¼‰ï¼Œ
+ * å®ƒå›è°ƒ usbd_cdc_core çš„ SOF/æ•°æ®ç«¯ç‚¹å¤„ç†å®Œæˆæ•´ä¸ªæ”¶å‘ã€‚ */
+void OTG_FS_IRQHandler(void)
+{
+    USBD_OTG_ISR_Handler(&USB_OTG_dev);
+}
+#endif

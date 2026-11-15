@@ -2,6 +2,14 @@
 #include "stm32f4xx.h"
 #include "safety.h"
 #include <string.h>
+#if BOARD_USB_ENABLE
+#include "usb_core.h"
+#include "usbd_core.h"
+#include "usbd_desc.h"
+#include "usbd_cdc_core.h"
+#include "usbd_usr.h"
+USB_OTG_CORE_HANDLE USB_OTG_dev; /* OTG_FS_IRQHandler 也要访问 */
+#endif
 #define RX_SIZE 512u
 #define MOTOR_CAN CAN2
 #define MOTOR_CAN_FILTER_BANK 14u
@@ -226,6 +234,13 @@ int board_tx(const WireFrame *f) {
     return 1;
 }
 void board_watchdog_feed(void) { IWDG_ReloadCounter(); }
+#if BOARD_USB_ENABLE
+void board_usb_init(void) {
+    /* TIM5 时基（延时用）已由 board_init 使能；枚举时钟 48MHz 来自 PLL Q=7。
+     * USBD_Init 内部经 USB_OTG_BSP_Init 完成 GPIO/时钟/NVIC。 */
+    USBD_Init(&USB_OTG_dev, USB_OTG_FS_CORE_ID, &USR_desc, &USBD_CDC_cb, &USR_cb);
+}
+#endif
 /* Optional software I2C: whole operation <=3ms including clock stretching. */
 static uint32_t i2c_started;
 static int i2c_expired(void) { return (uint32_t)(board_micros() - i2c_started) >= 3000u; }

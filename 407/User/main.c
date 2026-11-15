@@ -6,6 +6,22 @@
 #include "pd42_sched.h"
 #include <string.h>
 
+#if BOARD_USB_TEST
+/* ---------------------------------------------------------------------------
+ * 最小 USB 回环测试固件：验证枚举 + CDC 双向通路，不跑安全核心/上电时序/CAN。
+ * 回环在 usbd_cdc_vcp.c 的 VCP_DataRx 里（收什么发回什么）。
+ * 通过标准：设备管理器出现"STMicroelectronics Virtual COM Port"（0483:5740，
+ * Win10/11 免驱），串口助手发任意文本原样返回。
+ * ------------------------------------------------------------------------- */
+int main(void) {
+    board_init();     /* 时钟、TIM5 时基、IWDG、电源开关默认全低 */
+    board_usb_init(); /* OTG_FS CDC，只碰 PA11/PA12 */
+    for (;;) {
+        board_watchdog_feed();
+    }
+}
+#else /* 正式台架固件 */
+
 /* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */
 enum { PW_OFF = 0, PW_WAIT_PI = 1, PW_ACTUATOR = 2 };
 
@@ -176,3 +192,4 @@ int main(void) {
             board_watchdog_feed();
     }
 }
+#endif /* BOARD_USB_TEST */
