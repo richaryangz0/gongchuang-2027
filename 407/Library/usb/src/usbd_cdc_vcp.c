@@ -17,6 +17,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_cdc_vcp.h"
+#include "board.h" /* BOARD_USB_TEST 必须先可见（编译开关判空教训见 it.c）*/
 
 /* Private variables ---------------------------------------------------------*/
 LINE_CODING linecoding =
@@ -33,6 +34,40 @@ extern uint32_t APP_Rx_ptr_in;
 
 /* 回环统计：诊断用，PC 侧可对照发送量。 */
 volatile uint32_t vcp_rx_bytes, vcp_tx_bytes;
+
+#if BOARD_USB_TEST == 2
+/* ---- 舵机指令测试模式：主机→设备字节进应用环缓冲，main 里解析 ----
+ * 这是 wire 协议接入前的临时测试通路；正式接 wire 时本块整体替换为
+ * board_rx_byte/board_tx 的 USB 传输层。 */
+#define VCP_APP_RX_SIZE 128u
+static volatile uint8_t vcp_app_rx[VCP_APP_RX_SIZE];
+static volatile uint32_t vcp_app_rx_head, vcp_app_rx_tail;
+int vcp_rx_byte(uint8_t *b) {
+    uint32_t tail = vcp_app_rx_tail;
+    if (vcp_app_rx_head == tail)
+        return 0;
+    *b = vcp_app_rx[tail];
+    vcp_app_rx_tail = (tail + 1u) % VCP_APP_RX_SIZE;
+    return 1;
+}
+/* 应答写回 IN 缓冲（满则丢弃，测试阶段可接受）。 */
+static void vcp_tx_push(const uint8_t *buf, uint32_t len) {
+    uint32_t i;
+    for (i = 0; i < len; i++) {
+        APP_Rx_Buffer[APP_Rx_ptr_in] = buf[i];
+        APP_Rx_ptr_in++;
+        if (APP_Rx_ptr_in == APP_RX_DATA_SIZE)
+            APP_Rx_ptr_in = 0;
+    }
+    vcp_tx_bytes += len;
+}
+void vcp_tx_str(const char *s) {
+    uint32_t len = 0;
+    while (s[len])
+        len++;
+    vcp_tx_push((const uint8_t *)s, len);
+}
+#endif
 
 /* Private function prototypes -----------------------------------------------*/
 static uint16_t VCP_Init     (void);
@@ -116,6 +151,18 @@ static uint16_t VCP_DataRx (uint8_t* Buf, uint32_t Len)
 {
   uint32_t i;
 
+#if BOARD_USB_TEST == 2
+  /* 舵机指令测试：字节进应用环缓冲，main 消费（不回环）。 */
+  for (i = 0; i < Len; i++)
+  {
+    uint32_t next = (vcp_app_rx_head + 1u) % VCP_APP_RX_SIZE;
+    if (next == vcp_app_rx_tail)
+      break; /* 满：丢弃本包剩余字节（测试阶段可接受） */
+    vcp_app_rx[vcp_app_rx_head] = Buf[i];
+    vcp_app_rx_head = next;
+  }
+  vcp_rx_bytes += Len;
+#else
   for (i = 0; i < Len; i++)
   {
     APP_Rx_Buffer[APP_Rx_ptr_in] = Buf[i];
@@ -126,6 +173,7 @@ static uint16_t VCP_DataRx (uint8_t* Buf, uint32_t Len)
     }
   }
   vcp_rx_bytes += Len;
+#endif
 
   return USBD_OK;
 }

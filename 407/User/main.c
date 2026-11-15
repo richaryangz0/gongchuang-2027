@@ -8,18 +8,14 @@
 
 #if BOARD_USB_TEST
 /* ---------------------------------------------------------------------------
- * USB 回环测试固件 + 枚举诊断：验证枚举 + CDC 双向通路，不跑安全核心/上电时序/CAN。
- * 回环在 usbd_cdc_vcp.c 的 VCP_DataRx 里（收什么发回什么）。
- * 通过标准：设备管理器出现"STMicroelectronics Virtual COM Port"（0483:5740，
- * Win10/11 免驱），串口助手发任意文本原样返回。
- *
- * 诊断输出走 USART1(PA9/PA10) 921600-8-N-1，每秒一行（阻塞发送，不占 wire 通路）：
+ * USB 测试固件 + 枚举诊断（不跑安全核心/上电时序/CAN）。
+ *   BOARD_USB_TEST == 1：回环测试，收什么发回什么（VCP_DataRx 内回环）。
+ *   BOARD_USB_TEST == 2：舵机指令测试，模拟 Pi 经 CDC 下发指令。
+ * 诊断输出走 USART1(PA9/PA10) 921600-8-N-1，每秒一行（阻塞发送）：
  *   sysclk=168000000 → HSE/PLL 正常，USB 48MHz 成立；
- *   sysclk=16000000  → HSE 没起振，PLL 没跑，USB 物理层没有可用时钟（枚举必败）。
+ *   sysclk=16000000  → HSE 没起振，PLL 没跑（枚举必败）。
  *   isr   → OTG_FS 中断次数。插线后一直为 0 = 中断路径断；增长 = 中断正常。
  *   state → 1=DEFAULT(主机没完成SET_ADDRESS) 2=ADDRESSED 3=CONFIGURED(枚举成功)。
- *   dsts  → bit[3:1] 速度：3=FullSpeed 正常。
- *   gccfg → bit21 NOVBUSSENS 应为 1，bit16 PWDN 应为 1。
  * ------------------------------------------------------------------------- */
 #include "usb_core.h"
 
@@ -47,12 +43,24 @@ static void diag_u32(uint32_t v) {
     }
     diag_str(&b[i]);
 }
+static void diag_line(void) {
+    RCC_ClocksTypeDef c;
+    RCC_GetClocksFreq(&c);
+    diag_str("sysclk=");
+    diag_u32(c.SYSCLK_Frequency);
+    diag_str(" isr=");
+    diag_u32(usb_isr_count);
+    diag_str(" state=");
+    diag_u32(USB_OTG_dev.dev.device_status);
+    diag_str("\r\n");
+}
 
+#if BOARD_USB_TEST == 1
 int main(void) {
     RCC_ClocksTypeDef c;
     uint32_t last = 0;
-    board_init();     /* 时钟、TIM5 时基、IWDG、电源开关默认全低 */
-    board_usb_init(); /* OTG_FS CDC，只碰 PA11/PA12 */
+    board_init();
+    board_usb_init();
     RCC_GetClocksFreq(&c);
     diag_str("\r\nusb-diag sysclk=");
     diag_u32(c.SYSCLK_Frequency);
@@ -61,21 +69,115 @@ int main(void) {
         board_watchdog_feed();
         if ((uint32_t)(board_micros() - last) >= 1000000u) {
             last = board_micros();
-            RCC_GetClocksFreq(&c);
-            diag_str("sysclk=");
-            diag_u32(c.SYSCLK_Frequency);
-            diag_str(" isr=");
-            diag_u32(usb_isr_count);
-            diag_str(" state=");
-            diag_u32(USB_OTG_dev.dev.device_status);
-            diag_str(" dsts=0x");
-            diag_u32(USB_OTG_dev.regs.DREGS->DSTS);
-            diag_str(" gccfg=0x");
-            diag_u32(USB_OTG_dev.regs.GREGS->GCCFG);
-            diag_str("\r\n");
+            diag_line();
         }
     }
 }
+
+#elif BOARD_USB_TEST == 2
+/* ---------------------------------------------------------------------------
+ * 舵机指令测试（模拟 Pi）：
+ *   CDC 文本行指令（\n 或 \r 结尾）：
+ *     s<角度>  → 舵机转到该角度（0..180，超出截断），如 s90
+ *     x        → 停止输出脉冲（舵机脱力）
+ *   每条应答 ok/err 一行，回环验证走 USART1 诊断行。
+ * 安全口径：这是台架测试固件——舵机电源(PC3)只在 USB 枚举成功后才打开；
+ * 脉冲比较值上电为 0（无脉冲），收到指令才有输出。正式固件的舵机路径
+ * 必须走 safety/ARM 门控，不经此测试通路。
+ * ------------------------------------------------------------------------- */
+#include "servo.h"
+
+extern int vcp_rx_byte(uint8_t *b);
+extern void vcp_tx_str(const char *s);
+
+/* 行解析：'s'+数字 → 角度；'x' → 脱力；其余 err。 */
+static void servo_cmd_line(char *line, unsigned len) {
+    long angle = 0;
+    unsigned i, pwm;
+    int neg = 0;
+    char b[11];
+    int n = 10;
+    if (len < 1u)
+        return;
+    if (line[0] == 'x' && len == 1u) {
+        board_servo_set_counts(servo_pwm_off());
+        vcp_tx_str("ok off\r\n");
+        return;
+    }
+    if (line[0] != 's' || len < 2u) {
+        vcp_tx_str("err cmd\r\n");
+        return;
+    }
+    i = 1;
+    if (line[i] == '-') {
+        neg = 1;
+        i++;
+    }
+    if (i >= len) {
+        vcp_tx_str("err cmd\r\n");
+        return;
+    }
+    for (; i < len; i++) {
+        if (line[i] < '0' || line[i] > '9') {
+            vcp_tx_str("err num\r\n");
+            return;
+        }
+        angle = angle * 10 + (line[i] - '0');
+        if (angle > 10000) /* 防溢出，反正会被截断 */
+            angle = 10000;
+    }
+    if (neg)
+        angle = -angle;
+    pwm = servo_pwm_from_angle((int)angle);
+    board_servo_set_counts(pwm);
+    b[10] = 0;
+    if (!pwm)
+        b[--n] = '0';
+    while (pwm && n)
+        b[--n] = (char)('0' + (pwm % 10u)), pwm /= 10u;
+    vcp_tx_str("ok pwm=");
+    vcp_tx_str(&b[n]);
+    vcp_tx_str("\r\n");
+}
+
+int main(void) {
+    char line[16];
+    unsigned len = 0;
+    uint8_t byte;
+    uint32_t last = 0;
+    int powered = 0;
+    board_init();
+    board_servo_init(); /* 比较值 0：无脉冲，舵机脱力 */
+    board_usb_init();
+    diag_str("\r\nservo-test: s<deg> / x\r\n");
+    for (;;) {
+        board_watchdog_feed();
+        /* USB 枚举成功后才给舵机供电（PC3） */
+        if (!powered && board_usb_configured()) {
+            board_power_set(BOARD_PWR_SERVO, 1);
+            powered = 1;
+            diag_str("usb configured, servo rail on\r\n");
+        }
+        while (vcp_rx_byte(&byte)) {
+            if (byte == '\n' || byte == '\r') {
+                if (len) {
+                    servo_cmd_line(line, len);
+                    len = 0;
+                }
+            } else if (len < sizeof(line) - 1u) {
+                line[len++] = (char)byte;
+            } else {
+                len = 0; /* 超长行丢弃 */
+            }
+        }
+        if ((uint32_t)(board_micros() - last) >= 1000000u) {
+            last = board_micros();
+            diag_line();
+        }
+    }
+}
+#endif /* BOARD_USB_TEST */
+
 #else /* 正式台架固件 */
 
 /* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */

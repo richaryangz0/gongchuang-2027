@@ -1,6 +1,7 @@
 #include "board.h"
 #include "stm32f4xx.h"
 #include "safety.h"
+#include "servo.h"
 #include <string.h>
 #if BOARD_USB_ENABLE
 #include "usb_core.h"
@@ -104,6 +105,43 @@ uint32_t board_encoder_mask(int index) {
     return 0;
 #endif
 }
+#if BOARD_SERVO_ENABLE
+/* ---- 舵机 PWM：TIM8 通道 1（PC6），50Hz / 0.5–2.5ms ----
+ * 计数时钟目标 500kHz（每计数 2µs），周期 10000 计数 = 20ms。
+ * 分频按 RCC 实际时钟运行时计算（同 TIM5 时基做法）：即使 HSE 起振失败
+ * 掉回 HSI，PWM 频率仍正确，只是系统变慢。
+ * TIM8 是高级定时器，必须 TIM_CtrlPWMOutputs 打开主输出。 */
+void board_servo_init(void) {
+    RCC_ClocksTypeDef c;
+    TIM_TimeBaseInitTypeDef t;
+    TIM_OCInitTypeDef oc;
+    uint32_t timclk;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM8, ENABLE);
+    gpio_af(BOARD_SERVO1_GPIO, BOARD_SERVO1_PIN, BOARD_SERVO1_AF, 6, 6);
+    RCC_GetClocksFreq(&c);
+    timclk = (c.PCLK2_Frequency == c.HCLK_Frequency) ? c.PCLK2_Frequency : 2u * c.PCLK2_Frequency;
+    TIM_TimeBaseStructInit(&t);
+    t.TIM_Prescaler = (uint16_t)((timclk / 500000u) - 1u); /* -> 500kHz */
+    t.TIM_Period = SERVO_PERIOD_COUNTS - 1u;               /* 10000 计数 = 20ms */
+    TIM_TimeBaseInit(BOARD_SERVO_TIM, &t);
+    TIM_OCStructInit(&oc);
+    oc.TIM_OCMode = TIM_OCMode_PWM1;
+    oc.TIM_OutputState = TIM_OutputState_Enable;
+    oc.TIM_Pulse = 0; /* 0 = 不输出脉冲：舵机脱力，收到指令才动 */
+    oc.TIM_OCPolarity = TIM_OCPolarity_High;
+    TIM_OC1Init(BOARD_SERVO_TIM, &oc);
+    TIM_OC1PreloadConfig(BOARD_SERVO_TIM, TIM_OCPreload_Enable);
+    TIM_ARRPreloadConfig(BOARD_SERVO_TIM, ENABLE);
+    TIM_Cmd(BOARD_SERVO_TIM, ENABLE);
+    TIM_CtrlPWMOutputs(BOARD_SERVO_TIM, ENABLE); /* TIM1/TIM8 主输出开关 */
+}
+void board_servo_set_counts(unsigned counts) {
+    if (counts > SERVO_MAX_COUNTS)
+        counts = SERVO_MAX_COUNTS;
+    TIM_SetCompare1(BOARD_SERVO_TIM, counts);
+}
+#endif
 void board_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;

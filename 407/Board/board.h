@@ -1,4 +1,4 @@
-#ifndef GC_BOARD_H
+﻿#ifndef GC_BOARD_H
 #define GC_BOARD_H
 #include "wire.h"
 #include "pd42.h"
@@ -50,12 +50,26 @@
 #define BOARD_CAN_SCHED_ENABLE 0
 #endif
 
+/* ---- 舵机 PWM（TIM8，50Hz，0.5–2.5ms 对应 0–180°）----
+ * 2026-11-15 分配：SERVO1 = TIM8_CH1 / PC6（AF3）；后续 SERVO2/3 计划
+ * TIM8_CH2/CH3（PC7/PC8），同一定时器时序一致。
+ * 计数时钟 500kHz、周期 10000 计数，角度换算见 Core/servo.h。
+ * 换引脚只改这里的宏与 board.c 的 board_servo_init()，不碰 Core 逻辑。 */
+#ifndef BOARD_SERVO_ENABLE
+#define BOARD_SERVO_ENABLE 0
+#endif
+#define BOARD_SERVO_TIM      TIM8
+#define BOARD_SERVO1_GPIO    GPIOC
+#define BOARD_SERVO1_PIN     GPIO_Pin_6
+#define BOARD_SERVO1_AF      GPIO_AF_TIM8
+#define BOARD_SERVO1_CHANNEL TIM_Channel_1
+
 /* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
  * 开关分两层：
  *   BOARD_USB_ENABLE —— 编译 USB CDC 驱动（默认 0：台架不碰 USB）；
- *   BOARD_USB_TEST  —— 用最小回环 main 替换正式 main（默认 0）。
- * 测试流程：两个都置 1 → Keil 编译烧录 → 设备管理器看枚举（ST 虚拟串口，
- * VID 0483 PID 5740）→ 串口助手发什么收什么即回环通。
+ *   BOARD_USB_TEST  —— 用测试 main 替换正式 main（默认 0）：
+ *     1 = 回环测试（发什么收什么，验证枚举与双向通路）；
+ *     2 = 舵机指令测试（模拟 Pi：CDC 收 "s<角度>\n" 驱动舵机，需 BOARD_SERVO_ENABLE=1）。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
  * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
 #ifndef BOARD_USB_ENABLE
@@ -66,6 +80,9 @@
 #endif
 #if BOARD_USB_TEST && !BOARD_USB_ENABLE
 #error "BOARD_USB_TEST requires BOARD_USB_ENABLE=1"
+#endif
+#if BOARD_USB_TEST == 2 && !BOARD_SERVO_ENABLE
+#error "BOARD_USB_TEST=2 (servo command test) requires BOARD_SERVO_ENABLE=1"
 #endif
 
 void board_init(void);
@@ -82,6 +99,12 @@ int board_button_pressed(void);
 void board_encoder_init(void);
 uint32_t board_encoder_raw(int index);
 uint32_t board_encoder_mask(int index);
+#if BOARD_SERVO_ENABLE
+/* TIM8 PWM 初始化（比较值 0 = 不输出脉冲，舵机脱力），board_init 之后调用。
+ * 角度→计数换算用 Core/servo.h，这里只收硬件计数值。 */
+void board_servo_init(void);
+void board_servo_set_counts(unsigned counts);
+#endif
 MPU6050Bus board_imu_bus(void);
 #if BOARD_USB_ENABLE
 void board_usb_init(void);      /* USBD_Init + CDC 类；在 board_init 之后调用 */
