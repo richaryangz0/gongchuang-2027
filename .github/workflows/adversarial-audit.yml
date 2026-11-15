@@ -1,0 +1,103 @@
+name: Adversarial audit (L0/L1)
+
+# 只在改动触及风险簇时触发；纯文档/图片/机械模型改动跳过自动层。
+# 风险簇定义见 tools/audit/risk.py：protocol / safety / geometry。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-22.04
+    outputs:
+      must_run: ${{ steps.gate.outputs.must_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether the risk gate opens
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "手动触发：强制运行"
+            echo "must_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          case "$BASE" in
+            ""|"0000000000000000000000000000000000000000")
+              echo "无法确定基线（新建分支/首次推送）：强制运行"
+              echo "must_run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          RESULT=$(python3 tools/audit/risk.py --base "$BASE" --head HEAD)
+          echo "$RESULT"
+          VALUE=$(printf '%s\n' "$RESULT" | sed -n 's/^must_run=//p')
+          case "$VALUE" in
+            true|false) ;;
+            *)
+              echo "::error::risk.py 未输出可解析的 must_run（得到 '$VALUE'），拒绝静默跳过"
+              exit 1
+              ;;
+          esac
+          echo "must_run=$VALUE" >> "$GITHUB_OUTPUT"
+
+  l0-criteria-validity:
+    needs: trigger
+    if: needs.trigger.outputs.must_run == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ python3-opencv python3-numpy python3-yaml
+      - name: Self-test the guard (impossible threshold / accept-all stub must go red)
+        run: python3 tools/audit/l0_guard.py --self-test
+      - name: L0 criteria validity
+        run: python3 tools/audit/l0_guard.py
+
+  l1-golden-and-mutation:
+    needs: trigger
+    if: needs.trigger.outputs.must_run == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ python3-opencv python3-numpy python3-yaml
+      - name: Hand-computed golden values
+        run: python3 tools/audit/l1_mutation.py --golden
+      - name: Sampling mutation (surviving mutants fail the job)
+        run: python3 tools/audit/l1_mutation.py
+
+  l1-execution-guard:
+    # 跳过在界面上是绿的：闸门打开而 L1 没执行时必须让流水线红，而不是显示 skipped。
+    needs: [trigger, l1-golden-and-mutation]
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - name: L1 must not be skipped when the gate opens
+        env:
+          MUST_RUN: ${{ needs.trigger.outputs.must_run }}
+          L1_RESULT: ${{ needs.l1-golden-and-mutation.result }}
+        run: |
+          echo "must_run=$MUST_RUN l1=$L1_RESULT"
+          if [ "$MUST_RUN" = "true" ] && [ "$L1_RESULT" = "skipped" ]; then
+            echo "::error::trigger 判定必须运行，但 l1-golden-and-mutation 被跳过"
+            exit 1
+          fi

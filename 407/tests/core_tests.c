@@ -179,6 +179,15 @@ static void test_wire(void) {
     }
     f.len = 65;
     CHECK(!wire_encode(b, &f));
+    /* 解析器自身的长度上限。上面那条只证明了编码器会拒，走不到 wire_feed 的越界分支，
+       所以这里绕开 wire_encode，直接灌一段声明 len=65 的原始字节。 */
+    {
+        uint8_t bad[9] = {0xaa, 0x55, MSG_CMD, 65, 0, 0, 0, 0, 0};
+        memset(&p, 0, sizeof(p));
+        for (i = 0; i < sizeof(bad); i++)
+            CHECK(!wire_feed(&p, bad[i], &out));
+        CHECK(p.errors);
+    }
     ++checks;
 }
 typedef struct {
