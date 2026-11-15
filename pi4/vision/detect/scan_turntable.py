@@ -116,12 +116,17 @@ def observation_to_car(obs, theta_rad, extr):
 
     obs: 有 cx_mm/cy_mm/range_mm/conf 的对象（detect_obstacle.Obstacle）。
     theta_rad: 拍摄时转盘相对零位的角度；**None 表示角度未知** -> 调用方只能当"有/无"。
+
+    角度约定（2026-11-15 审查后统一，便于手工填外参）：
+        θ_car = 零位 + sign · θ_raw
+      - 零位（zero_offset_deg）按**车体系**约定度量（转盘机械零位对应的车系角）；
+      - sign 只翻转编码器方向（+1/-1），不连带作用到零位。
     """
     if theta_rad is None:
         raise ValueError("转盘角度未知：该帧不能用于横向定位（只可判有/无）")
     b = (float(extr["cam_bx_mm"]), float(extr["cam_by_mm"]))
     axis = (float(extr["axis_x_mm"]), float(extr["axis_y_mm"]))
-    theta = float(extr["sign"]) * (float(theta_rad) + math.radians(float(extr["zero_offset_deg"])))
+    theta = math.radians(float(extr["zero_offset_deg"])) + float(extr["sign"]) * float(theta_rad)
 
     # p_t = p_c + b
     pt = (float(obs.cx_mm) + b[0], float(obs.cy_mm) + b[1])

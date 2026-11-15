@@ -67,7 +67,7 @@ def main():
         check("roundtrip_%+d_deg" % deg, close(x, car[0], 1e-6) and close(y, car[1], 1e-6),
               "(%.3f,%.3f)" % (x, y))
 
-    # 3) 零位偏置与正方向
+    # 3) 零位偏置与正方向：θ_car = 零位 + sign·θ_raw（2026-11-15 审查后统一）
     extr2 = dict(extr, zero_offset_deg=10.0, sign=1.0)
     obs = S._Obs(0.0, 0.0, range_mm=100.0)
     x, y, *_ = S.observation_to_car(obs, math.radians(0.0), extr2)
@@ -75,6 +75,14 @@ def main():
     want = S.rotate_about((10.0, 50.0), (0.0, 0.0), math.radians(10.0))
     check("zero_offset_applied",
           close(x, want[0]) and close(y, want[1] + 140.0),
+          "(%.3f,%.3f)" % (x, y))
+
+    # sign=-1 只翻转编码器方向，**不**连带取反零位：θ = 10° + (-1)·30° = -20°
+    extr3 = dict(extr, zero_offset_deg=10.0, sign=-1.0)
+    x, y, *_ = S.observation_to_car(obs, math.radians(30.0), extr3)
+    want3 = S.rotate_about((10.0, 50.0), (0.0, 0.0), math.radians(-20.0))
+    check("sign_flips_raw_only",
+          close(x, want3[0]) and close(y, want3[1] + 140.0),
           "(%.3f,%.3f)" % (x, y))
 
     # 4) 不确定度随距离

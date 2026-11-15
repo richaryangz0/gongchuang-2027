@@ -50,8 +50,10 @@ DEFAULT = {
     "max_aspect": 2.2,
     "border_margin_px": 2,   # 贴边目标不可信（被画面截断）
     "width_tol": [0.45, 2.2],  # 柱底宽度相对"50 mm 在该距离下应有宽度"的允许倍数
-    "min_range_mm": 137.0,   # 近端盲区（159 mm / 28° / 69.4° 推算，见接口契约）
-    "max_range_mm": 1350.0,  # 远端可信上限（10 mm 柱在此处约 6 px）
+    # 远端可信上限。参考点 = **光轴落点**（homography.yaml 的 optical_axis），
+    # 不是相机垂足：光轴落点在垂足前方 h/tan(28°)=299 mm，两者差一个常数。
+    # 10 mm 柱在 1.35 m（垂足）处约 6 px；换算到光轴参考 = 1353-299 ≈ 1054 mm。
+    "max_range_mm": 1050.0,
     "diameter_mm": 50.0,     # 柱径（用于柱底宽度约束）
     "height_mm": 100.0,      # 柱高（只进置信度，不做硬闸门）
     "ttl_s": 0.5,            # 单帧观测有效期，由上层写进观测行
@@ -115,10 +117,12 @@ def _conf(area_px, aspect, contrast, want_aspect=0.75):
     return round((c + a + s) / 3.0, 3)
 
 
-def detect_obstacles(frame_bgr, meta, cfg=None, allow_blind_zone=False):
+def detect_obstacles(frame_bgr, meta, cfg=None):
     """返回 [Obstacle]（板系 mm）。meta 需含 H 与 optical_axis（homography.yaml）。
 
-    盲区/过远的目标默认丢弃，但仍计入诊断计数（返回在 Obstacle 之外由调用方看日志）。
+    近端不做距离过滤：地面盲区在画面下缘之外，检测不到；`range_mm` 是"到光轴落点
+    的地面距离"，供上层判近远与算不确定度，不作为丢目标的依据。
+    远端超过 max_range_mm 的丢弃（分辨率不够，位置不可信）。
     """
     cfg = load_cfg() if cfg is None else cfg
     if frame_bgr is None or meta is None:
@@ -150,9 +154,12 @@ def detect_obstacles(frame_bgr, meta, cfg=None, allow_blind_zone=False):
             bx, by = geo.px_to_board(H, u, v)       # 柱底接触点 -> 板系 mm
         except ZeroDivisionError:
             continue
-        rng = math.hypot(bx - ax, by - ay)
-        if not allow_blind_zone and rng < float(cfg["min_range_mm"]):
-            continue
+        rng = math.hypot(bx - ax, by - ay)          # 到**光轴落点**的地面距离
+
+        # 近端不过滤：地面盲区（垂足前 137 mm）本来就在画面下缘之外，检测不到；
+        # 用"到光轴落点的距离"设下限会形成一个以光轴为心的环状空洞，
+        # 把 137~436 mm 这段**可见**地面静默丢掉（2026-11-15 审查指出）。
+        # 所以只保留远端上限，近端交给画面边界与几何闸门。
         if rng > float(cfg["max_range_mm"]):
             continue
 
@@ -242,16 +249,22 @@ def main():
     ap.add_argument("--camera", default="rear")
     ap.add_argument("--device", default=None)
     ap.add_argument("--index", type=int, default=None)
-    ap.add_argument("--h", default=os.path.join(HERE, "config", "homography.yaml"),
-                    help="地面平面 H（rear 要用自己标的那份）")
+    ap.add_argument("--h", default=None,
+                    help="rear 相机的**地面** H（必须显式给，例如 "
+                         "config/homography_rear_floor.yaml；rear 要单独标一份）")
     ap.add_argument("--config", default=CONFIG_PATH)
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--allow-blind-zone", action="store_true",
-                    help="保留盲区内的检出（只用于调试，不用于规划）")
     args = ap.parse_args()
 
     cfg = load_cfg(args.config)
+    if not args.h:
+        raise SystemExit(
+            "rear 检测器必须显式给 --h：这台相机的**地面**单应还没标过。\n"
+            "  1) 用 calib_h.py 在 rear 机位标一份（建议存 config/homography_rear_floor.yaml）；\n"
+            "  2) python3 detect_obstacle.py --image out/rear_000.png "
+            "--h config/homography_rear_floor.yaml\n"
+            "不带 --h 直接跑会静默用错几何（默认的 homography.yaml 是原机位的）。")
     if not os.path.exists(args.h):
         raise SystemExit("找不到地面 H：%s（rear 相机要单独标一份）" % args.h)
     meta = geo.load_homography(args.h)
@@ -264,14 +277,14 @@ def main():
             raise SystemExit("读不到图片: %s" % args.image)
         geo.require_resolution(meta, img.shape)
         img, _ = geo.maybe_undistort(img, meta, geo.load_intrinsics())
-        obs = detect_obstacles(img, meta, cfg, allow_blind_zone=args.allow_blind_zone)
+        obs = detect_obstacles(img, meta, cfg)
         for o in obs:
             print("obstacle: board=(%.1f,%.1f)mm range=%.1fmm px=(%.1f,%.1f) "
                   "w=%.0fpx h=%.0fpx aspect=%.2f conf=%.2f"
                   % (o.cx_mm, o.cy_mm, o.range_mm, o.u, o.v, o.w_px, o.h_px,
                      o.aspect, o.conf))
         if not obs:
-            print("obstacle: 没检出（阈值/盲区/宽度约束都可能，见 config/obstacle.yaml）")
+            print("obstacle: 没检出（阈值/柱底宽度约束/远端上限都可能，见 config/obstacle.yaml）")
         out = args.out or os.path.join(HERE, "out", "obstacle.png")
         if save_png(out, annotate(img, obs, cfg, meta)):
             print("saved %s" % out)
