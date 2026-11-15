@@ -8,16 +8,72 @@
 
 #if BOARD_USB_TEST
 /* ---------------------------------------------------------------------------
- * 最小 USB 回环测试固件：验证枚举 + CDC 双向通路，不跑安全核心/上电时序/CAN。
+ * USB 回环测试固件 + 枚举诊断：验证枚举 + CDC 双向通路，不跑安全核心/上电时序/CAN。
  * 回环在 usbd_cdc_vcp.c 的 VCP_DataRx 里（收什么发回什么）。
  * 通过标准：设备管理器出现"STMicroelectronics Virtual COM Port"（0483:5740，
  * Win10/11 免驱），串口助手发任意文本原样返回。
+ *
+ * 诊断输出走 USART1(PA9/PA10) 921600-8-N-1，每秒一行（阻塞发送，不占 wire 通路）：
+ *   sysclk=168000000 → HSE/PLL 正常，USB 48MHz 成立；
+ *   sysclk=16000000  → HSE 没起振，PLL 没跑，USB 物理层没有可用时钟（枚举必败）。
+ *   isr   → OTG_FS 中断次数。插线后一直为 0 = 中断路径断；增长 = 中断正常。
+ *   state → 1=DEFAULT(主机没完成SET_ADDRESS) 2=ADDRESSED 3=CONFIGURED(枚举成功)。
+ *   dsts  → bit[3:1] 速度：3=FullSpeed 正常。
+ *   gccfg → bit21 NOVBUSSENS 应为 1，bit16 PWDN 应为 1。
  * ------------------------------------------------------------------------- */
+#include "usb_core.h"
+
+extern USB_OTG_CORE_HANDLE USB_OTG_dev;
+extern volatile uint32_t usb_isr_count;
+
+static void diag_putc(char c) {
+    while (!(USART1->SR & USART_SR_TXE)) {
+    }
+    USART1->DR = (uint8_t)c;
+}
+static void diag_str(const char *s) {
+    while (*s)
+        diag_putc(*s++);
+}
+static void diag_u32(uint32_t v) {
+    char b[11];
+    int i = 10;
+    b[10] = 0;
+    if (!v)
+        diag_putc('0');
+    while (v && i) {
+        b[--i] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    diag_str(&b[i]);
+}
+
 int main(void) {
+    RCC_ClocksTypeDef c;
+    uint32_t last = 0;
     board_init();     /* 时钟、TIM5 时基、IWDG、电源开关默认全低 */
     board_usb_init(); /* OTG_FS CDC，只碰 PA11/PA12 */
+    RCC_GetClocksFreq(&c);
+    diag_str("\r\nusb-diag sysclk=");
+    diag_u32(c.SYSCLK_Frequency);
+    diag_str("\r\n");
     for (;;) {
         board_watchdog_feed();
+        if ((uint32_t)(board_micros() - last) >= 1000000u) {
+            last = board_micros();
+            RCC_GetClocksFreq(&c);
+            diag_str("sysclk=");
+            diag_u32(c.SYSCLK_Frequency);
+            diag_str(" isr=");
+            diag_u32(usb_isr_count);
+            diag_str(" state=");
+            diag_u32(USB_OTG_dev.dev.device_status);
+            diag_str(" dsts=0x");
+            diag_u32(USB_OTG_dev.regs.DREGS->DSTS);
+            diag_str(" gccfg=0x");
+            diag_u32(USB_OTG_dev.regs.GREGS->GCCFG);
+            diag_str("\r\n");
+        }
     }
 }
 #else /* 正式台架固件 */
