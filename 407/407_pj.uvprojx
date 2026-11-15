@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Hardware;.\Core;.\Board</IncludePath>
+              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Hardware;.\Core;.\Board;.\Library\usb\inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -808,6 +808,22 @@
             <File><FileName>mpu6050.c</FileName><FileType>1</FileType><FilePath>.\Core\mpu6050.c</FilePath></File>
             <File><FileName>encoder.c</FileName><FileType>1</FileType><FilePath>.\Core\encoder.c</FilePath></File>
             <File><FileName>board.c</FileName><FileType>1</FileType><FilePath>.\Board\board.c</FilePath></File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>USB ST</GroupName>
+          <Files>
+            <File><FileName>usb_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_core.c</FilePath></File>
+            <File><FileName>usb_dcd.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_dcd.c</FilePath></File>
+            <File><FileName>usb_dcd_int.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_dcd_int.c</FilePath></File>
+            <File><FileName>usbd_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_core.c</FilePath></File>
+            <File><FileName>usbd_req.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_req.c</FilePath></File>
+            <File><FileName>usbd_ioreq.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_ioreq.c</FilePath></File>
+            <File><FileName>usbd_cdc_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_cdc_core.c</FilePath></File>
+            <File><FileName>usbd_desc.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_desc.c</FilePath></File>
+            <File><FileName>usbd_usr.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_usr.c</FilePath></File>
+            <File><FileName>usb_bsp.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_bsp.c</FilePath></File>
+            <File><FileName>usbd_cdc_vcp.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_cdc_vcp.c</FilePath></File>
           </Files>
         </Group>
       </Groups>

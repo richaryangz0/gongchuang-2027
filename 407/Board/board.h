@@ -50,6 +50,24 @@
 #define BOARD_CAN_SCHED_ENABLE 0
 #endif
 
+/* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
+ * 开关分两层：
+ *   BOARD_USB_ENABLE —— 编译 USB CDC 驱动（默认 0：台架不碰 USB）；
+ *   BOARD_USB_TEST  —— 用最小回环 main 替换正式 main（默认 0）。
+ * 测试流程：两个都置 1 → Keil 编译烧录 → 设备管理器看枚举（ST 虚拟串口，
+ * VID 0483 PID 5740）→ 串口助手发什么收什么即回环通。
+ * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
+ * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
+#ifndef BOARD_USB_ENABLE
+#define BOARD_USB_ENABLE 0
+#endif
+#ifndef BOARD_USB_TEST
+#define BOARD_USB_TEST 0
+#endif
+#if BOARD_USB_TEST && !BOARD_USB_ENABLE
+#error "BOARD_USB_TEST requires BOARD_USB_ENABLE=1"
+#endif
+
 void board_init(void);
 uint32_t board_micros(void);
 uint32_t board_boot_id(void);
@@ -65,6 +83,10 @@ void board_encoder_init(void);
 uint32_t board_encoder_raw(int index);
 uint32_t board_encoder_mask(int index);
 MPU6050Bus board_imu_bus(void);
+#if BOARD_USB_ENABLE
+void board_usb_init(void);      /* USBD_Init + CDC 类；在 board_init 之后调用 */
+int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊断用） */
+#endif
 /* Compiled CAN2 adapter: PB12=RX, PB13=TX. Bench main still does not
  * initialize CAN or call it, so this change cannot move a real motor. */
 PD42Bus board_can_bus(void);
