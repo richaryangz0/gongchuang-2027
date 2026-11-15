@@ -14,6 +14,7 @@
 #include <vision/messages.h>
 #include <vision/protocol.h>
 #include <vision/kinematics.h>
+#include <vision/config.h>
 
 // ---- 极简测试框架 ----
 static int g_checks = 0;
@@ -291,6 +292,25 @@ TEST(steps_conversion_sane) {
     CHECK_NEAR(vision::wheelToSteps(0.0f, 30.0f, 3200u), 0.f, 1e-6);
     // 逆换算回代
     CHECK_NEAR(vision::stepsToWheel(s, 30.0f, 200u * 16u), 1.0f, 1e-4);
+}
+
+TEST(kinematics_uses_config_wheel_radius) {
+    // 期望值按物理定义手算，不走常量表达式：
+    // 纯前进 0.2 m/s，四轮接触点线速度同为 0.2 m/s，角速度 = 0.2 / 0.03 = 6.666667 rad/s。
+    // 这里刻意写死 6.666667；若改成 0.2f / WHEEL_RADIUS_M 现算，常量被改错时这条就测不出来了。
+    const vision::MecanumParams p{float(vision::HALF_TRACK_M),
+                                  float(vision::HALF_WHEELBASE_M),
+                                  float(vision::WHEEL_RADIUS_M)};
+    const auto w = vision::mecanumIK({0.2f, 0.0f, 0.0f}, p);
+    CHECK_NEAR(w.fl, 6.666667f, 1e-3);
+    CHECK_NEAR(w.fr, 6.666667f, 1e-3);
+    CHECK_NEAR(w.rl, 6.666667f, 1e-3);
+    CHECK_NEAR(w.rr, 6.666667f, 1e-3);
+    // 同一组参数正解回代，线速度必须回到 0.2 m/s（量纲自洽）
+    const auto b = vision::mecanumFK(w, p);
+    CHECK_NEAR(b.vx, 0.2f, 1e-5);
+    CHECK_NEAR(b.vy, 0.0f, 1e-5);
+    CHECK_NEAR(b.w,  0.0f, 1e-5);
 }
 
 // ================= v2 协议编解码（F407 台架新 TYPE） =================
