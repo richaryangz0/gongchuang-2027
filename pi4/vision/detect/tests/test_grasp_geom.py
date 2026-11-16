@@ -15,6 +15,7 @@
 import math
 import os
 import sys
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -97,6 +98,13 @@ def main():
         grasp_geom.grasp_from_measurement(640.0, 360.0, 100.0, 924.0, 640.0, 360.0).z_mm,
         924.0 * 30.0 / 100.0), "默认 D=30")
 
+    # ---- 6b. 直接吃 detect_block.Block 的 u/v/r_px ----
+    blk = types.SimpleNamespace(u=650.0, v=340.0, r_px=61.35)
+    tb = grasp_geom.grasp_from_block(blk, 924.0, 640.0, 360.0, bx_mm=20.0, by_mm=-10.0)
+    ok &= check("block_bridge", close(tb.z_mm, z, 1e-5)
+                and close(tb.du_px, t.du_px, 1e-9) and close(tb.dv_px, t.dv_px, 1e-9),
+                "Z=%.6f du=%+.3f dv=%+.3f" % (tb.z_mm, tb.du_px, tb.dv_px))
+
     # ---- 7. 非法输入 ----
     bad = [
         ("f_zero", lambda: grasp_geom.top_face_range_mm(0.0, 30.0, 100.0)),
@@ -108,6 +116,8 @@ def main():
         ("z_zero", lambda: grasp_geom.camera_xyz_mm(640.0, 360.0, 924.0, 640.0, 360.0, 0.0)),
         ("servo_z_negative", lambda: grasp_geom.servo_target_px(924.0, 640.0, 360.0, 0.0, 0.0, -1.0)),
         ("error_nan", lambda: grasp_geom.servo_error_px(math.nan, 0.0, 0.0, 0.0)),
+        ("block_missing_r", lambda: grasp_geom.grasp_from_block(
+            types.SimpleNamespace(u=650.0, v=340.0), 924.0, 640.0, 360.0)),
     ]
     for name, fn in bad:
         ok &= check("reject_" + name, expect_value_error(fn))

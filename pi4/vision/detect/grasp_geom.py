@@ -126,6 +126,18 @@ def grasp_from_measurement(u, v, diameter_px, f_px, cx, cy,
                        du_px=du, dv_px=dv, diameter_px=float(diameter_px))
 
 
+def grasp_from_block(block, f_px, cx, cy,
+                     face_diameter_mm=DEFAULT_FACE_DIAMETER_MM,
+                     bx_mm=0.0, by_mm=0.0):
+    """detect_block.Block -> GraspTarget：用 block.u/v/r_px，直径 d=2*r_px。"""
+    u = _finite("block.u", getattr(block, "u", None))
+    v = _finite("block.v", getattr(block, "v", None))
+    r_px = _positive("block.r_px", getattr(block, "r_px", None))
+    return grasp_from_measurement(u, v, 2.0 * r_px, f_px, cx, cy,
+                                  face_diameter_mm=face_diameter_mm,
+                                  bx_mm=bx_mm, by_mm=by_mm)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="V2 抓取几何：顶面直径 -> 相机 XYZ + 伺服目标")
     ap.add_argument("--f", type=float, required=True, help="水平焦距 px（内参）")
