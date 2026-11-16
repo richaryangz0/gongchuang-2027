@@ -31,7 +31,8 @@
 ## V2 抓取/放环（2026-11-16）
 
 - 抓取不再走 H：每帧用顶面 Φ30 反解 `Z=f·30/d_t`，横向 `X,Y=(u−cx)Z/f`；伺服目标 `u*=cx+f·bx/Z`、`v*=cy+f·by/Z`。
-- `detect_block.py` 已输出 `r_px`；`grasp_geom.py` 的 `grasp_from_block()` 直接吃 `Block.u/v/r_px`，负责纯几何。`obs_client` 的新行、C++ 伺服状态尚未接。
+- `detect_block.py` 已输出 `r_px`；`grasp_geom.py` 的 `grasp_from_block()` 直接吃 `Block.u/v/r_px`，负责纯几何。
+- `obs_client.py --source grasp` 已能发 `grasp <t> <x> <y> <z> <du> <dv> <conf>` 行；C++ `obs.h` 解析、`servo.h` 状态机已实现，但 `vision_main` 还没接 TCP/执行器。
 - 未验证：相机↔夹爪偏移 b、f 的实际内参、顶面遮挡/同色多块、伺服收敛与松爪位移。
 
 ## 怎么跑（Windows，相机 python 必须在 ASCII 路径）
