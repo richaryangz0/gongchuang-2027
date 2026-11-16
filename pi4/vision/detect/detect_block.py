@@ -133,7 +133,9 @@ def _shape(cnt):
     circ = 4.0 * math.pi * area / (peri * peri) if peri > 1e-9 else 0.0
     # 三角形专属判据：轮廓面积 / 最小外接三角形面积
     #   正三角 ≈ 1.00；正方形 ≈ 0.50；圆 ≈ 0.61 —— 这是"是不是三角形"最硬的指标
-    tri_area, _tri = cv2.minEnclosingTriangle(hull)
+    # OpenCV 4.5.4 的 minEnclosingTriangle 要求 CV_32F 点集；int32 hull 会
+    # 触发 create() 断言（Windows 的 cv2 5.x 不报，CI 的 4.5.4 会）。
+    tri_area, _tri = cv2.minEnclosingTriangle(hull.astype(np.float32))
     tri_ratio = area / tri_area if tri_area > 1e-9 else 0.0
     return area, (u, v), solidity, verts, aspect, circ, tri_ratio
 
