@@ -88,7 +88,9 @@ void SerialNodeV2::sendControl(uint8_t op, uint32_t token) {
 void SerialNodeV2::sendZeroConfirm() {
     SessionCmd sc{};
     sc.token = token_;
-    sc.mode  = 0;                            // READY 只接受零目标
+    // mode=1 才是"会话内正常指令（此处四轮全零）"。mode=0 在固件里是显式停止/撤销会话，
+    // 用来做 READY 的零确认会让 ARM 永远进不去（safety 要求 SAFE_READY 才接受 ARM）。
+    sc.mode  = 1;
     uint8_t payload[SESSION_CMD_PAYLOAD_LEN];
     packSessionCmd(sc, payload);
     uint8_t frame[FRAME_MAX];

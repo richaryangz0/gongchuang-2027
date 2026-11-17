@@ -296,21 +296,33 @@ TEST(steps_conversion_sane) {
 
 TEST(kinematics_uses_config_wheel_radius) {
     // 期望值按物理定义手算，不走常量表达式：
-    // 纯前进 0.2 m/s，四轮接触点线速度同为 0.2 m/s，角速度 = 0.2 / 0.03 = 6.666667 rad/s。
-    // 这里刻意写死 6.666667；若改成 0.2f / WHEEL_RADIUS_M 现算，常量被改错时这条就测不出来了。
+    // 纯前进 0.2 m/s，四轮接触点线速度同为 0.2 m/s，角速度 = 0.2 / 0.04 = 5.0 rad/s。
+    // 这里刻意写死 5.0；若改成 0.2f / WHEEL_RADIUS_M 现算，常量被改错时这条就测不出来了。
     const vision::MecanumParams p{float(vision::HALF_TRACK_M),
                                   float(vision::HALF_WHEELBASE_M),
                                   float(vision::WHEEL_RADIUS_M)};
     const auto w = vision::mecanumIK({0.2f, 0.0f, 0.0f}, p);
-    CHECK_NEAR(w.fl, 6.666667f, 1e-3);
-    CHECK_NEAR(w.fr, 6.666667f, 1e-3);
-    CHECK_NEAR(w.rl, 6.666667f, 1e-3);
-    CHECK_NEAR(w.rr, 6.666667f, 1e-3);
+    CHECK_NEAR(w.fl, 5.0f, 1e-3);
+    CHECK_NEAR(w.fr, 5.0f, 1e-3);
+    CHECK_NEAR(w.rl, 5.0f, 1e-3);
+    CHECK_NEAR(w.rr, 5.0f, 1e-3);
     // 同一组参数正解回代，线速度必须回到 0.2 m/s（量纲自洽）
     const auto b = vision::mecanumFK(w, p);
     CHECK_NEAR(b.vx, 0.2f, 1e-5);
     CHECK_NEAR(b.vy, 0.0f, 1e-5);
     CHECK_NEAR(b.w,  0.0f, 1e-5);
+}
+
+TEST(wheel_step_envelope_matches_firmware) {
+    // F407 safety.c 对单轮 |steps/s| > CMD_LIMIT_STEPS_S 的帧整帧拒绝，
+    // 连续拒绝会走 200ms 超时，所以 Pi 的发送侧上限必须与之相等（当前 4000）。
+    CHECK(vision::MAX_WHEEL_STEPS == 4000.0f);
+    // 记录一个已知落差：r=0.04、6000 步/圈时 0.30 m/s 需要 ≈7162 步/s，
+    // 超出固件包络。规划输出会被钳到 4000（≈0.167 m/s），V_MAX 只是期望值。
+    const float steps_at_vmax = vision::wheelToSteps(
+        float(vision::V_MAX_MPS / vision::WHEEL_RADIUS_M), vision::GEAR_RATIO,
+        vision::STEPS_PER_REV);
+    CHECK(steps_at_vmax > vision::MAX_WHEEL_STEPS);
 }
 
 // ================= v2 协议编解码（F407 台架新 TYPE） =================

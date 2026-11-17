@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """L0 判据自检：每次 CI 必跑，回答"现有测试是不是假绿"。
 
-只做四件事，全部是机器可判定的：
+只做五件事，全部是机器可判定的：
+  C0 源码卫生     —— 文本源码不得带 BOM（尤指重复 BOM）；Keil 工程不得漏登记 .c
   C1 用例数下限   —— 解析各套件自报用例数，低于下限或为 0 即红
   C2 skip 计数    —— 全部 skip、或 skip 超过登记上限即红
   C3 负样本拒绝   —— 坏帧/未授权指令必须被拒绝；再用"全接受"桩件证明 C3 能变红
@@ -153,6 +154,47 @@ def c1_c2_suites() -> bool:
     return ok
 
 
+# ---------------------------------------------------------------- C0
+
+SOURCE_SUFFIXES = (".c", ".h", ".cpp", ".hpp", ".py", ".sh", ".ps1",
+                   ".yml", ".yaml", ".md")
+# 固件侧必须出现在 Keil 工程里的源码目录；Hardware/ 是有意排除的厂家例程。
+KEIL_DIRS = ("Core", "Board", "User", "Library/usb/src")
+
+
+def c0_source_hygiene() -> bool:
+    """源码卫生：重复 BOM 会让 AC5 直接编译失败，但主机测试与 CI 都看不见。
+    这里只看 git 已跟踪文件，纯字节判断，不需要编译器。"""
+    p = subprocess.run(["git", "ls-files", "-z"], cwd=str(ROOT),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        return record(False, "C0-encoding", "git ls-files 失败")
+    files = [x.decode("utf-8", "replace") for x in p.stdout.split(b"\0") if x]
+    bad = []
+    for f in files:
+        if not f.lower().endswith(SOURCE_SUFFIXES):
+            continue
+        data = (ROOT / f).read_bytes()
+        if b"\xef\xbb\xbf" in data:
+            where = "文件头" if data.startswith(b"\xef\xbb\xbf") else "文件内"
+            bad.append(f"{f}({where} U+FEFF)")
+    ok = record(not bad, "C0-encoding",
+                "无 BOM" if not bad else f"{len(bad)} 个文件带 BOM：" + "; ".join(bad[:5]))
+
+    uv = ROOT / "407" / "407_pj.uvprojx"
+    if not uv.exists():
+        return record(False, "C0-keil-project", "缺少 407_pj.uvprojx") & ok
+    text = uv.read_text(encoding="utf-8", errors="replace")
+    missing = []
+    for sub in KEIL_DIRS:
+        for src in sorted((ROOT / "407" / sub).glob("*.c")):
+            if src.name not in text:
+                missing.append(str(src.relative_to(ROOT)))
+    ok &= record(not missing, "C0-keil-project",
+                 "全部 .c 已登记" if not missing else "未登记：" + ", ".join(missing))
+    return ok
+
+
 # ---------------------------------------------------------------- C3
 
 def _compile(probe_src: Path, impl_sources: list[Path], extra_inc: list[Path], out_bin: Path, extra: list[Path] = ()):
@@ -232,11 +274,12 @@ def _floor_holds(suite: str, observed: int) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--self-test", action="store_true", help="只跑 C3/C4 自检")
+    ap.add_argument("--self-test", action="store_true", help="只跑 C0/C3/C4 自检")
     args = ap.parse_args()
 
     say("=== L0 判据自检 ===")
-    ok = c4_threshold_self_check()
+    ok = c0_source_hygiene()
+    ok &= c4_threshold_self_check()
     ok &= c3_negative_samples()
     if not args.self_test:
         ok &= c1_c2_suites()

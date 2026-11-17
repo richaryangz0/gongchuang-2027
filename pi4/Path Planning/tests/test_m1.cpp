@@ -67,7 +67,9 @@ TEST(fusion_pure_spin_laser_arc) {
             vision::SensorMsg m{};
             m.ts_us = ts;
             ts += dt_us;
-            m.gyro[2] = int16_t(w * vision::GYRO_LSB_PER_RADPS);
+            // 手算值，刻意不走 GYRO_LSB_PER_RADPS：1 rad/s = 65.5 LSB/(°/s) × 180/π ≈ 3753 LSB。
+            // 用共享常量会让"常量本身写错"的缺陷自洽通过。
+            m.gyro[2] = int16_t(3753.0f * w);
             in.publish(m);
             f.stepOnce();
         }
@@ -86,8 +88,8 @@ TEST(fusion_pure_spin_laser_arc) {
 }
 
 TEST(fusion_wheel_fill_gyro_deadzone) {
-    // 决策 #37：陀螺 int16 死区（1LSB=0.875°/s）内的慢旋转，est 陀螺积分逐样本看不见；
-    // 轮速差动 ω（量化细 ~300×）在陀螺读数为 0 时互补拉回 θ。
+    // 决策 #37：陀螺 int16 死区（1 LSB≈0.0153°/s，死区取 0.5°/s）内的慢旋转，
+    // est 陀螺积分逐样本看不见；轮速差动 ω 量化更细，在陀螺落进死区时互补拉回 θ。
     // 场景 = record d-T8 实测：航向保持环细 w 修正 0.0066 rad/s（0.38°/s），陀螺恒 0。
     struct TestableFusion : vision::FusionNode {
         using FusionNode::FusionNode;
@@ -108,18 +110,21 @@ TEST(fusion_wheel_fill_gyro_deadzone) {
             f.stepOnce();
         }
     };
-    // 纯旋转轮速 (−a,+a,−a,+a)：FK w = +0.00664 rad/s，vx=vy=0；陀螺死区内（raw=0）
+    // 纯旋转轮速 (−a,+a,−a,+a)：步/秒 → 轮 ω 与 r 无关，FK w = r·Δω/(4(lx+ly))。
+    // r=0.04 时 w≈0.00886 rad/s，vx=vy=0；陀螺死区内（raw=0）
     const int16_t spin_w[4] = {-37, 37, -37, 37};
     feed(0, spin_w, 400);                                    // 2s
-    // 旧代码 th_=0（死区吞掉）；补后 θ 被轮速航向拉起（τ=1s → ≈ω(t−τ(1−e^-t/τ))≈0.0075）
+    // 补后 θ 被轮速航向拉起：θ_wheel≈0.0177，一阶互补 τ=1s → θ≈0.0101
     CHECK(f.lastPose().theta > 0.005f);
-    CHECK(f.lastPose().theta < 0.0128f);                     // 落后 θ_wheel(0.0133)，互补滞后合理
+    CHECK(f.lastPose().theta < 0.0128f);                     // 落后 θ_wheel(0.0177)，互补滞后合理
     CHECK_NEAR(f.lastPose().x, 0.0f, 1e-5f);                 // vx=vy=0：位置不动
     CHECK_NEAR(f.lastPose().y, 0.0f, 1e-5f);
-    // 滑转拒绝：陀螺死区外（raw=65≈0.99 rad/s）+ 轮速为 0（车被架空纯滑转）→ 以陀螺为准，不拉回
+    // 滑转拒绝：陀螺死区外（raw=65≈0.99°/s=0.0173 rad/s）+ 轮速为 0（车被架空纯滑转）
+    // → 以陀螺为准，不拉回。0.5s 增量手算 65/65.5°/s × 0.5s = 0.00866 rad。
     const int16_t still[4] = {0, 0, 0, 0};
-    feed(65, still, 100);                                    // 0.5s 应转 ~0.496 rad
-    CHECK(f.lastPose().theta > 0.45f);
+    const float th_before = f.lastPose().theta;
+    feed(65, still, 100);
+    CHECK_NEAR(f.lastPose().theta - th_before, 0.00866f, 0.0015f);
 }
 
 // ================= 地图解析 =================

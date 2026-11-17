@@ -31,15 +31,15 @@ void FusionNode::predict(double dt, float vx, float vy, float gyro_z, float whee
     th_  = angleWrap(th_ + gyro_z * float(dt));
 
     // 陀螺 int16 量化死区补偿（决策 #37，路线B 长稳态平移暴露，record d-T8）：
-    // 陀螺 1 LSB = 1/65.5 rad/s = 0.875°/s。航向保持环的细小 w 修正（~0.4 LSB）逐样本
-    // 落在死区内被吞掉——EKF 看不见、真车却真的在慢转（实测 −0.386°/s 匀速漂移，
+    // 65.5 是 LSB/(°/s)，1 LSB ≈ 0.0153°/s。航向保持环的细小 w 修正逐样本落在死区内
+    // 被吞掉——融合看不见、真车却真的在慢转（实测 −0.386°/s 匀速漂移 ≈ 25 LSB，
     // est θ 冻结 → 平移腿越长位置偏得越多，RMS 0.23m）。
-    // 对策（roadmap ② / EKF §5.2 最小实现）：轮速差动 ω 量化 0.0026°/s（细 ~300×），
-    // 独立积分成 θ_wheel_；陀螺读数为 0（死区）时一阶互补拉回 θ（τ≈1/kThetaWheelFuse），
+    // 对策（roadmap ② / EKF §5.2 最小实现）：轮速差动 ω 量化远细于陀螺，
+    // 独立积分成 θ_wheel_；|陀螺| < 0.5°/s（死区）时一阶互补拉回 θ（τ≈1/kThetaWheelFuse），
     // 死区外以陀螺为准（轮打滑/悬空时轮速差动不可信，不拉——test_m1 纯滑转用例锁定）。
     th_wheel_ += wheel_w * dt;
     th_wheel_ = th_ + angleWrap(float(th_wheel_ - th_));          // 扇区同步
-    if (std::fabs(gyro_z) < 0.5f / GYRO_LSB_PER_RADPS)
+    if (std::fabs(gyro_z) < GYRO_DEADZONE_RADPS)
         th_ = angleWrap(th_ + kThetaWheelFuse *
                         angleWrap(float(th_wheel_ - th_)) * float(dt));
 }

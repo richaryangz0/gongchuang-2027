@@ -127,8 +127,8 @@ MUTANTS = [
     {
         "name": "M3-wheel-radius",
         "file": "pi4/Path Planning/include/vision/config.h",
-        "old": "constexpr double WHEEL_RADIUS_M    = 0.03;",
-        "new": "constexpr double WHEEL_RADIUS_M    = 0.04;",
+        "old": "constexpr double WHEEL_RADIUS_M    = 0.04;",
+        "new": "constexpr double WHEEL_RADIUS_M    = 0.03;",
         "project": "pi4",
         "test": "vision_test",
     },
@@ -148,7 +148,9 @@ def _stage(project: str, dst: Path) -> None:
                         ignore=shutil.ignore_patterns("build", "__pycache__"))
 
 
-def _build_and_test(project: str, tree: Path, test: str) -> tuple[int, str]:
+def _build_and_test(project: str, tree: Path, test: str) -> tuple[int, str, str]:
+    """返回 (exit, 输出, 阶段)。阶段区分 configure / build / test：
+    只有 test 阶段失败才算"测试捕获了变异体"；编译失败不能冒充判据有效。"""
     if project == "407":
         b = tree / "b407"
         cfg = ["cmake", "-S", str(tree / "407" / "tests"), "-B", str(b),
@@ -159,11 +161,12 @@ def _build_and_test(project: str, tree: Path, test: str) -> tuple[int, str]:
                "-DCMAKE_BUILD_TYPE=Release"]
     code, out = run(cfg)
     if code != 0:
-        return code, out
+        return code, out, "configure"
     code, out = run(["cmake", "--build", str(b), "--target", test, "--parallel", "2"])
     if code != 0:
-        return code, out
-    return run([str(b / test)], cwd=tree / "pi4" / "Path Planning" if project == "pi4" else tree)
+        return code, out, "build"
+    code, out = run([str(b / test)], cwd=tree / "pi4" / "Path Planning" if project == "pi4" else tree)
+    return code, out, "test"
 
 
 def _mutant(mut: dict, control: bool = False) -> bool:
@@ -183,11 +186,17 @@ def _mutant(mut: dict, control: bool = False) -> bool:
                               f"替换点命中 {hits} 处，应为 1（变异体已失效）")
             target.write_text(text.replace(mut["old"], mut["new"], 1), encoding="utf-8")
 
-        code, out = _build_and_test(mut["project"], tree, mut["test"])
+        code, out, stage = _build_and_test(mut["project"], tree, mut["test"])
 
     if control:
-        return record(code == 0, f"{mut['name']}-control",
-                      f"未改代码 exit={code}（必须为 0，否则红灯来自环境）")
+        return record(code == 0 and stage == "test", f"{mut['name']}-control",
+                      f"未改代码 {stage} exit={code}（必须跑到 test 且为 0，否则红灯来自环境）")
+
+    if code != 0 and stage != "test":
+        # 编译失败也会让 exit 非 0；不能记成"被测试捕获"，否则判据有效性是假的。
+        say(out)
+        return record(False, f"{mut['name']}-build",
+                      f"变异体在 {stage} 阶段失败 exit={code}，需修改变异体本身")
 
     killed = code != 0
     gap = KNOWN_GAPS.get(mut["name"])
