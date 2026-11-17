@@ -19,6 +19,7 @@ add_library(vision_core STATIC
     src/kinematics.cpp
     src/map.cpp
     src/telemetry.cpp
+    src/obs_node.cpp
     src/serial_node.cpp
     src/serial_node_v2.cpp
     src/evlog.cpp
@@ -80,6 +81,12 @@ add_executable(vision_test_servo tests/test_servo.cpp)
 target_link_libraries(vision_test_servo PRIVATE vision_core)
 target_compile_options(vision_test_servo PRIVATE -Wall -Wextra)
 add_test(NAME servo COMMAND vision_test_servo)
-set_tests_properties(base m1 audit_regressions evlog servo PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+
+# V2 观测 TCP 监听（本地回环）
+add_executable(vision_test_obs_node tests/test_obs_node.cpp)
+target_link_libraries(vision_test_obs_node PRIVATE vision_core)
+target_compile_options(vision_test_obs_node PRIVATE -Wall -Wextra)
+add_test(NAME obs_node COMMAND vision_test_obs_node)
+set_tests_properties(base m1 audit_regressions evlog servo obs_node PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）
