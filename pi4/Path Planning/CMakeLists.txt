@@ -74,6 +74,12 @@ add_executable(vision_test_evlog tests/test_evlog.cpp)
 target_link_libraries(vision_test_evlog PRIVATE vision_core)
 target_compile_options(vision_test_evlog PRIVATE -Wall -Wextra)
 add_test(NAME evlog COMMAND vision_test_evlog)
-set_tests_properties(base m1 audit_regressions evlog PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+
+# V2 观测行 + 抓取伺服状态机（纯逻辑，无硬件）
+add_executable(vision_test_servo tests/test_servo.cpp)
+target_link_libraries(vision_test_servo PRIVATE vision_core)
+target_compile_options(vision_test_servo PRIVATE -Wall -Wextra)
+add_test(NAME servo COMMAND vision_test_servo)
+set_tests_properties(base m1 audit_regressions evlog servo PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）

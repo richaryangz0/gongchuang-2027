@@ -26,6 +26,8 @@ VALID|landmark 1234.500 3 0.00 0.00 0.990
 VALID|qr 1234.500 452+321+254+312
 VALID|qr 1234.500 任务码 带空格
 VALID|lost 1234.500 ring
+VALID|grasp 1234.500 2.44 -4.89 225.92 5.00 -3.00 0.900
+VALID|grasp 1234.600 0.00 0.00 200.00 -0.40 0.20 0.800
 BAD|disk 1.0 2.0
 BAD|disk x 2.0 3.0 0.5
 BAD|disk -1.0 2.0 3.0 0.5
@@ -41,5 +43,11 @@ BAD|ring 1.0 c 7 0.0 0.0 0.5
 BAD|landmark 1.0 -1 0.0 0.0 0.5
 BAD|qr 1.0
 BAD|lost 1.0
+BAD|grasp 1.0 0.0 0.0 200.0 0.0 0.0
+BAD|grasp 1.0 0.0 0.0 0.0 0.0 0.0 0.5
+BAD|grasp 1.0 0.0 0.0 200.0 0.0 0.0 1.5
+BAD|grasp -1.0 0.0 0.0 200.0 0.0 0.0 0.5
+BAD|grasp nan 0.0 0.0 200.0 0.0 0.0 0.5
+BAD|grasp 1.0 0.0 0.0 200.0 0.0 0.0 0.5 extra
 BAD|unknown 1.0 2.0 3.0 0.5
 BAD|

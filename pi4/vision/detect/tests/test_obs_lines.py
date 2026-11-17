@@ -76,6 +76,10 @@ def reformat(line):
             return obs_client.fmt_qr(float(r[0]), " ".join(r[1:]))
         if kind == "lost" and len(r) == 2:
             return obs_client.fmt_lost(float(r[0]), r[1])
+        if kind == "grasp" and len(r) == 7:
+            return obs_client.fmt_grasp(float(r[0]), float(r[1]), float(r[2]),
+                                        float(r[3]), float(r[4]), float(r[5]),
+                                        float(r[6]))
     except (TypeError, ValueError):
         return None
     return None
@@ -108,9 +112,9 @@ def main():
 
     # 3) 六类都要有样例行
     kinds = {v.split()[0] for v in valid if v.split()}
-    want = {"disk", "block", "ring", "landmark", "qr", "lost"}
+    want = {"disk", "block", "ring", "landmark", "qr", "lost", "grasp"}
     ok &= check("all_kinds_covered", want <= kinds,
-                "缺: %s" % sorted(want - kinds) if not want <= kinds else "6/6")
+                "缺: %s" % sorted(want - kinds) if not want <= kinds else "7/7")
 
     # 4) ring idx=6 必须在（协议放宽的证据；若回退到 1..3，这条和 obs.h 一起改）
     ring6 = [v for v in valid if v.startswith("ring ") and v.split()[3] == "6"]

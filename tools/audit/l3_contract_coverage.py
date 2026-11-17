@@ -84,6 +84,11 @@ INVENTORY = [
         "clause": "底盘速度参考车中心，激光点参考 L（0.14m 前向偏置）",
         "anchors": ["0.14"],
     },
+    {
+        "id": "C-13",
+        "clause": "V2 grasp 观测行：8 字段，相机系 mm，du/dv 像素，conf 0..1",
+        "anchors": ["parseGraspLine", "formatGraspLine"],
+    },
 ]
 
 TEST_GLOBS = ["407/tests/*", "pi4/tests/*", "pi4/Path Planning/tests/*"]

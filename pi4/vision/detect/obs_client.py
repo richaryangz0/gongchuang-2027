@@ -27,6 +27,7 @@
     landmark <t> <id> <dx> <dy> <conf>
     qr       <t> <text>
     lost     <t> <what>
+    grasp    <t> <x_mm> <y_mm> <z_mm> <du_px> <dv_px> <conf>   # V2 抓取，相机系
 
 纪律:
     * t = time.monotonic()（发送端单调时钟，C++ 用它和位姿对齐）
@@ -92,6 +93,12 @@ def fmt_qr(t, text):
 
 def fmt_lost(t, what):
     return "lost %.3f %s" % (t, what)
+
+
+def fmt_grasp(t, x_mm, y_mm, z_mm, du_px, dv_px, conf):
+    """V2 抓取行：相机系 XYZ + 像素伺服误差；与 C++ obs.h 逐字节一致。"""
+    return "grasp %.3f %.2f %.2f %.2f %.2f %.2f %.3f" % (
+        t, x_mm, y_mm, z_mm, du_px, dv_px, conf)
 
 
 # ---------------------------------------------------------------- 连接
@@ -246,6 +253,7 @@ def live_loop(args, sender):
     import detect_ring
     import detect_block
     import detect_qr
+    import grasp_geom
 
     meta = geo.load_homography(args.h)
     print("homography: %s" % args.h, file=sys.stderr)
@@ -253,6 +261,7 @@ def live_loop(args, sender):
 
     # 内参：H 若在去畸变图上标的，这里必须先做同样的去畸变，否则 mm 整体偏且不报错
     intr = geo.load_intrinsics()
+    args._grasp_K = intr["K"] if intr else None
     print("  " + geo.check_intrinsics(meta, intr)[1], file=sys.stderr)
 
     # ---- 外参闸门：板系 -> 激光点车系（2026-11-05）----
@@ -287,9 +296,23 @@ def live_loop(args, sender):
     print("source: %s   role: %s   detectors: %s  hz<=%.0f"
           % (name, args.camera or "-", ",".join(sources), args.hz), file=sys.stderr)
 
+    if "grasp" in sources:
+        if args._grasp_K is None:
+            raise SystemExit("--source grasp 需要内参 config/camera_intrinsics.yaml（V2 用 f/cx/cy）")
+        K = args._grasp_K
+        args._grasp_fx = float(K[0, 0])
+        args._grasp_cx = float(K[0, 2])
+        args._grasp_cy = float(K[1, 2])
+        if abs(float(K[0, 0]) - float(K[1, 1])) > 1e-3:
+            print("WARN: fx != fy (%.3f vs %.3f)，grasp_geom 目前按 fx 计算"
+                  % (float(K[0, 0]), float(K[1, 1])), file=sys.stderr)
+        print("grasp: f=%.2f cx=%.2f cy=%.2f b=(%.1f,%.1f)mm D=%.1fmm"
+              % (args._grasp_fx, args._grasp_cx, args._grasp_cy,
+                 args.grasp_bx, args.grasp_by, args.grasp_face_mm), file=sys.stderr)
+
     # 单张图只有一帧，没有"多帧投票"可言：直接采用
     voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
-    last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr")}
+    last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp")}
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
     frames = 0
@@ -333,6 +356,18 @@ def live_loop(args, sender):
                         x, y = _to_car(meta, geo, b.cx_mm, b.cy_mm, phi, tx, ty)
                         sender.send(fmt_block(t, b.cid, x, y, b.conf))
                         last_seen["block"] = t
+
+                if "grasp" in sources:
+                    for b in detect_block.detect_blocks(frame, meta):
+                        if b.conf < args.conf_min:
+                            continue
+                        g = grasp_geom.grasp_from_block(
+                            b, args._grasp_fx, args._grasp_cx, args._grasp_cy,
+                            face_diameter_mm=args.grasp_face_mm,
+                            bx_mm=args.grasp_bx, by_mm=args.grasp_by)
+                        sender.send(fmt_grasp(t, g.x_mm, g.y_mm, g.z_mm,
+                                              g.du_px, g.dv_px, b.conf))
+                        last_seen["grasp"] = t
 
                 if "ring" in sources:
                     # 环号按标称外径表定号（漏检不串号）；idx=0 = 对不上表 -> 不发
@@ -416,7 +451,7 @@ def main():
     ap.add_argument("--demo", action="store_true", help="发假数据（自检链路）")
 
     ap.add_argument("--source", default=None,
-                    choices=["disk", "ring", "block", "qr", "all"],
+                    choices=["disk", "ring", "block", "qr", "grasp", "all"],
                     help="跑哪个检测器；不给则用角色的默认组合（top: disk/ring/block，rear: qr）")
     ap.add_argument("--image", default=None, help="单张图片（跑一次就退出）")
     ap.add_argument("--video", default=None, help="录像文件")
@@ -434,6 +469,12 @@ def main():
 
     ap.add_argument("--station", default="c", help="ring 的工位：c=粗加工 s=暂存")
     ap.add_argument("--conf-min", type=float, default=0.35, help="低于该置信度不发")
+    ap.add_argument("--grasp-bx", type=float, default=0.0,
+                    help="V2 grasp：夹爪相对相机横向偏移 bx mm（默认 0 只是占位）")
+    ap.add_argument("--grasp-by", type=float, default=0.0,
+                    help="V2 grasp：夹爪相对相机纵向偏移 by mm")
+    ap.add_argument("--grasp-face-mm", type=float, default=30.0,
+                    help="V2 grasp：物块顶面真实直径 mm（初赛 Φ30）")
     ap.add_argument("--lost-timeout", type=float, default=1.0, help="多久没观测就发 lost")
     ap.add_argument("--qr-every", type=int, default=10, help="每 N 帧解一次 QR")
     ap.add_argument("--qr-n", type=int, default=5)
