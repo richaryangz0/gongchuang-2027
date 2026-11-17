@@ -8,6 +8,7 @@
 #include "usbd_core.h"
 #include "usbd_desc.h"
 #include "usbd_cdc_core.h"
+#include "usbd_cdc_vcp.h"
 #include "usbd_usr.h"
 USB_OTG_CORE_HANDLE USB_OTG_dev; /* OTG_FS_IRQHandler 也要访问 */
 #endif
@@ -213,6 +214,12 @@ void USART1_IRQHandler(void) {
     }
 }
 int board_rx_byte(uint8_t *byte) {
+#if BOARD_USB_ENABLE
+    /* 主链路：USB CDC。未枚举时（无 Pi / 台架只接串口）退回 USART1 环，
+     * 保证 tools/f407_link.py 等台架工具在纯串口接线时仍可用。 */
+    if (board_usb_configured())
+        return vcp_rx_byte(byte);
+#endif
     if (rx_tail == rx_head)
         return 0;
     *byte = rx_buffer[rx_tail];
@@ -239,6 +246,19 @@ uint16_t board_live_faults(void) {
 int board_tx(const WireFrame *f) {
     DMA_InitTypeDef d;
     size_t len;
+#if BOARD_USB_ENABLE
+    /* 主链路：USB CDC。枚举完成后不再往 USART1 写二进制帧（该口定位为日志）。
+     * CDC IN 环由 core 的 SOF 回调按 64B/5ms 清空，容量余量约 8 倍。 */
+    if (board_usb_configured()) {
+        len = wire_encode(tx_buffer, f);
+        if (!len) {
+            tx_failed = 1;
+            return -1;
+        }
+        vcp_tx_push(tx_buffer, (uint32_t)len);
+        return 1;
+    }
+#endif
     if (DMA_GetCmdStatus(DMA2_Stream7) != DISABLE) {
         if ((uint32_t)(board_micros() - tx_started_us) < 2000u)
             return 0;

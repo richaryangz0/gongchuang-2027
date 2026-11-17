@@ -237,6 +237,12 @@ int main(void) {
     memset(&parser, 0, sizeof(parser));
     memset(&imu, 0, sizeof(imu));
     board_init();
+#if BOARD_USB_ENABLE
+    board_usb_init(); /* 主链路：USB CDC（Pi↔F407）；未枚举时收帧退回 USART1 台架通道 */
+#endif
+#if BOARD_SERVO_ENABLE
+    board_servo_init(); /* 比较值 0：无脉冲；仅舵机模块使能时配置 TIM8/PC6 */
+#endif
     safety_init(&safety, board_boot_id());
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
