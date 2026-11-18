@@ -25,8 +25,10 @@
 #include <vision/mailbox.h>
 #include <vision/map.h>
 #include <vision/messages.h>
+#include <vision/obs_node.h>
 #include <vision/planner_node.h>
 #include <vision/serial_node.h>
+#include <vision/servo.h>
 #include <vision/telemetry.h>
 
 #include <algorithm>
@@ -38,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
@@ -69,6 +72,9 @@ struct Args {
     std::string truth;         // --truth（对拍）
     int pose_hz = 50;          // --pose-hz 遥测采样
     int tcp_port = 0;          // --tcp-port（M1.5c：TCP NDJSON 推流，PC 上位机连此端口看实时图）
+    int obs_port = 0;          // --obs-port（V2：视觉观测 TCP 监听，0=关；top 相机用 6000）
+    double servo_tol = 1.0;    // --servo-tol 径向误差阈值 px
+    double servo_timeout_s = 0.5;  // --servo-timeout 没有新 grasp 就超时
     std::vector<std::pair<float, float>> blocks;   // --block x,y（可重复，M1.7 A* 避障注入）
     std::string random_spec;                       // --block random:N[:seed]（决策 #49 随机撒块，
                                                    //   骨架组装后用真规划器展开为具体块位）
@@ -92,6 +98,9 @@ Args parseArgs(int argc, char** argv) {
         else if (s == "--log")       a.log_file = need(i);
         else if (s == "--log-hz")    a.log_hz = std::atoi(need(i));
         else if (s == "--tcp-port")  a.tcp_port = std::atoi(need(i));
+        else if (s == "--obs-port")  a.obs_port = std::atoi(need(i));
+        else if (s == "--servo-tol") a.servo_tol = std::atof(need(i));
+        else if (s == "--servo-timeout") a.servo_timeout_s = std::atof(need(i));
         else if (s == "--truth")     a.truth = need(i);
         else if (s == "--pose-hz")   a.pose_hz = std::atoi(need(i));
         else if (s == "--block") {   // M1.7：世界系块心 "x,y"（40×40 足迹，可重复）
@@ -361,6 +370,14 @@ std::vector<std::pair<float, float>> expandRandomBlocks(
 
 int main(int argc, char** argv) {
     Args a = parseArgs(argc, argv);   // 非 const：随机撒块展开会向 a.blocks 追加块位（决策 #49）
+    if (a.obs_port < 0 || a.obs_port > 65535) {
+        std::fprintf(stderr, "--obs-port 必须在 0..65535（0=关闭）\n");
+        return 2;
+    }
+    if (a.servo_tol <= 0.0 || a.servo_timeout_s <= 0.0) {
+        std::fprintf(stderr, "--servo-tol/--servo-timeout 必须 > 0\n");
+        return 2;
+    }
     std::signal(SIGINT, onSig);
     std::signal(SIGTERM, onSig);
 
@@ -571,6 +588,35 @@ int main(int argc, char** argv) {
     fusion.start();
     if (is_plan) planner.start();
 
+    // ---- V2 视觉观测：grasp 行 -> 伺服状态机（只记录，不执行）----
+    Mailbox<GraspObs> mb_grasp;
+    std::unique_ptr<ObsNode> obs_node;
+    ServoConfig servo_cfg;
+    servo_cfg.tol_px = a.servo_tol;
+    servo_cfg.timeout_s = a.servo_timeout_s;
+    ServoController servo(servo_cfg);
+    bool servo_started = false;
+    ServoState servo_prev = ServoState::Idle;
+    uint32_t mb_seq_grasp = 0;
+    if (a.obs_port > 0) {
+        obs_node.reset(new ObsNode(mb_grasp, uint16_t(a.obs_port)));
+        obs_node->start();
+        std::printf("视觉观测: --obs-port %d（grasp 行；只记录，不执行）\n", a.obs_port);
+    }
+    auto logServo = [&](const ServoStatus& st, double t) {
+        if (st.state == servo_prev) return;
+        servo_prev = st.state;
+        std::printf("[servo] %s err=%.2fpx reason=%s\n",
+                    servoStateName(st.state), st.err_px, st.reason);
+        if (tele.enabled()) tele.event(t, std::string("SERVO_") + servoStateName(st.state));
+        if (evlog.enabled()) {
+            char q[160];
+            std::snprintf(q, sizeof q, "state=%s;err=%.2f;reason=%s",
+                          servoStateName(st.state), st.err_px, st.reason);
+            evlog.event(evlogNowUs(), "pi:main", "SERVO_STATE", q);
+        }
+    };
+
     std::printf("=== vision_main 模式=%s 时长=%.1fs 设备=%s ===\n",
                 a.mode.c_str(), a.time_s, a.device.c_str());
 
@@ -591,6 +637,19 @@ int main(int argc, char** argv) {
 
     while (g_run && nowSec() - t_start < a.time_s) {
         const double t = nowSec() - t_start;
+
+        // V2 视觉抓取：有 grasp 就喂状态机，没有就 tick 检查超时；只记录，不执行
+        GraspObs grasp_obs;
+        if (mb_grasp.consume(grasp_obs, mb_seq_grasp, std::chrono::milliseconds(0))) {
+            if (!servo_started || servo.state() == ServoState::Timeout ||
+                servo.state() == ServoState::Aborted) {
+                servo.start(nowSec());
+                servo_started = true;
+            }
+            logServo(servo.update(grasp_obs, nowSec()), t);
+        } else if (servo_started) {
+            logServo(servo.tick(nowSec()), t);
+        }
 
         // 任务完成即收尾（d-T21 用户"还没跑完进程就结束了"）：随机多块绕行显著拉长
         // 全程（15 块 >145s），固定时长会把后半程任务掐断。--time 只作上限，兜住
