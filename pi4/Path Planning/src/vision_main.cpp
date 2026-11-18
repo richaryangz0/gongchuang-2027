@@ -370,6 +370,14 @@ std::vector<std::pair<float, float>> expandRandomBlocks(
 
 int main(int argc, char** argv) {
     Args a = parseArgs(argc, argv);   // 非 const：随机撒块展开会向 a.blocks 追加块位（决策 #49）
+    if (a.obs_port < 0 || a.obs_port > 65535) {
+        std::fprintf(stderr, "--obs-port 必须在 0..65535（0=关闭）\n");
+        return 2;
+    }
+    if (a.servo_tol <= 0.0 || a.servo_timeout_s <= 0.0) {
+        std::fprintf(stderr, "--servo-tol/--servo-timeout 必须 > 0\n");
+        return 2;
+    }
     std::signal(SIGINT, onSig);
     std::signal(SIGTERM, onSig);
 
