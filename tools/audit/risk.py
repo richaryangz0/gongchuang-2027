@@ -57,7 +57,7 @@ RISK_DOCS = {
     "docs/F407安全与台架联调.md": "safety",
 }
 
-DOC_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".pdf", ".docx", ".SLDPRT", ".SLDASM", ".step")
+DOC_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".pdf", ".docx", ".sldprt", ".sldasm", ".step")
 
 
 def changed_files(base: str, head: str) -> list[str]:
@@ -79,7 +79,7 @@ def classify(files: list[str]) -> dict[str, list[str]]:
         if f in RISK_DOCS:
             hits[RISK_DOCS[f]].append(f)
             continue
-        if f.endswith(DOC_SUFFIXES):
+        if f.lower().endswith(DOC_SUFFIXES):
             continue
         for cat, patterns in RISK_PATTERNS.items():
             if any(f.startswith(p) or p in f for p in patterns):
