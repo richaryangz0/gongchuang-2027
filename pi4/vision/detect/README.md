@@ -16,6 +16,7 @@
 | `calib_h.py` | 单应标定（V2 起降级为放环粗定位/交叉校验）：四角点选 → H → holdout 误差验收 | 可用，实测 2.0 mm |
 | `geo.py` | 坐标换算模块：读 H、像素→板系 mm、板系→车系（2D 刚体） | 可用；外参未填 |
 | `grasp_geom.py` | **V2 抓取几何**：顶面直径→相机距离 Z、像素→相机 XYZ、夹爪目标像素与偏差；纯函数 + CLI | 可用（单测 `tests/test_grasp_geom.py`） |
+| `placement_geom.py` | **V2 放环几何**：环单边间隙、块心→环心偏差、误差预算、两段式松爪步骤；纯函数 + CLI | 可用（单测 `tests/test_placement_geom.py`） |
 | `detect_circle.py` | 圆形检测 → 板系毫米坐标 + 半径；支持 `--live` 实时预览 | 可用 |
 | `detect_ring.py` | 圆环板：`--method contour`（默认，闭合厚环）/ `--method radial`（印刷同心环板，细线断线；按半径比值定环号，不依赖 H 精度） | 可用（radial 2026-11-12 加） |
 | `detect_start.py` | 黄白起点地标：判 1/2 区，零标定（只看画面左/右），n/k 投票锁存；`rear` 相机 | 可用（合成 17 项，2026-11-14） |
@@ -32,6 +33,7 @@
 
 - 抓取不再走 H：每帧用顶面 Φ30 反解 `Z=f·30/d_t`，横向 `X,Y=(u−cx)Z/f`；伺服目标 `u*=cx+f·bx/Z`、`v*=cy+f·by/Z`。
 - `detect_block.py` 已输出 `r_px`；`grasp_geom.py` 的 `grasp_from_block()` 直接吃 `Block.u/v/r_px`，负责纯几何。
+- 放环 P1 纯几何（`placement_geom.py`）：1 环 53mm 单边 1.5mm；块心/环心像素偏差、误差预算、两段式松爪步骤。未接执行器/抬升复查。
 - `obs_client.py --source grasp` 已能发 `grasp <t> <x> <y> <z> <du> <dv> <conf>` 行；`vision_main --obs-port 6000` 已接 TCP 监听，主循环只记录 `ServoController` 状态（RUNNING/CONVERGED/TIMEOUT/DIVERGING），**不下发执行器**。
 - 本机联调（C++ 端只记录，不动执行器）：
 
