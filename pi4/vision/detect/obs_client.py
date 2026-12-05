@@ -53,7 +53,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import camera  # noqa: E402
-import task_code  # noqa: E402
 
 # 六色编号（与任务码一致）
 COLOR_NAMES = {1: "red", 2: "yellow", 3: "blue", 4: "green", 5: "black", 6: "lblue"}
@@ -402,13 +401,8 @@ def live_loop(args, sender):
                         last_seen["qr"] = t
                         if stable != getattr(args, "_qr_last", None):
                             args._qr_last = stable
-                            parsed, err = task_code.try_parse_task_code(stable)
-                            if parsed is None:
-                                print("WARN: 任务码格式不对 %r -> %s" % (stable, err),
-                                      file=sys.stderr)
-                            else:
-                                print("task: " + task_code.canonical(parsed)
-                                      + "  (4 组已解析)", file=sys.stderr)
+                            # 只报原文；任务码解析属决策层（pi4/decision/task_code.py）
+                            print("qr: %s" % stable, file=sys.stderr)
 
                 # 心跳：某类超过 lost-timeout 没新观测 -> 发一条 lost
                 for k, seen in last_seen.items():
