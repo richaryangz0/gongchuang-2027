@@ -78,7 +78,8 @@ public:
     //   与旧行为逐位一致（零回归）；>0 时 A* 偏好少换向路径。
     //   单位换算：penalty_cells = T_switch[s] · v_max[m/s] / kCell[m]（1 格 = 0.05s @0.2m/s）。
     //   可容许性：octile 启发不含此代价，而额外代价 ≥0，故启发仍可容许（最优性保持）。
-    void setDirPenalty(float cells) { dir_penalty_ = cells; }
+    //   负值防御性钳到 0：负切换代价会让边代价低于 octile 下界、启发失效（次优解风险）。
+    void setDirPenalty(float cells) { dir_penalty_ = cells < 0.0f ? 0.0f : cells; }
 
     // 车系块心 → 世界系：world = pose + R(θ)·(fwd, side)，R 与 TRANSLATE 的
     // v_b = R(−θ)·v_u 互逆（planner_node.cpp 同一约定）。黑块位置向量注入用（决策 #26）。
