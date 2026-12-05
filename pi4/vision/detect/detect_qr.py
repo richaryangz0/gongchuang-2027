@@ -24,8 +24,9 @@
     实测单帧解码 41 ms（1280x720，Windows），Pi 上预计 3~5 倍 —— 所以必须低频/ROI。
 
 任务码:
-    解出的字符串按 task_code.py 解析成 4 组数（附录 A：批1颜色/批1位置/批2颜色/批2位置），
-    随 Qr.task 一起返回；格式不对只打 WARN，不影响二维码原文。
+    本模块**只负责把二维码读成字符串**，不做任务码解析。
+    "4 组三位数"的拆解与校验属于决策层（`pi4/decision/task_code.py`），
+    视觉输出只带原文，避免视觉持有任务语义。
 
 坐标: 四角点均值 → 板系 mm（`pts` 为原图像素坐标，便于画图）。
 """
@@ -40,10 +41,8 @@ import numpy as np
 
 import capture
 import geo
-import task_code
 
-Qr = namedtuple("Qr", "text u v cx_mm cy_mm conf ms retry task")
-Qr.__new__.__defaults__ = (None,)      # task 可选：解析后的 4 组数（格式不对时为 None）
+Qr = namedtuple("Qr", "text u v cx_mm cy_mm conf ms retry")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _DET = None
@@ -162,9 +161,7 @@ def detect_qr(frame_bgr, meta, retry=True):
         u, v = frame_bgr.shape[1] / 2.0, frame_bgr.shape[0] / 2.0
     bx, by = geo.px_to_board(meta["H"], u, v)
     conf = 0.95 if lvl == 0 else (0.85 if lvl == 1 else 0.75)
-    parsed, _err = task_code.try_parse_task_code(text)
-    return Qr(text=text, u=u, v=v, cx_mm=bx, cy_mm=by, conf=conf, ms=ms, retry=lvl,
-              task=parsed)
+    return Qr(text=text, u=u, v=v, cx_mm=bx, cy_mm=by, conf=conf, ms=ms, retry=lvl)
 
 
 def annotate(img, qr):
@@ -325,13 +322,8 @@ def main():
         return geo.maybe_undistort(im, meta, intr)[0]
 
     def show_task(text):
-        """解析并打印 4 组任务码；格式不对给 WARN（不影响二维码原文输出）。"""
-        parsed, err = task_code.try_parse_task_code(text)
-        if parsed is None:
-            print("  WARN: 任务码解析失败 -> %s" % err)
-            return
-        for line in task_code.describe(parsed).splitlines():
-            print("  " + line)
+        """只打印二维码原文；任务码解析属决策层，视觉不再拆解。"""
+        print("  原文: %s" % text)
 
     def once(img):
         img = und(img)

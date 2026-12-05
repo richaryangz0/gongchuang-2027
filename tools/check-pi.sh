@@ -17,3 +17,6 @@ python3 "$VISION/tests/test_block_synthetic.py"
 python3 "$VISION/tests/test_grasp_geom.py"
 python3 "$VISION/tests/test_placement_geom.py"
 python3 "$VISION/tests/test_obs_lines.py"
+python3 "$VISION/tests/test_stop_detect.py"
+# 决策层：任务码解析（纯解析，不依赖相机）
+python3 "$ROOT/pi4/decision/tests/test_task_code.py"
