@@ -130,6 +130,7 @@ std::vector<std::pair<float, float>> PathPlanner::planLeg(float sx, float sy,
     auto passable = [&](int idx) { return grid_[size_t(idx)] == 0 || idx == startC || idx == goalC; };
     std::vector<float> g(size_t(kN) * kN, 1e18f);
     std::vector<int> from(size_t(kN) * kN, -1);
+    std::vector<signed char> dirArr(size_t(kN) * kN, -1);   // 到达各格的移动方向索引（-1=未定/起点）
     using QN = std::pair<float, int>;
     std::priority_queue<QN, std::vector<QN>, std::greater<QN>> open;
     g[size_t(startC)] = 0;
@@ -151,10 +152,16 @@ std::vector<std::pair<float, float>> PathPlanner::planLeg(float sx, float sy,
             if (di[k] != 0 && dj[k] != 0 &&                  // 对角移动：两正交邻格须至少一通
                 grid_[size_t(cj) * kN + ni] != 0 && grid_[size_t(nj) * kN + ci] != 0)
                 continue;
-            const float ng = g[size_t(cur)] + ((di[k] && dj[k]) ? 1.4142136f : 1.0f);
+            // 步代价 = 格长（正交 1 / 对角 1.414）+ 方向切换代价（dir_penalty_=0 时恒为 0，
+            // 与旧八格距离代价逐位一致）。切换判定：本步方向 k ≠ 到达 cur 的方向。
+            const float step = (di[k] && dj[k]) ? 1.4142136f : 1.0f;
+            const float extra = (dirArr[size_t(cur)] >= 0 && k != dirArr[size_t(cur)])
+                                    ? dir_penalty_ : 0.0f;
+            const float ng = g[size_t(cur)] + step + extra;
             if (ng < g[size_t(nid)] - 1e-6f) {
                 g[size_t(nid)] = ng;
                 from[size_t(nid)] = cur;
+                dirArr[size_t(nid)] = static_cast<signed char>(k);
                 open.push({ng + h(nid), nid});
             }
         }

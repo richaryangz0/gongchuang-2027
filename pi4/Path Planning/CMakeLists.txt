@@ -65,6 +65,11 @@ add_executable(evlog_replay src/evlog_replay.cpp)
 target_link_libraries(evlog_replay PRIVATE vision_core)
 target_compile_options(evlog_replay PRIVATE -Wall -Wextra)
 
+# A* 平移方向代价对比实验（2026-12-05 时间代价实验 P0；距离代价 vs 时间代价量化）
+add_executable(astar_bench tools/astar_bench.cpp)
+target_link_libraries(astar_bench PRIVATE vision_core)
+target_compile_options(astar_bench PRIVATE -Wall -Wextra)
+
 # Run from the source directory because map tests use config/map_field.yaml.
 add_test(NAME base COMMAND vision_test)
 add_test(NAME m1 COMMAND vision_test_m1)
