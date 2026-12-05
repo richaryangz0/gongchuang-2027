@@ -52,6 +52,10 @@ struct PlannerLimits {
     float via_arrive_m = 0.015f;      // A* 中间子点切换半径 15mm（不停车；≤物块裕量 20mm）
     float arrive_th    = 0.05f;       // 到位角度阈值 ~3°
     float hold_s       = 0.2f;        // 到位需持续时长
+    // 指令加速度限幅（决策 #43；原 publishCmd 内 constexpr，2026-12-06 CLI 化——
+    // 真机调参不重编译。默认值与原 constexpr 逐位一致，零回归）
+    float acc_lin      = 0.35f;       // 车体系线加速度限幅 m/s²（决策 #41 口径 0.3~0.5 中值）
+    float acc_ang      = 2.0f;        // 角加速度限幅 rad/s²（w_max 级角速度 ~0.5s 爬满）
 };
 
 class PlannerNode : public NodeBase {

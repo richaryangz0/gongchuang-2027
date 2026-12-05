@@ -11,6 +11,7 @@
 #include <vision/map.h>
 #include <vision/pathplanner.h>
 #include <vision/pid.h>
+#include <vision/planner_node.h>
 #include <vision/sim_model.h>
 #include <vision/telemetry.h>
 
@@ -1060,6 +1061,22 @@ TEST(telemetry_ndjson_lines) {
     CHECK(n == 7);
     CHECK(has_path && has_target);
     std::remove(path.c_str());
+}
+
+// ---- 速度剖面默认值契约（2026-12-06 CLI 化回归锚）：PlannerLimits 各默认值与
+// M1 基线逐位一致——任何人改默认值都会在此显式失败，防止"默认基线漂移"式回归。
+TEST(planner_limits_defaults_unchanged) {
+    const vision::PlannerLimits lim{};
+    CHECK_NEAR(lim.v_max, 0.30f, 1e-6f);        // = V_MAX_MPS（config.h）
+    CHECK_NEAR(lim.kp_xy, 1.0f, 1e-6f);
+    CHECK_NEAR(lim.kp_th, 2.0f, 1e-6f);
+    CHECK_NEAR(lim.deadzone_m, 0.002f, 1e-6f);
+    CHECK_NEAR(lim.arrive_m, 0.005f, 1e-6f);
+    CHECK_NEAR(lim.via_arrive_m, 0.015f, 1e-6f);
+    CHECK_NEAR(lim.arrive_th, 0.05f, 1e-6f);
+    CHECK_NEAR(lim.hold_s, 0.2f, 1e-6f);
+    CHECK_NEAR(lim.acc_lin, 0.35f, 1e-6f);      // 决策 #43 原 constexpr 值
+    CHECK_NEAR(lim.acc_ang, 2.0f, 1e-6f);
 }
 
 // ================= 入口 =================

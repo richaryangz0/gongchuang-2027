@@ -80,6 +80,15 @@ struct Args {
                                                    //   骨架组装后用真规划器展开为具体块位）
     bool dump_blocks = false;                      // --dump-blocks：只展开并打印块位（x,y 每行）后退出
     std::vector<std::string> stations;             // --stations a,b,c（决策 #47 通用启动模式：
+    // ---- 速度剖面 CLI 调参（2026-12-06：真机/现场调参不重编译）----
+    // 缺省 -1 = 不覆盖（保持 map.params 与编译期默认）。正值才生效，负值/0 静默忽略。
+    double v_max = -1;             // --v-max 限速 m/s（优先级：CLI > 地图 > 默认）
+    double kp_xy = -1;             // --kp-xy 直行速度 P 增益（1/s）
+    double hold_s = -1;            // --hold 到位需持续时长 s（每个航点停移计时）
+    double arrive_m = -1;          // --arrive 到位距离阈值 m
+    double via_arrive_m = -1;      // --via-arrive A* 子点切换半径 m（不停车）
+    double acc_lin = -1;           // --acc-lin 线加速度限幅 m/s²
+    double acc_ang = -1;           // --acc-ang 角加速度限幅 rad/s²
                                                    //   用户手动编排工位序列测鲁棒性；缺省=固定任务）
 };
 
@@ -101,6 +110,13 @@ Args parseArgs(int argc, char** argv) {
         else if (s == "--obs-port")  a.obs_port = std::atoi(need(i));
         else if (s == "--servo-tol") a.servo_tol = std::atof(need(i));
         else if (s == "--servo-timeout") a.servo_timeout_s = std::atof(need(i));
+        else if (s == "--v-max")      a.v_max = std::atof(need(i));
+        else if (s == "--kp-xy")      a.kp_xy = std::atof(need(i));
+        else if (s == "--hold")       a.hold_s = std::atof(need(i));
+        else if (s == "--arrive")     a.arrive_m = std::atof(need(i));
+        else if (s == "--via-arrive") a.via_arrive_m = std::atof(need(i));
+        else if (s == "--acc-lin")    a.acc_lin = std::atof(need(i));
+        else if (s == "--acc-ang")    a.acc_ang = std::atof(need(i));
         else if (s == "--truth")     a.truth = need(i);
         else if (s == "--pose-hz")   a.pose_hz = std::atoi(need(i));
         else if (s == "--block") {   // M1.7：世界系块心 "x,y"（40×40 足迹，可重复）
@@ -518,6 +534,14 @@ int main(int argc, char** argv) {
     PlannerLimits lim;   // 默认参数（M1 基线，T5 后按数据微调）
     // 地图 params 段可覆盖限速（map_field.yaml: v_max 0.2）
     if (auto it = map.params.find("v_max"); it != map.params.end()) lim.v_max = it->second;
+    // CLI 速度剖面覆盖（优先级最高：CLI > 地图 > 编译期默认；2026-12-06 真机调参通道）
+    if (a.v_max > 0)         lim.v_max        = float(a.v_max);
+    if (a.kp_xy > 0)         lim.kp_xy        = float(a.kp_xy);
+    if (a.hold_s > 0)        lim.hold_s       = float(a.hold_s);
+    if (a.arrive_m > 0)      lim.arrive_m     = float(a.arrive_m);
+    if (a.via_arrive_m > 0)  lim.via_arrive_m = float(a.via_arrive_m);
+    if (a.acc_lin > 0)       lim.acc_lin      = float(a.acc_lin);
+    if (a.acc_ang > 0)       lim.acc_ang      = float(a.acc_ang);
 
     // Telemetry 先于 planner 构造（M1.7：planner 需要遥测句柄——A* 绕障时发子路径行、
     //   无路兜底时发 astar_fail 事件）

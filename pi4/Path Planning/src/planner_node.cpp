@@ -140,10 +140,9 @@ void PlannerNode::publishCmd(uint8_t mode, float vx, float vy, float w) {
     if (mode == 0x00) {
         prev_vx_ = prev_vy_ = prev_w_ = 0;
     } else {
-        constexpr float kAccLin = 0.35f;   // m/s²（决策 #41 口径 0.3~0.5 的中值）
-        constexpr float kAccAng = 2.0f;    // rad/s²（w_max 级角速度 ~0.5s 爬满）
+        // 加速度限幅值来自 PlannerLimits（默认与决策 #41/#43 原值一致；CLI --acc-lin/--acc-ang 可调）
         constexpr float DT_S = 0.01f;      // = TICK（100Hz），publishCmd 只被 step() 调用
-        const float dv = kAccLin * DT_S, dw = kAccAng * DT_S;
+        const float dv = lim_.acc_lin * DT_S, dw = lim_.acc_ang * DT_S;
         vx = std::clamp(vx, prev_vx_ - dv, prev_vx_ + dv);
         vy = std::clamp(vy, prev_vy_ - dv, prev_vy_ + dv);
         w  = std::clamp(w,  prev_w_  - dw, prev_w_  + dw);
