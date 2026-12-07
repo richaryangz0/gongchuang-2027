@@ -45,6 +45,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 using namespace vision;
@@ -80,6 +81,17 @@ struct Args {
                                                    //   骨架组装后用真规划器展开为具体块位）
     bool dump_blocks = false;                      // --dump-blocks：只展开并打印块位（x,y 每行）后退出
     std::vector<std::string> stations;             // --stations a,b,c（决策 #47 通用启动模式：
+    // ---- 速度剖面 CLI 调参（2026-12-06：真机/现场调参不重编译）----
+    // 缺省 -1 = 不覆盖（保持 map.params 与编译期默认）。正值才生效，负值/0 静默忽略。
+    double v_max = -1;             // --v-max 限速 m/s（优先级：CLI > 地图 > 默认）
+    double kp_xy = -1;             // --kp-xy 直行速度 P 增益（1/s）
+    double hold_s = -1;            // --hold 到位需持续时长 s（每个航点停移计时）
+    double arrive_m = -1;          // --arrive 到位距离阈值 m
+    double via_arrive_m = -1;      // --via-arrive A* 子点切换半径 m（不停车）
+    double acc_lin = -1;           // --acc-lin 线加速度限幅 m/s²
+    double acc_ang = -1;           // --acc-ang 角加速度限幅 rad/s²
+    std::string profile;           // --profile z1|z2：双起点速度参数档位（从 config/ 加载）
+    std::string profile_file;      // --profile-file 显式指定档位文件（覆盖自动定位）
                                                    //   用户手动编排工位序列测鲁棒性；缺省=固定任务）
 };
 
@@ -101,6 +113,15 @@ Args parseArgs(int argc, char** argv) {
         else if (s == "--obs-port")  a.obs_port = std::atoi(need(i));
         else if (s == "--servo-tol") a.servo_tol = std::atof(need(i));
         else if (s == "--servo-timeout") a.servo_timeout_s = std::atof(need(i));
+        else if (s == "--v-max")      a.v_max = std::atof(need(i));
+        else if (s == "--kp-xy")      a.kp_xy = std::atof(need(i));
+        else if (s == "--hold")       a.hold_s = std::atof(need(i));
+        else if (s == "--arrive")     a.arrive_m = std::atof(need(i));
+        else if (s == "--via-arrive") a.via_arrive_m = std::atof(need(i));
+        else if (s == "--acc-lin")    a.acc_lin = std::atof(need(i));
+        else if (s == "--acc-ang")    a.acc_ang = std::atof(need(i));
+        else if (s == "--profile")    a.profile = need(i);
+        else if (s == "--profile-file") a.profile_file = need(i);
         else if (s == "--truth")     a.truth = need(i);
         else if (s == "--pose-hz")   a.pose_hz = std::atoi(need(i));
         else if (s == "--block") {   // M1.7：世界系块心 "x,y"（40×40 足迹，可重复）
@@ -378,11 +399,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--servo-tol/--servo-timeout 必须 > 0\n");
         return 2;
     }
+    if (!a.profile.empty() && a.profile != "z1" && a.profile != "z2") {
+        std::fprintf(stderr, "--profile 只能是 z1 或 z2（收到 %s）\n", a.profile.c_str());
+        return 2;
+    }
     std::signal(SIGINT, onSig);
     std::signal(SIGTERM, onSig);
 
     const bool is_plan = (a.mode == "plan");
     MapData map;
+    std::unordered_map<std::string, float> profile_params;   // --profile 档位文件内容（空=未启用）
     if (is_plan) {
         std::string err;
         // 缺省地图：给了 --zone 用全局地图 map_field.yaml，否则保持旧 T5 航点图
@@ -391,6 +417,22 @@ int main(int argc, char** argv) {
         if (!loadMapFile(path, map, err)) {
             std::fprintf(stderr, "地图加载失败: %s\n", err.c_str());
             return 1;
+        }
+        // 双起点速度参数档位（2026-12-07）：--profile z1|z2 从地图同目录自动定位
+        // config/speed_profile_z1.txt / z2.txt；--profile-file 可显式指定任意路径。
+        // 只读文本文件，现场改数值重启即可，无需重新编译。
+        if (!a.profile.empty() || !a.profile_file.empty()) {
+            std::string pf = a.profile_file;
+            if (pf.empty()) {
+                const size_t slash = path.find_last_of("/\\");
+                const std::string dir = (slash == std::string::npos) ? "." : path.substr(0, slash);
+                pf = dir + "/speed_profile_" + a.profile + ".txt";
+            }
+            if (!loadKeyFloatFile(pf, profile_params, err)) {
+                std::fprintf(stderr, "参数档位加载失败: %s\n", err.c_str());
+                return 1;
+            }
+            std::fprintf(stderr, "速度参数档位已加载: %s\n", pf.c_str());
         }
         // 出发区选择（决策 #34）：地图定义了 start_zone 就必须显式 --zone，错得响亮
         if (map.has_start[0] || map.has_start[1]) {
@@ -518,6 +560,35 @@ int main(int argc, char** argv) {
     PlannerLimits lim;   // 默认参数（M1 基线，T5 后按数据微调）
     // 地图 params 段可覆盖限速（map_field.yaml: v_max 0.2）
     if (auto it = map.params.find("v_max"); it != map.params.end()) lim.v_max = it->second;
+    // 参数档位覆盖（优先级：CLI > 档位文件 > 地图 > 编译期默认；2026-12-07 双起点档位）
+    if (!profile_params.empty()) {
+        const auto apply = [&](const char* key, float& dst) {
+            const auto it = profile_params.find(key);
+            if (it != profile_params.end()) dst = it->second;  // 读取时已校验为正有限数
+        };
+        apply("v_max", lim.v_max);
+        apply("kp_xy", lim.kp_xy);
+        apply("acc_lin", lim.acc_lin);
+        apply("acc_ang", lim.acc_ang);
+        apply("hold", lim.hold_s);
+        apply("arrive", lim.arrive_m);
+        apply("via_arrive", lim.via_arrive_m);
+        for (const auto& kv : profile_params) {
+            if (kv.first != "v_max" && kv.first != "kp_xy" && kv.first != "acc_lin" &&
+                kv.first != "acc_ang" && kv.first != "hold" && kv.first != "arrive" &&
+                kv.first != "via_arrive") {
+                std::fprintf(stderr, "警告：参数档位未知键 %s（已忽略）\n", kv.first.c_str());
+            }
+        }
+    }
+    // CLI 速度剖面覆盖（优先级最高：CLI > 档位 > 地图 > 编译期默认；2026-12-06 真机调参通道）
+    if (a.v_max > 0)         lim.v_max        = float(a.v_max);
+    if (a.kp_xy > 0)         lim.kp_xy        = float(a.kp_xy);
+    if (a.hold_s > 0)        lim.hold_s       = float(a.hold_s);
+    if (a.arrive_m > 0)      lim.arrive_m     = float(a.arrive_m);
+    if (a.via_arrive_m > 0)  lim.via_arrive_m = float(a.via_arrive_m);
+    if (a.acc_lin > 0)       lim.acc_lin      = float(a.acc_lin);
+    if (a.acc_ang > 0)       lim.acc_ang      = float(a.acc_ang);
 
     // Telemetry 先于 planner 构造（M1.7：planner 需要遥测句柄——A* 绕障时发子路径行、
     //   无路兜底时发 astar_fail 事件）

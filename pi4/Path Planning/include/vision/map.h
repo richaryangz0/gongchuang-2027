@@ -77,6 +77,14 @@ bool parseMapText(const std::string& text, MapData& out, std::string& err);
 // 从文件加载（文件级错误：打不开/读不了）
 bool loadMapFile(const std::string& path, MapData& out, std::string& err);
 
+// 通用 key: value 浮点配置读取（2026-12-07 双起点速度参数档位）：
+//   每行 "键: 数值"，# 起为注释，空行忽略；数值必须为正有限数。
+//   供速度参数档位文件 speed_profile_z1.txt / z2.txt 使用（与地图 YAML 子集解耦）。
+//   解析失败返回 false，err 带行号说明。
+bool loadKeyFloatFile(const std::string& path,
+                      std::unordered_map<std::string, float>& out,
+                      std::string& err);
+
 // 按抽签结果选出发区（zone ∈ {1,2}）：把 start_zone[zone-1] 写入 initial_pose。
 // zone 非法或对应出发点缺失返回 false（带原因）。
 bool selectStartZone(MapData& m, int zone, std::string& err);

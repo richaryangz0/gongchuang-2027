@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <vision/fusion_node.h>
 #include <vision/map.h>
 #include <vision/pathplanner.h>
 #include <vision/pid.h>
+#include <vision/planner_node.h>
 #include <vision/sim_model.h>
 #include <vision/telemetry.h>
 
@@ -837,6 +839,127 @@ TEST(astar_ring_blocks_skeleton_direct) {
     }
 }
 
+// ================= 鲁棒性边界（2026-12-05 补强：异常输入零崩溃 + 语义锁定）=================
+
+TEST(astar_zero_length_leg) {
+    // 零长度腿（起点=终点）短路返回单点，且先于"终点在障碍内"检查——
+    // 锁定语义：车已停在位（含被误注入到块+裕量内的极端情况）时不崩溃、不绕行
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    pp.setBlocks({{0.14f, 1.80f}});
+    const auto p = pp.planLeg(0.14f, 1.80f, 0.14f, 1.80f, 1.5707963f);
+    CHECK(p.size() == 1);
+    if (p.size() == 1) {
+        CHECK_NEAR(p[0].first, 0.14f, 1e-6);
+        CHECK_NEAR(p[0].second, 1.80f, 1e-6);
+    }
+}
+
+TEST(astar_out_of_field_returns_empty) {
+    // 出界坐标：cellOf 钳到 [0,kN-1] 保证不越界崩溃；出界点本身判阻或
+    // 出界侧全为边界禁行格 → 空向量（调用方兜底），绝不返回穿墙路径
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    CHECK(pp.planLeg(-0.3f, 1.20f, 1.20f, 1.20f, 0.0f).empty());   // 起点出西界
+    CHECK(pp.planLeg(1.20f, 1.20f, -0.5f, 1.20f, 0.0f).empty());   // 终点出西界
+    CHECK(pp.planLeg(1.20f, 1.20f, 1.20f, 2.60f, 1.5707963f).empty());  // 终点出北界
+}
+
+TEST(collides_flush_boundary_semantics) {
+    // 贴边行驶 = FLUSH 已知接受（pointBlocked 严格不等式，接触零面积不算撞，
+    // 与 sweep_check 边界 hard"角出界才算"口径一致）：
+    //   激光 x=0.14（θ=+90°）车西缘恰贴 x=0；y=2.40（θ=+90°）车北缘恰贴 y=2.4；
+    //   x=2.40（θ=0）车东缘恰贴 x=2.4——均不判撞，出界即判撞
+    //   （θ=0 时激光在车东缘：车中心 = 激光 − 0.14·(1,0)，东缘 = 激光 x）
+    const float hp = 3.14159265f / 2;
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    CHECK(!pp.collides(0.14f, 1.20f, hp));
+    CHECK(pp.collides(0.1399f, 1.20f, hp));
+    CHECK(!pp.collides(1.20f, 2.40f, hp));
+    CHECK(pp.collides(1.20f, 2.4001f, hp));
+    CHECK(!pp.collides(2.40f, 1.20f, 0.0f));
+    CHECK(pp.collides(2.4001f, 1.20f, 0.0f));
+}
+
+TEST(astar_grid_cache_invalidation) {
+    // setBlocks 必须作废网格缓存（grid_key_ 复位）：同航向同腿
+    // 直连 → 有块绕行 → 清块恢复直连，三段行为全部跟随最新块集；
+    // 缓存不失效时第二段会错误返回直连（回归哨兵）
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    CHECK(pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f).size() == 1);
+    pp.setBlocks({{0.14f, 1.80f}});
+    CHECK(pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f).size() > 1);
+    pp.setBlocks({});
+    const auto cleared = pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f);
+    CHECK(cleared.size() == 1);
+    if (cleared.size() == 1) CHECK_NEAR(cleared[0].second, 1.20f, 1e-6);
+}
+
+TEST(astar_theta_wrap_consistency) {
+    // 航向折叠：-90° 与 +270°（3π/2 rad）折到同一缓存键（270°），
+    // 同一块场景绕行路径必须逐点一致（thetaDeg [0,360) 折叠语义）。
+    // 注意场景几何：θ=270°（朝南平移）时车体在激光北侧 0.14m——终点 y=2.10
+    // 使车北缘 2.38 < 2.4 合法；y=2.20 会真出界（车北缘 2.48）判阻，不能用作测试
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    pp.setBlocks({{0.50f, 1.80f}});
+    const float pi = 3.14159265f;
+    const auto a = pp.planLeg(0.50f, 1.20f, 0.50f, 2.10f, -pi / 2);
+    const auto b = pp.planLeg(0.50f, 1.20f, 0.50f, 2.10f, 3 * pi / 2);
+    CHECK(a.size() == b.size() && a.size() > 1);
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        CHECK_NEAR(a[i].first, b[i].first, 1e-6);
+        CHECK_NEAR(a[i].second, b[i].second, 1e-6);
+    }
+}
+
+TEST(rect_exempt_with_rects_flag_semantics) {
+    // 决策 #42 豁免语义：with_rects=false 只跳过外扩禁区（core=false），
+    // core=true 硬核照查；边界/禁区/块不受该开关影响
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    pp.setRects({{1.2f, 0.9f, 1.5f, 1.1f, 0.0f, false}});   // 非核外扩禁区横跨腿
+    CHECK(pp.planLeg(1.0f, 1.0f, 2.0f, 1.0f, 0.0f, false).size() == 1);  // 豁免腿直连穿过
+    CHECK(pp.planLeg(1.0f, 1.0f, 2.0f, 1.0f, 0.0f, true).size() > 1);    // 正常腿绕行
+    pp.setRects({{1.2f, 0.9f, 1.5f, 1.1f, 0.0f, true}});    // 同矩形改硬核
+    CHECK(pp.planLeg(1.0f, 1.0f, 2.0f, 1.0f, 0.0f, false).size() > 1);   // core 豁免腿也查
+}
+
+TEST(astar_negative_dir_penalty_clamped) {
+    // setDirPenalty 负值防御性钳到 0（负切换代价会破坏启发可容许性 → 次优解风险）：
+    // penalty=-7 与 penalty=0 的绕行路径必须逐点一致
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    pp.setBlocks({{0.14f, 1.80f}});
+    const auto zero = pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f);
+    CHECK(zero.size() > 1);
+    pp.setDirPenalty(-7.0f);
+    const auto neg = pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f);
+    CHECK(zero.size() == neg.size());
+    for (size_t i = 0; i < zero.size() && i < neg.size(); ++i) {
+        CHECK_NEAR(zero[i].first, neg[i].first, 1e-6);
+        CHECK_NEAR(zero[i].second, neg[i].second, 1e-6);
+    }
+}
+
+TEST(astar_duplicate_blocks_no_crash) {
+    // 重复块注入：与单块行为逐点一致（重复项不放大禁区），不崩溃
+    vision::MapData m;
+    vision::PathPlanner pp(m);
+    pp.setBlocks({{0.14f, 1.80f}});
+    const auto single = pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f);
+    std::vector<vision::BlockObstacle> many(50, vision::BlockObstacle{0.14f, 1.80f});
+    pp.setBlocks(many);
+    const auto dup = pp.planLeg(0.14f, 2.20f, 0.14f, 1.20f, 1.5707963f);
+    CHECK(dup.size() == single.size() && dup.size() > 1);
+    for (size_t i = 0; i < dup.size() && i < single.size(); ++i) {
+        CHECK_NEAR(dup[i].first, single[i].first, 1e-6);
+        CHECK_NEAR(dup[i].second, single[i].second, 1e-6);
+    }
+}
+
 // ================= PID =================
 
 TEST(pid_clamp_and_limits) {
@@ -939,6 +1062,59 @@ TEST(telemetry_ndjson_lines) {
     CHECK(n == 7);
     CHECK(has_path && has_target);
     std::remove(path.c_str());
+}
+
+// ---- 速度剖面默认值契约（2026-12-06 CLI 化回归锚）：PlannerLimits 各默认值与
+// M1 基线逐位一致——任何人改默认值都会在此显式失败，防止"默认基线漂移"式回归。
+TEST(planner_limits_defaults_unchanged) {
+    const vision::PlannerLimits lim{};
+    CHECK_NEAR(lim.v_max, 0.30f, 1e-6f);        // = V_MAX_MPS（config.h）
+    CHECK_NEAR(lim.kp_xy, 1.0f, 1e-6f);
+    CHECK_NEAR(lim.kp_th, 2.0f, 1e-6f);
+    CHECK_NEAR(lim.deadzone_m, 0.002f, 1e-6f);
+    CHECK_NEAR(lim.arrive_m, 0.005f, 1e-6f);
+    CHECK_NEAR(lim.via_arrive_m, 0.015f, 1e-6f);
+    CHECK_NEAR(lim.arrive_th, 0.05f, 1e-6f);
+    CHECK_NEAR(lim.hold_s, 0.2f, 1e-6f);
+    CHECK_NEAR(lim.acc_lin, 0.35f, 1e-6f);      // 决策 #43 原 constexpr 值
+    CHECK_NEAR(lim.acc_ang, 2.0f, 1e-6f);
+}
+
+// ---- 双起点速度参数档位文件解析（2026-12-07）----
+TEST(speed_profile_file_parse_comments) {
+    const char* path = "/tmp/test_speed_profile_parse.txt";
+    {
+        std::ofstream f(path);
+        f << "# 档位注释\n\n  v_max: 0.25   # 行内注释\nhold: 0.1\nacc_lin: 0.4\n";
+    }
+    std::unordered_map<std::string, float> out;
+    std::string err;
+    CHECK(vision::loadKeyFloatFile(path, out, err));
+    CHECK(err.empty());
+    CHECK(out.size() == 3);
+    CHECK_NEAR(out["v_max"], 0.25f, 1e-6f);
+    CHECK_NEAR(out["hold"], 0.1f, 1e-6f);
+    CHECK_NEAR(out["acc_lin"], 0.4f, 1e-6f);
+    std::remove(path);
+}
+
+TEST(speed_profile_file_rejects_invalid) {
+    const char* path = "/tmp/test_speed_profile_bad.txt";
+    {
+        std::ofstream f(path);
+        f << "v_max: -0.2\n";   // 负值非法（会让限幅下限反过来）
+    }
+    std::unordered_map<std::string, float> out;
+    std::string err;
+    CHECK(!vision::loadKeyFloatFile(path, out, err));
+    CHECK(!err.empty());
+    {
+        std::ofstream f(path);
+        f << "v_max = 0.2\n";    // 缺冒号
+    }
+    CHECK(!vision::loadKeyFloatFile(path, out, err));
+    CHECK(!err.empty());
+    std::remove(path);
 }
 
 // ================= 入口 =================

@@ -72,6 +72,15 @@ public:
     // 静态矩形障碍注入（转盘外扩/板外扩禁区，决策 #42）：同清缓存。构造后注入一次，运行期不变。
     void setRects(const std::vector<RectObstacle>& rects) { rects_ = rects; grid_key_ = -999; }
 
+    // A* 平移方向切换代价（单位 = 等效格代价，2026-12-05 时间代价实验）：
+    //   网格搜索中相邻两步平移方向不同时附加此代价——建模麦轮横移"换向 = 减速→换向→
+    //   加速"的时间损耗（P 环逐点跟踪在拐点处固有降速）。默认 0 = 纯 octile 距离代价，
+    //   与旧行为逐位一致（零回归）；>0 时 A* 偏好少换向路径。
+    //   单位换算：penalty_cells = T_switch[s] · v_max[m/s] / kCell[m]（1 格 = 0.05s @0.2m/s）。
+    //   可容许性：octile 启发不含此代价，而额外代价 ≥0，故启发仍可容许（最优性保持）。
+    //   负值防御性钳到 0：负切换代价会让边代价低于 octile 下界、启发失效（次优解风险）。
+    void setDirPenalty(float cells) { dir_penalty_ = cells < 0.0f ? 0.0f : cells; }
+
     // 车系块心 → 世界系：world = pose + R(θ)·(fwd, side)，R 与 TRANSLATE 的
     // v_b = R(−θ)·v_u 互逆（planner_node.cpp 同一约定）。黑块位置向量注入用（决策 #26）。
     static BlockObstacle carFrameToWorld(float fwd, float side,
@@ -106,6 +115,7 @@ private:
     std::vector<RectObstacle> rects_;            // 静态矩形障碍（转盘包络，各自裕量）
     mutable std::vector<uint8_t> grid_;          // kN*kN 占用（1=禁行），按 (航向,with_rects) 缓存
     mutable int grid_key_ = -999;                // 当前缓存网格键 = deg*2 + (with_rects?0:1)
+    float dir_penalty_ = 0.0f;                   // 平移方向切换代价（等效格数，默认 0=距离代价）
 };
 
 } // namespace vision
