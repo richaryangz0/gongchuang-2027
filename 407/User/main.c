@@ -78,12 +78,11 @@ int main(void) {
 /* ---------------------------------------------------------------------------
  * 舵机指令测试（模拟 Pi）：
  *   CDC 文本行指令（\n 或 \r 结尾）：
- *     s<角度>  → 舵机转到该角度（0..180，超出截断），如 s90
+ *     s<角度>  → 舵机 0 路转到该角度（0..270，超出截断），如 s90
  *     x        → 停止输出脉冲（舵机脱力）
  *   每条应答 ok/err 一行，回环验证走 USART1 诊断行。
  * 安全口径：这是台架测试固件——脉冲比较值上电为 0（无脉冲，舵机脱力），
- * 收到指令才有输出；PC3 舵机电源开关在 USB 枚举成功后打开（当前台架
- * 舵机为外部直供，此开关只对整车接线生效）。正式固件的舵机路径必须走
+ * 收到指令才有输出；舵机为外部直供，上电即就绪。正式固件的舵机路径必须走
  * safety/ARM 门控，不经此测试通路。
  * ------------------------------------------------------------------------- */
 #include "servo.h"
@@ -101,7 +100,7 @@ static void servo_cmd_line(char *line, unsigned len) {
     if (len < 1u)
         return;
     if (line[0] == 'x' && len == 1u) {
-        board_servo_set_counts(servo_pwm_off());
+        board_servo_set_counts(0, servo_pwm_off());
         vcp_tx_str("ok off\r\n");
         return;
     }
@@ -130,7 +129,7 @@ static void servo_cmd_line(char *line, unsigned len) {
     if (neg)
         angle = -angle;
     pwm = servo_pwm_from_angle((int)angle);
-    board_servo_set_counts(pwm);
+    board_servo_set_counts(0, pwm);
     b[10] = 0;
     if (!pwm)
         b[--n] = '0';
@@ -146,19 +145,12 @@ int main(void) {
     unsigned len = 0;
     uint8_t byte;
     uint32_t last = 0;
-    int powered = 0;
     board_init();
     board_servo_init(); /* 比较值 0：无脉冲，舵机脱力 */
     board_usb_init();
     diag_str("\r\nservo-test: s<deg> / x\r\n");
     for (;;) {
         board_watchdog_feed();
-        /* USB 枚举成功后才给舵机供电（PC3） */
-        if (!powered && board_usb_configured()) {
-            board_power_set(BOARD_PWR_SERVO, 1);
-            powered = 1;
-            diag_str("usb configured, servo rail on\r\n");
-        }
         while (vcp_rx_byte(&byte)) {
             if (byte == '\n' || byte == '\r') {
                 if (len) {
@@ -180,23 +172,6 @@ int main(void) {
 #endif /* BOARD_USB_TEST */
 
 #else /* 正式台架固件 */
-
-/* 上电时序：按键才上电；传感器/外设先上电，执行器(电机/舵机)最后上电。 */
-enum { PW_OFF = 0, PW_WAIT_PI = 1, PW_ACTUATOR = 2 };
-
-/* 按键消抖：稳定 30ms 才判定（低电平 = 按下）。 */
-static uint8_t btn_debounced(void) {
-    static uint32_t last_change = 0;
-    static uint8_t last_raw = 0, stable = 0;
-    uint8_t raw = board_button_pressed();
-    if (raw != last_raw) {
-        last_raw = raw;
-        last_change = board_micros();
-    } else if ((uint32_t)(board_micros() - last_change) >= 30000u) {
-        stable = raw;
-    }
-    return stable;
-}
 
 #if BOARD_CAN_SCHED_ENABLE
 /* 只读服务：先把 FIFO0 里的回帧分发给调度器，再推它一拍。
@@ -228,7 +203,7 @@ int main(void) {
     MPU6050 imu;
     uint32_t now, last_status = 0, loop_start, last_rx = 0;
     uint16_t fault, tx_seq = 0;
-    uint8_t byte, caps, pw_stage = PW_OFF, btn = 0, btn_prev = 0;
+    uint8_t byte, caps;
     unsigned budget, i;
     int tx;
 #if BOARD_CAN_SCHED_ENABLE
@@ -241,13 +216,17 @@ int main(void) {
     board_usb_init(); /* 主链路：USB CDC（Pi↔F407）；未枚举时收帧退回 USART1 台架通道 */
 #endif
 #if BOARD_SERVO_ENABLE
-    board_servo_init(); /* 比较值 0：无脉冲；仅舵机模块使能时配置 TIM8/PC6 */
+    board_servo_init(); /* 比较值 0：无脉冲；仅舵机模块使能时配置 TIM2 三路 */
+#endif
+    /* 一起上电：编码器（纯输入）与 IMU 直接初始化，无分阶段上电时序。 */
+    board_encoder_init();
+#if BOARD_IMU_ENABLE
+    mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
 #endif
     safety_init(&safety, board_boot_id());
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
-    /* CAN2 外设寄存器初始化不依赖外部供电，上电即做（CAN2 与 CAN1 共享时钟，
-     * 先一起使能时钟再初始化 CAN2）。失败则锁 FAULT，执行器不会上电。 */
+    /* CAN1 外设寄存器初始化不依赖外部供电，上电即做。失败则锁 FAULT。 */
     if (!board_can_init())
         safety_fault(&safety, FAULT_CAN);
 #if BOARD_CAN_SCHED_ENABLE
@@ -289,32 +268,6 @@ int main(void) {
         if (!safety.faults)
             can_service(&sched, &safety);
 #endif
-        /* ---- 上电时序状态机 ---- */
-        btn = btn_debounced();
-        if (pw_stage == PW_OFF) {
-            if (btn && !btn_prev) {
-                /* 先给传感器/外设上电，再初始化依赖供电的 IMU 芯片与编码器 */
-                board_power_set(BOARD_PWR_AUX, 1);
-                /* 编码器是纯输入，定时器只计数、不驱动外部器件；放在 AUX 上电之后清零 CNT，
-                 * 让计数零点对应编码器已经供电的时刻。 */
-                board_encoder_init();
-#if BOARD_IMU_ENABLE
-                mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
-#endif
-                pw_stage = PW_WAIT_PI;
-            }
-        } else if (pw_stage == PW_WAIT_PI) {
-            /* 等 Pi 就绪握手(HELLO 使 safety 进入 READY)后再给执行器上电 */
-            if (safety.state == SAFE_READY) {
-                board_power_set(BOARD_PWR_ACTUATORS, 1);
-                pw_stage = PW_ACTUATOR;
-            }
-        }
-        /* 故障/失联：立即断执行器电源（比赛停机=退赛，不自动恢复上电）。
-         * 真正的死机/复位由 IWDG 复位兜底：复位后引脚浮空，开关电路下拉默认断电。 */
-        if (safety.faults)
-            board_power_set(BOARD_PWR_ACTUATORS, 0);
-        btn_prev = btn;
         caps = BOARD_CAPABILITIES;
         now = board_micros();
         if ((uint32_t)(now - last_status) >= 20000u) {

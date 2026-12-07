@@ -13,13 +13,37 @@
 USB_OTG_CORE_HANDLE USB_OTG_dev; /* OTG_FS_IRQHandler 也要访问 */
 #endif
 #define RX_SIZE 512u
-#define MOTOR_CAN CAN2
-#define MOTOR_CAN_FILTER_BANK 14u
+#define MOTOR_CAN CAN1
+#define MOTOR_CAN_FILTER_BANK 0u
 static volatile uint16_t rx_head, rx_tail, rx_fault;
 static uint8_t rx_buffer[RX_SIZE], tx_buffer[WIRE_MAX_FRAME];
 static uint32_t boot_id, tx_started_us;
 static uint8_t tx_failed;
-uint32_t board_micros(void) { return TIM5->CNT; }
+static volatile uint32_t us_high; /* TIM6 溢出次数（高 16 位），扩展成 32 位微秒 */
+/* 时基：TIM6 基本定时器 1MHz。16 位 CNT 每 65.5ms 溢出一次，由溢出中断把
+ * 高 16 位累加到 us_high，合成 32 位微秒（语义与原 TIM5 32 位时基一致）。
+ * 关中断读，并结算已发生但中断尚未处理的溢出，避免读到回绕瞬间的错值。 */
+uint32_t board_micros(void) {
+    uint32_t primask = __get_PRIMASK();
+    uint32_t hi, cnt;
+    __disable_irq();
+    do {
+        if (TIM6->SR & TIM_SR_UIF) {
+            TIM6->SR = (uint16_t)~TIM_SR_UIF;
+            us_high++;
+        }
+        hi = us_high;
+        cnt = TIM6->CNT;
+    } while (TIM6->SR & TIM_SR_UIF);
+    __set_PRIMASK(primask);
+    return (hi << 16) | cnt;
+}
+void TIM6_DAC_IRQHandler(void) {
+    if (TIM6->SR & TIM_SR_UIF) {
+        TIM6->SR = (uint16_t)~TIM_SR_UIF;
+        us_high++;
+    }
+}
 static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first, uint8_t last) {
     GPIO_InitTypeDef g;
     GPIO_StructInit(&g);
@@ -30,31 +54,6 @@ static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first
     GPIO_Init(port, &g);
     GPIO_PinAFConfig(port, first, af);
     GPIO_PinAFConfig(port, last, af);
-}
-void board_power_init(void) {
-    GPIO_InitTypeDef g;
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
-    GPIO_StructInit(&g);
-    g.GPIO_Pin = BOARD_PWR_ACTUATORS | BOARD_PWR_AUX;
-    g.GPIO_Mode = GPIO_Mode_OUT;
-    g.GPIO_OType = GPIO_OType_PP;
-    g.GPIO_Speed = GPIO_Speed_2MHz;
-    GPIO_ResetBits(BOARD_POWER_PORT, g.GPIO_Pin); /* 上电默认全低：执行器/外设断电 */
-    GPIO_Init(BOARD_POWER_PORT, &g);
-    GPIO_StructInit(&g);
-    g.GPIO_Pin = BOARD_BTN_PIN;
-    g.GPIO_Mode = GPIO_Mode_IN;
-    g.GPIO_PuPd = GPIO_PuPd_UP;
-    GPIO_Init(BOARD_BTN_PORT, &g);
-}
-void board_power_set(uint16_t pins, int on) {
-    if (on)
-        GPIO_SetBits(BOARD_POWER_PORT, pins);
-    else
-        GPIO_ResetBits(BOARD_POWER_PORT, pins);
-}
-int board_button_pressed(void) {
-    return GPIO_ReadInputDataBit(BOARD_BTN_PORT, BOARD_BTN_PIN) == Bit_RESET;
 }
 /* ---- 编码器接口模式：TI1 与 TI2 双沿都计数 = A/B 正交四倍频 ----
  * 滤波 3 档（84MHz 采样窗内数拍），对 2MHz 上限的编码器信号余量充足，
@@ -81,17 +80,51 @@ static void encoder_timer(TIM_TypeDef *tim, uint32_t period) {
 }
 void board_encoder_init(void) {
 #if BOARD_ENC_ENABLE
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2 | RCC_APB1Periph_TIM4, ENABLE);
-    gpio_af(BOARD_ENC1_PORT, BOARD_ENC1_PINS, BOARD_ENC1_AF, 0, 1);
-    gpio_af(BOARD_ENC2_PORT, BOARD_ENC2_PINS, BOARD_ENC2_AF, 6, 7);
+    GPIO_InitTypeDef g;
+    EXTI_InitTypeDef e;
+    NVIC_InitTypeDef n;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB |
+                               RCC_AHB1Periph_GPIOC | RCC_AHB1Periph_GPIOD,
+                           ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3 | RCC_APB1Periph_TIM5, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+    gpio_af(BOARD_ENC1_PORT, BOARD_ENC1_PINS, BOARD_ENC1_AF, 4, 5);
+    gpio_af(BOARD_ENC2_PORT, BOARD_ENC2_PINS, BOARD_ENC2_AF, 0, 1);
     encoder_timer(BOARD_ENC1_TIM, BOARD_ENC1_MASK);
     encoder_timer(BOARD_ENC2_TIM, BOARD_ENC2_MASK);
+    /* Z 相：外部中断（每转 1 个脉冲），输入上拉、下降沿触发（极性未标定）。 */
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = BOARD_ENC1_Z_PIN;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
+    GPIO_Init(BOARD_ENC1_Z_PORT, &g);
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = BOARD_ENC2_Z_PIN;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
+    GPIO_Init(BOARD_ENC2_Z_PORT, &g);
+    SYSCFG_EXTILineConfig(EXTI_PortSourceGPIOD, EXTI_PinSource0);
+    SYSCFG_EXTILineConfig(EXTI_PortSourceGPIOC, EXTI_PinSource1);
+    EXTI_StructInit(&e);
+    e.EXTI_Line = EXTI_Line0;
+    e.EXTI_Mode = EXTI_Mode_Interrupt;
+    e.EXTI_Trigger = EXTI_Trigger_Falling;
+    e.EXTI_LineCmd = ENABLE;
+    EXTI_Init(&e);
+    e.EXTI_Line = EXTI_Line1;
+    EXTI_Init(&e);
+    n.NVIC_IRQChannel = EXTI0_IRQn;
+    n.NVIC_IRQChannelPreemptionPriority = 1;
+    n.NVIC_IRQChannelSubPriority = 0;
+    n.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&n);
+    n.NVIC_IRQChannel = EXTI1_IRQn;
+    NVIC_Init(&n);
 #endif
 }
 uint32_t board_encoder_raw(int index) {
 #if BOARD_ENC_ENABLE
-    /* 直接读 CNT：16 位的 TIM4 高位是 0，配合 board_encoder_mask 交给 encoder_update 解回绕。 */
+    /* 直接读 CNT：ENC1=16 位 TIM3、ENC2=32 位 TIM5，配合 board_encoder_mask 解回绕。 */
     return index ? (BOARD_ENC2_TIM->CNT & BOARD_ENC2_MASK) : (BOARD_ENC1_TIM->CNT & BOARD_ENC1_MASK);
 #else
     (void)index;
@@ -106,41 +139,77 @@ uint32_t board_encoder_mask(int index) {
     return 0;
 #endif
 }
+static volatile uint32_t enc_z_count[2];
+uint32_t board_encoder_z(int index) {
+#if BOARD_ENC_ENABLE
+    return enc_z_count[index ? 1 : 0];
+#else
+    (void)index;
+    return 0;
+#endif
+}
+void EXTI0_IRQHandler(void) { /* 编码器 1 Z 相（PD0） */
+    if (EXTI_GetITStatus(EXTI_Line0) != RESET) {
+        EXTI_ClearITPendingBit(EXTI_Line0);
+        enc_z_count[0]++;
+    }
+}
+void EXTI1_IRQHandler(void) { /* 编码器 2 Z 相（PC1） */
+    if (EXTI_GetITStatus(EXTI_Line1) != RESET) {
+        EXTI_ClearITPendingBit(EXTI_Line1);
+        enc_z_count[1]++;
+    }
+}
 #if BOARD_SERVO_ENABLE
-/* ---- 舵机 PWM：TIM8 通道 1（PC6），50Hz / 0.5–2.5ms ----
+/* ---- 舵机 PWM：TIM2 三通道，50Hz / 0.5–2.5ms ----
+ * CH1=PA15（云台）、CH2=PB3（后转盘）、CH3=PB10（夹爪），全 270° 舵机。
  * 计数时钟目标 500kHz（每计数 2µs），周期 10000 计数 = 20ms。
- * 分频按 RCC 实际时钟运行时计算（同 TIM5 时基做法）：即使 HSE 起振失败
- * 掉回 HSI，PWM 频率仍正确，只是系统变慢。
- * TIM8 是高级定时器，必须 TIM_CtrlPWMOutputs 打开主输出。 */
-void board_servo_init(void) {
-    RCC_ClocksTypeDef c;
-    TIM_TimeBaseInitTypeDef t;
+ * 分频按 RCC 实际时钟运行时计算：即使 HSE 起振失败掉回 HSI，PWM 频率仍正确。
+ * TIM2 是通用定时器，不需要 TIM_CtrlPWMOutputs（那是 TIM1/TIM8 高级定时器）。 */
+static void servo_oc_init(uint16_t channel) {
     TIM_OCInitTypeDef oc;
-    uint32_t timclk;
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM8, ENABLE);
-    gpio_af(BOARD_SERVO1_GPIO, BOARD_SERVO1_PIN, BOARD_SERVO1_AF, 6, 6);
-    RCC_GetClocksFreq(&c);
-    timclk = (c.PCLK2_Frequency == c.HCLK_Frequency) ? c.PCLK2_Frequency : 2u * c.PCLK2_Frequency;
-    TIM_TimeBaseStructInit(&t);
-    t.TIM_Prescaler = (uint16_t)((timclk / 500000u) - 1u); /* -> 500kHz */
-    t.TIM_Period = SERVO_PERIOD_COUNTS - 1u;               /* 10000 计数 = 20ms */
-    TIM_TimeBaseInit(BOARD_SERVO_TIM, &t);
     TIM_OCStructInit(&oc);
     oc.TIM_OCMode = TIM_OCMode_PWM1;
     oc.TIM_OutputState = TIM_OutputState_Enable;
     oc.TIM_Pulse = 0; /* 0 = 不输出脉冲：舵机脱力，收到指令才动 */
     oc.TIM_OCPolarity = TIM_OCPolarity_High;
-    TIM_OC1Init(BOARD_SERVO_TIM, &oc);
-    TIM_OC1PreloadConfig(BOARD_SERVO_TIM, TIM_OCPreload_Enable);
+    if (channel == TIM_Channel_1)
+        TIM_OC1Init(BOARD_SERVO_TIM, &oc);
+    else if (channel == TIM_Channel_2)
+        TIM_OC2Init(BOARD_SERVO_TIM, &oc);
+    else
+        TIM_OC3Init(BOARD_SERVO_TIM, &oc);
+}
+void board_servo_init(void) {
+    RCC_ClocksTypeDef c;
+    TIM_TimeBaseInitTypeDef t;
+    uint32_t timclk;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
+    gpio_af(BOARD_SERVO1_GPIO, BOARD_SERVO1_PIN, BOARD_SERVO1_AF, 15, 15);
+    gpio_af(BOARD_SERVO2_GPIO, BOARD_SERVO2_PIN, BOARD_SERVO2_AF, 3, 3);
+    gpio_af(BOARD_SERVO3_GPIO, BOARD_SERVO3_PIN, BOARD_SERVO3_AF, 10, 10);
+    RCC_GetClocksFreq(&c);
+    timclk = (c.PCLK1_Frequency == c.HCLK_Frequency) ? c.PCLK1_Frequency : 2u * c.PCLK1_Frequency;
+    TIM_TimeBaseStructInit(&t);
+    t.TIM_Prescaler = (uint16_t)((timclk / 500000u) - 1u); /* -> 500kHz */
+    t.TIM_Period = SERVO_PERIOD_COUNTS - 1u;               /* 10000 计数 = 20ms */
+    TIM_TimeBaseInit(BOARD_SERVO_TIM, &t);
+    servo_oc_init(BOARD_SERVO1_CHANNEL);
+    servo_oc_init(BOARD_SERVO2_CHANNEL);
+    servo_oc_init(BOARD_SERVO3_CHANNEL);
     TIM_ARRPreloadConfig(BOARD_SERVO_TIM, ENABLE);
     TIM_Cmd(BOARD_SERVO_TIM, ENABLE);
-    TIM_CtrlPWMOutputs(BOARD_SERVO_TIM, ENABLE); /* TIM1/TIM8 主输出开关 */
 }
-void board_servo_set_counts(unsigned counts) {
+void board_servo_set_counts(int channel, unsigned counts) {
     if (counts > SERVO_MAX_COUNTS)
         counts = SERVO_MAX_COUNTS;
-    TIM_SetCompare1(BOARD_SERVO_TIM, counts);
+    if (channel == 0)
+        TIM_SetCompare1(BOARD_SERVO_TIM, counts);
+    else if (channel == 1)
+        TIM_SetCompare2(BOARD_SERVO_TIM, counts);
+    else
+        TIM_SetCompare3(BOARD_SERVO_TIM, counts);
 }
 #endif
 void board_init(void) {
@@ -151,15 +220,23 @@ void board_init(void) {
     uint32_t start;
     SystemCoreClockUpdate();
     RCC_GetClocksFreq(&c);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM5, ENABLE);
+    /* 时基：TIM6 基本定时器 1MHz（溢出中断扩展 32 位微秒，见 board_micros）。
+     * 32 位定时器 TIM2/TIM5 已分给舵机/编码器 2，故改用 TIM6+溢出。 */
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM6, ENABLE);
     TIM_TimeBaseStructInit(&t);
     t.TIM_Prescaler = (uint16_t)(((c.PCLK1_Frequency == c.HCLK_Frequency ? c.PCLK1_Frequency
                                                                          : 2u * c.PCLK1_Frequency) /
                                   1000000u) -
                                  1u);
-    t.TIM_Period = 0xffffffffu;
-    TIM_TimeBaseInit(TIM5, &t);
-    TIM_Cmd(TIM5, ENABLE);
+    t.TIM_Period = 0xFFFFu;
+    TIM_TimeBaseInit(TIM6, &t);
+    TIM_ITConfig(TIM6, TIM_IT_Update, ENABLE);
+    n.NVIC_IRQChannel = TIM6_DAC_IRQn;
+    n.NVIC_IRQChannelPreemptionPriority = 0;
+    n.NVIC_IRQChannelSubPriority = 0;
+    n.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&n);
+    TIM_Cmd(TIM6, ENABLE);
     RCC_AHB2PeriphClockCmd(RCC_AHB2Periph_RNG, ENABLE);
     RNG_Cmd(ENABLE);
     start = board_micros();
@@ -185,7 +262,6 @@ void board_init(void) {
     USART_ITConfig(USART1, USART_IT_ERR, ENABLE);
     USART_Cmd(USART1, ENABLE);
     USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
-    board_power_init(); /* 电源开关默认全低 + 启动按键输入上拉 */
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
     IWDG_SetPrescaler(IWDG_Prescaler_32);
     IWDG_SetReload(99);
@@ -299,123 +375,104 @@ void board_usb_init(void) {
     USBD_Init(&USB_OTG_dev, USB_OTG_FS_CORE_ID, &USR_desc, &USBD_CDC_cb, &USR_cb);
 }
 #endif
-/* Optional software I2C: whole operation <=3ms including clock stretching. */
-static uint32_t i2c_started;
-static int i2c_expired(void) { return (uint32_t)(board_micros() - i2c_started) >= 3000u; }
-static void i2c_delay(void) {
+/* ---- 硬件 I2C1（PB6=SCL / PB7=SDA，AF4）----
+ * MPU6050 地址 0x68（7 位，AD0 下拉）。标准模式 100kHz。
+ * 初始化用 SPL 算 CCR/TRISE；传输用寄存器级实现并带 3ms 超时（与旧软件 I2C 一致）。 */
+#define I2C_TIMEOUT_US 3000u
+static int i2c1_wait_sr1(uint32_t flag) {
     uint32_t t = board_micros();
-    while ((uint32_t)(board_micros() - t) < 3u) {
+    for (;;) {
+        uint32_t sr1 = I2C1->SR1;
+        if (sr1 & (I2C_SR1_AF | I2C_SR1_BERR))
+            return 0; /* NACK/总线错误 */
+        if (sr1 & flag)
+            return 1;
+        if ((uint32_t)(board_micros() - t) >= I2C_TIMEOUT_US)
+            return 0;
     }
 }
-static void scl(int v) {
-    if (v)
-        GPIO_SetBits(GPIOB, GPIO_Pin_8);
-    else
-        GPIO_ResetBits(GPIOB, GPIO_Pin_8);
+static int i2c1_start(void) {
+    I2C1->CR1 |= I2C_CR1_ACK | I2C_CR1_START;
+    return i2c1_wait_sr1(I2C_SR1_SB);
 }
-static void sda(int v) {
-    if (v)
-        GPIO_SetBits(GPIOB, GPIO_Pin_9);
-    else
-        GPIO_ResetBits(GPIOB, GPIO_Pin_9);
-}
-static int clock_high(void) {
-    scl(1);
-    while (!GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_8))
-        if (i2c_expired())
-            return 0;
-    i2c_delay();
-    return !i2c_expired();
-}
-static int i2c_start(void) {
-    sda(1);
-    if (!clock_high() || !GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_9))
+static int i2c1_addr(uint8_t addr) {
+    I2C1->DR = addr;
+    if (!i2c1_wait_sr1(I2C_SR1_ADDR))
         return 0;
-    sda(0);
-    i2c_delay();
-    scl(0);
+    (void)I2C1->SR2; /* 读 SR2 清 ADDR */
     return 1;
 }
-static void i2c_stop(void) {
-    scl(0);
-    sda(0);
-    i2c_delay();
-    (void)clock_high();
-    sda(1);
-    i2c_delay();
-}
-static int i2c_write_byte(uint8_t b) {
-    unsigned i;
-    int ack;
-    for (i = 0; i < 8; i++) {
-        scl(0);
-        sda((b & 0x80u) != 0);
-        b = (uint8_t)(b << 1);
-        i2c_delay();
-        if (!clock_high())
-            return 0;
-    }
-    scl(0);
-    sda(1);
-    i2c_delay();
-    if (!clock_high())
+static int i2c1_send(uint8_t b) {
+    if (!i2c1_wait_sr1(I2C_SR1_TXE))
         return 0;
-    ack = !GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_9);
-    scl(0);
-    return ack;
+    I2C1->DR = b;
+    return i2c1_wait_sr1(I2C_SR1_BTF);
 }
-static int i2c_read_byte(uint8_t *b, int last) {
-    unsigned i;
-    *b = 0;
-    sda(1);
-    for (i = 0; i < 8; i++) {
-        scl(0);
-        i2c_delay();
-        if (!clock_high())
-            return 0;
-        *b = (uint8_t)((*b << 1) | GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_9));
-    }
-    scl(0);
-    sda(last);
-    i2c_delay();
-    if (!clock_high())
-        return 0;
-    scl(0);
-    sda(1);
-    return 1;
+static void i2c1_stop(void) {
+    I2C1->CR1 |= I2C_CR1_STOP;
 }
 static int imu_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
     unsigned i;
-    int ok;
     (void)ctx;
-    i2c_started = board_micros();
-    ok = i2c_start() && i2c_write_byte((uint8_t)(address << 1)) && i2c_write_byte(reg) &&
-         i2c_start() && i2c_write_byte((uint8_t)((address << 1) | 1u));
-    for (i = 0; ok && i < n; i++)
-        ok = i2c_read_byte(p + i, i == n - 1u);
-    i2c_stop();
-    return ok && !i2c_expired();
+    if (!i2c1_start() || !i2c1_addr((uint8_t)(address << 1)) || !i2c1_send(reg) ||
+        !i2c1_start() || !i2c1_addr((uint8_t)((address << 1) | 1u))) {
+        i2c1_stop();
+        return 0;
+    }
+    if (n == 1u) {
+        I2C1->CR1 &= (uint16_t)~I2C_CR1_ACK; /* 单字节：先 NACK+STOP 再读 */
+        I2C1->CR1 |= I2C_CR1_STOP;
+        if (!i2c1_wait_sr1(I2C_SR1_RXNE))
+            return 0;
+        p[0] = (uint8_t)I2C1->DR;
+        return 1;
+    }
+    for (i = 0; i < n; i++) {
+        if (i == n - 2u) {
+            if (!i2c1_wait_sr1(I2C_SR1_RXNE))
+                return 0;
+            p[i] = (uint8_t)I2C1->DR;
+            I2C1->CR1 &= (uint16_t)~I2C_CR1_ACK; /* 末字节 NACK+STOP */
+            I2C1->CR1 |= I2C_CR1_STOP;
+        } else {
+            if (!i2c1_wait_sr1(I2C_SR1_RXNE))
+                return 0;
+            p[i] = (uint8_t)I2C1->DR;
+        }
+    }
+    return 1;
 }
 static int imu_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
     int ok;
     (void)ctx;
-    i2c_started = board_micros();
-    ok = i2c_start() && i2c_write_byte((uint8_t)(address << 1)) && i2c_write_byte(reg) &&
-         i2c_write_byte(value);
-    i2c_stop();
-    return ok && !i2c_expired();
+    ok = i2c1_start() && i2c1_addr((uint8_t)(address << 1)) && i2c1_send(reg) && i2c1_send(value);
+    i2c1_stop();
+    return ok;
 }
 MPU6050Bus board_imu_bus(void) {
     GPIO_InitTypeDef g;
+    I2C_InitTypeDef i;
     MPU6050Bus b;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_I2C1, ENABLE);
     GPIO_StructInit(&g);
-    g.GPIO_Pin = GPIO_Pin_8 | GPIO_Pin_9;
-    g.GPIO_Mode = GPIO_Mode_OUT;
-    g.GPIO_OType = GPIO_OType_OD;
-    g.GPIO_Speed = GPIO_Speed_25MHz;
-    GPIO_SetBits(GPIOB, g.GPIO_Pin);
+    g.GPIO_Pin = GPIO_Pin_6 | GPIO_Pin_7;
+    g.GPIO_Mode = GPIO_Mode_AF;
+    g.GPIO_OType = GPIO_OType_OD; /* I2C 需要开漏 */
+    g.GPIO_Speed = GPIO_Speed_50MHz;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
     GPIO_Init(GPIOB, &g);
+    GPIO_PinAFConfig(GPIOB, GPIO_PinSource6, GPIO_AF_I2C1);
+    GPIO_PinAFConfig(GPIOB, GPIO_PinSource7, GPIO_AF_I2C1);
+    I2C_StructInit(&i);
+    i.I2C_Mode = I2C_Mode_I2C;
+    i.I2C_ClockSpeed = 100000;
+    i.I2C_DutyCycle = I2C_DutyCycle_2;
+    i.I2C_OwnAddress1 = 0;
+    i.I2C_Ack = I2C_Ack_Enable;
+    i.I2C_AcknowledgedAddress = I2C_AcknowledgedAddress_7bit;
+    I2C_Init(I2C1, &i);
+    I2C_Cmd(I2C1, ENABLE);
     b.ctx = 0;
     b.read = imu_read;
     b.write = imu_write;
@@ -476,10 +533,10 @@ int board_can_init(void) {
     if (clocks.PCLK1_Frequency != 42000000u)
         return 0;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
-    /* CAN2 uses PB12/PB13 so PA11/PA12 remain available to the core-board USB.
-     * bxCAN2 depends on the CAN1 clock and shares CAN1's filter registers. */
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1 | RCC_APB1Periph_CAN2, ENABLE);
-    gpio_af(GPIOB, GPIO_Pin_12 | GPIO_Pin_13, GPIO_AF_CAN2, 12, 13);
+    /* CAN1（电机总线）：PB8=RX / PB9=TX。只用 CAN1 主控制器，滤波器组 0，
+     * 不需要 CAN_SlaveStartBank（那是给 CAN2 从控制器切分滤波器组的）。 */
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
+    gpio_af(GPIOB, GPIO_Pin_8 | GPIO_Pin_9, GPIO_AF_CAN1, 8, 9);
     CAN_StructInit(&c);
     c.CAN_Prescaler = 6;
     c.CAN_BS1 = CAN_BS1_10tq;
@@ -489,7 +546,6 @@ int board_can_init(void) {
     c.CAN_TXFP = ENABLE;
     if (CAN_Init(MOTOR_CAN, &c) != CAN_InitStatus_Success)
         return 0;
-    CAN_SlaveStartBank(MOTOR_CAN_FILTER_BANK);
     memset(&f, 0, sizeof(f));
     f.CAN_FilterNumber = MOTOR_CAN_FILTER_BANK;
     f.CAN_FilterFIFOAssignment = CAN_Filter_FIFO0;
