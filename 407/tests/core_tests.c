@@ -3,6 +3,7 @@
 #include "pd42_sched.h"
 #include "mpu6050.h"
 #include "encoder.h"
+#include "servo.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -528,6 +529,20 @@ static void test_pd42_sched(void) {
     CHECK(s.ok == 2);
     ++checks;
 }
+static void test_servo(void) {
+    /* 资料 2.1 公式：PWM = (角度/180)*1000 + 250 */
+    CHECK(SERVO_PERIOD_COUNTS == 10000u); /* 20ms @ 500kHz 计数 */
+    CHECK(servo_pwm_from_angle(0) == 250u);   /* 0.5ms */
+    CHECK(servo_pwm_from_angle(90) == 750u);  /* 1.5ms，中位 */
+    CHECK(servo_pwm_from_angle(180) == 1250u);/* 2.5ms，满行程 */
+    CHECK(servo_pwm_from_angle(45) == 500u);  /* 整数除法无残差 */
+    CHECK(servo_pwm_from_angle(1) == 255u);   /* 250+1000/180=255 */
+    CHECK(servo_pwm_from_angle(-10) == 250u); /* 越界截断 */
+    CHECK(servo_pwm_from_angle(200) == 1250u);
+    CHECK(servo_pwm_from_angle(999999) == 1250u);
+    CHECK(servo_pwm_off() == 0u); /* 0 = 不输出脉冲 */
+    ++checks;
+}
 int main(void) {
     test_wire();
     test_safety();
@@ -536,8 +551,9 @@ int main(void) {
     test_imu();
     test_encoder();
     test_pd42_sched();
+    test_servo();
     printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
-           "PD42 bus scheduling)\n",
+           "PD42 bus scheduling, servo PWM)\n",
            checks);
     return 0;
 }

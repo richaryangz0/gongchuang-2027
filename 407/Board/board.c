@@ -1,12 +1,14 @@
 #include "board.h"
 #include "stm32f4xx.h"
 #include "safety.h"
+#include "servo.h"
 #include <string.h>
 #if BOARD_USB_ENABLE
 #include "usb_core.h"
 #include "usbd_core.h"
 #include "usbd_desc.h"
 #include "usbd_cdc_core.h"
+#include "usbd_cdc_vcp.h"
 #include "usbd_usr.h"
 USB_OTG_CORE_HANDLE USB_OTG_dev; /* OTG_FS_IRQHandler 也要访问 */
 #endif
@@ -104,6 +106,43 @@ uint32_t board_encoder_mask(int index) {
     return 0;
 #endif
 }
+#if BOARD_SERVO_ENABLE
+/* ---- 舵机 PWM：TIM8 通道 1（PC6），50Hz / 0.5–2.5ms ----
+ * 计数时钟目标 500kHz（每计数 2µs），周期 10000 计数 = 20ms。
+ * 分频按 RCC 实际时钟运行时计算（同 TIM5 时基做法）：即使 HSE 起振失败
+ * 掉回 HSI，PWM 频率仍正确，只是系统变慢。
+ * TIM8 是高级定时器，必须 TIM_CtrlPWMOutputs 打开主输出。 */
+void board_servo_init(void) {
+    RCC_ClocksTypeDef c;
+    TIM_TimeBaseInitTypeDef t;
+    TIM_OCInitTypeDef oc;
+    uint32_t timclk;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM8, ENABLE);
+    gpio_af(BOARD_SERVO1_GPIO, BOARD_SERVO1_PIN, BOARD_SERVO1_AF, 6, 6);
+    RCC_GetClocksFreq(&c);
+    timclk = (c.PCLK2_Frequency == c.HCLK_Frequency) ? c.PCLK2_Frequency : 2u * c.PCLK2_Frequency;
+    TIM_TimeBaseStructInit(&t);
+    t.TIM_Prescaler = (uint16_t)((timclk / 500000u) - 1u); /* -> 500kHz */
+    t.TIM_Period = SERVO_PERIOD_COUNTS - 1u;               /* 10000 计数 = 20ms */
+    TIM_TimeBaseInit(BOARD_SERVO_TIM, &t);
+    TIM_OCStructInit(&oc);
+    oc.TIM_OCMode = TIM_OCMode_PWM1;
+    oc.TIM_OutputState = TIM_OutputState_Enable;
+    oc.TIM_Pulse = 0; /* 0 = 不输出脉冲：舵机脱力，收到指令才动 */
+    oc.TIM_OCPolarity = TIM_OCPolarity_High;
+    TIM_OC1Init(BOARD_SERVO_TIM, &oc);
+    TIM_OC1PreloadConfig(BOARD_SERVO_TIM, TIM_OCPreload_Enable);
+    TIM_ARRPreloadConfig(BOARD_SERVO_TIM, ENABLE);
+    TIM_Cmd(BOARD_SERVO_TIM, ENABLE);
+    TIM_CtrlPWMOutputs(BOARD_SERVO_TIM, ENABLE); /* TIM1/TIM8 主输出开关 */
+}
+void board_servo_set_counts(unsigned counts) {
+    if (counts > SERVO_MAX_COUNTS)
+        counts = SERVO_MAX_COUNTS;
+    TIM_SetCompare1(BOARD_SERVO_TIM, counts);
+}
+#endif
 void board_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;
@@ -175,6 +214,12 @@ void USART1_IRQHandler(void) {
     }
 }
 int board_rx_byte(uint8_t *byte) {
+#if BOARD_USB_ENABLE
+    /* 主链路：USB CDC。未枚举时（无 Pi / 台架只接串口）退回 USART1 环，
+     * 保证 tools/f407_link.py 等台架工具在纯串口接线时仍可用。 */
+    if (board_usb_configured())
+        return vcp_rx_byte(byte);
+#endif
     if (rx_tail == rx_head)
         return 0;
     *byte = rx_buffer[rx_tail];
@@ -201,6 +246,19 @@ uint16_t board_live_faults(void) {
 int board_tx(const WireFrame *f) {
     DMA_InitTypeDef d;
     size_t len;
+#if BOARD_USB_ENABLE
+    /* 主链路：USB CDC。枚举完成后不再往 USART1 写二进制帧（该口定位为日志）。
+     * CDC IN 环由 core 的 SOF 回调按 64B/5ms 清空，容量余量约 8 倍。 */
+    if (board_usb_configured()) {
+        len = wire_encode(tx_buffer, f);
+        if (!len) {
+            tx_failed = 1;
+            return -1;
+        }
+        vcp_tx_push(tx_buffer, (uint32_t)len);
+        return 1;
+    }
+#endif
     if (DMA_GetCmdStatus(DMA2_Stream7) != DISABLE) {
         if ((uint32_t)(board_micros() - tx_started_us) < 2000u)
             return 0;
