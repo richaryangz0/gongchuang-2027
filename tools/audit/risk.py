@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """对抗式审查触发判据：判断本轮改动是否必须跑 L0/L1。
 
-必须跑（风险三簇）：
+必须跑（风险三簇 + 判据自身）：
   protocol  接口契约 / 帧格式 / 单位 / 长度 / 字节序
   safety    安全状态机 / 急停 / 看门狗 / 会话与 token
   geometry  坐标换算 / 外参 / 轮径刻度 / 运动学
+  gate      判据自身的实现：审计工具、CI workflow、构建脚本与测试源码。
+            改它们同样可能让"绿灯"失真，不能因为不是 .c/.cpp 就跳过。
 
 跳过：纯文档、纯图片、纯机械模型。跳过的只是 L0/L1 的自动层，
 L2（子代理隔离审查）仍可人工触发。
@@ -38,6 +40,10 @@ RISK_PATTERNS = {
     ],
     "safety": [
         "407/Core/safety.",
+        # 板级与主程序决定执行器电源、主链路与初始化顺序，改了同样要看判据；
+        # 且 C0 的 BOM / Keil 工程登记检查只在这道闸打开时才跑。
+        "407/Board/",
+        "407/User/",
     ],
     "geometry": [
         "407/Core/encoder.",
@@ -46,6 +52,14 @@ RISK_PATTERNS = {
         "pi4/Path Planning/include/vision/config.h",
         "pi4/Path Planning/include/vision/fusion_node.h",
         "pi4/Path Planning/src/fusion_node.cpp",
+    ],
+    "gate": [
+        "tools/audit/",
+        "tools/check-",
+        "tools/build-407.ps1",
+        ".github/workflows/",
+        "407/tests/",
+        "pi4/Path Planning/tests/",
     ],
 }
 
@@ -63,7 +77,10 @@ DOC_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".pdf", ".docx", ".sldpr
 def changed_files(base: str, head: str) -> list[str]:
     # 用 -z 取 NUL 分隔的原始路径：git 默认 core.quotepath=true 会把非 ASCII 路径
     # 输出成 "docs/\346\216\245..."，与 RISK_DOCS 的精确匹配必然失败。
-    p = subprocess.run(["git", "diff", "--name-only", "-z", f"{base}...{head}"],
+    # --no-renames：改名/移动要同时暴露旧路径与新路径。开着改名检测时
+    # git diff --name-only 只给新路径，把风险文件"搬进" docs/ 就能绕过门禁。
+    p = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z",
+                        f"{base}...{head}"],
                        cwd=str(ROOT),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
@@ -103,7 +120,7 @@ def main() -> int:
         return 0
     if not hits:
         print("must_run=false")
-        print(f"原因：{len(files)} 个改动文件均不属于 protocol/safety/geometry 风险簇")
+        print(f"原因：{len(files)} 个改动文件均不属于 protocol/safety/geometry/gate 风险簇")
         return 0
 
     print("must_run=true")

@@ -1,7 +1,7 @@
 name: Adversarial audit (L0/L1)
 
 # 只在改动触及风险簇时触发；纯文档/图片/机械模型改动跳过自动层。
-# 风险簇定义见 tools/audit/risk.py：protocol / safety / geometry。
+# 风险簇定义见 tools/audit/risk.py：protocol / safety / geometry / gate。
 
 on:
   push:
@@ -86,17 +86,22 @@ jobs:
         run: python3 tools/audit/l1_mutation.py
 
   l1-execution-guard:
-    # 跳过在界面上是绿的：闸门打开而 L1 没执行时必须让流水线红，而不是显示 skipped。
-    needs: [trigger, l1-golden-and-mutation]
+    # 跳过在界面上是绿的：闸门打开而 L0/L1 没执行时必须让流水线红，而不是显示 skipped。
+    needs: [trigger, l0-criteria-validity, l1-golden-and-mutation]
     if: always()
     runs-on: ubuntu-22.04
     steps:
-      - name: L1 must not be skipped when the gate opens
+      - name: L0/L1 must not be skipped when the gate opens
         env:
           MUST_RUN: ${{ needs.trigger.outputs.must_run }}
+          L0_RESULT: ${{ needs.l0-criteria-validity.result }}
           L1_RESULT: ${{ needs.l1-golden-and-mutation.result }}
         run: |
-          echo "must_run=$MUST_RUN l1=$L1_RESULT"
+          echo "must_run=$MUST_RUN l0=$L0_RESULT l1=$L1_RESULT"
+          if [ "$MUST_RUN" = "true" ] && [ "$L0_RESULT" = "skipped" ]; then
+            echo "::error::trigger 判定必须运行，但 l0-criteria-validity 被跳过"
+            exit 1
+          fi
           if [ "$MUST_RUN" = "true" ] && [ "$L1_RESULT" = "skipped" ]; then
             echo "::error::trigger 判定必须运行，但 l1-golden-and-mutation 被跳过"
             exit 1

@@ -161,7 +161,9 @@ void PlannerNode::publishCmd(uint8_t mode, float vx, float vy, float w) {
     };
     for (int i = 0; i < 4; ++i)
         c.wheel[i] = int16_t(std::clamp(steps[i], -MAX_WHEEL_STEPS, MAX_WHEEL_STEPS));
-    for (int i = 0; i < 3; ++i) c.servo[i] = 1500;   // 舵机中位（M1 不动机构）
+    // 舵机当前未实装：0 = 不动/脱力。旧值 1500 是"0.1° 单位的中位 150°"，
+    // 不是 PWM 脉宽，F407 台架对非零 servo 整帧拒绝；v2 发送端也已强制置 0。
+    for (int i = 0; i < 3; ++i) c.servo[i] = 0;
     mb_cmd_.publish(c);
 
     if (last_mode_ != 0xFF && last_mode_ != mode) {
