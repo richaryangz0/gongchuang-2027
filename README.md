@@ -27,10 +27,10 @@ VS Code 中 `Ctrl+Shift+B` 执行 Pi 构建测试；“终端 → 运行任务�
 ## 无硬件验证
 
 ```powershell
-wsl -d Ubuntu-22.04 --cd D:\gongchuang -- bash tools/check-pi.sh
-wsl -d Ubuntu-22.04 --cd D:\gongchuang -- bash tools/check-f407.sh
-wsl -d Ubuntu-22.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 1
-wsl -d Ubuntu-22.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 2
+wsl -d Ubuntu-24.04 --cd D:\gongchuang -- bash tools/check-pi.sh
+wsl -d Ubuntu-24.04 --cd D:\gongchuang -- bash tools/check-f407.sh
+wsl -d Ubuntu-24.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 1
+wsl -d Ubuntu-24.04 --cd D:\gongchuang -- python3 tools/smoke_sim.py --zone 2
 ```
 
 C++ 使用 Linux termios/pthread。Windows 原生 Python 3.9 不作为项目运行基线。仿真记录与构建输出位于 `.local/` 和 `build/`，不提交 Git。

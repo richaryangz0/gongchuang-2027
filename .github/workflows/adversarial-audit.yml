@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   trigger:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       must_run: ${{ steps.gate.outputs.must_run }}
     steps:
@@ -56,7 +56,7 @@ jobs:
   l0-criteria-validity:
     needs: trigger
     if: needs.trigger.outputs.must_run == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +72,7 @@ jobs:
   l1-golden-and-mutation:
     needs: trigger
     if: needs.trigger.outputs.must_run == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -89,7 +89,7 @@ jobs:
     # 跳过在界面上是绿的：闸门打开而 L0/L1 没执行时必须让流水线红，而不是显示 skipped。
     needs: [trigger, l0-criteria-validity, l1-golden-and-mutation]
     if: always()
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: L0/L1 must not be skipped when the gate opens
         env:
