@@ -76,9 +76,15 @@ run_zone() {
     local z="$1" want="$2"
     info "zone$z 无障碍完整流程（期望 ${want} 航点，A*绕障腿应为 0）"
     local log="/tmp/prelim_z${z}.log"
-    ./tools/run_sim.sh "$z" 200 > "$log" 2>&1
+    ./tools/run_sim.sh "$z" 200 --profile "z${z}" > "$log" 2>&1
     tail -25 "$log"
 
+    # 双起点参数档位（2026-12-07）：--profile z1/z2 必须能从 config/ 正确加载
+    if grep -q "速度参数档位已加载: .*speed_profile_z${z}\.txt" "$log"; then
+        ok "zone$z 速度参数档位 z$z 加载成功"
+    else
+        bad "zone$z 速度参数档位未加载（检查 config/speed_profile_z${z}.txt）"
+    fi
     if grep -q "到达 ${want}/${want} 航点（全部完成）" "$log"; then
         ok "zone$z ${want}/${want} 航点全部到达"
     else

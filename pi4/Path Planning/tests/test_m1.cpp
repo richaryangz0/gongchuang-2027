@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <vision/fusion_node.h>
@@ -1077,6 +1078,43 @@ TEST(planner_limits_defaults_unchanged) {
     CHECK_NEAR(lim.hold_s, 0.2f, 1e-6f);
     CHECK_NEAR(lim.acc_lin, 0.35f, 1e-6f);      // 决策 #43 原 constexpr 值
     CHECK_NEAR(lim.acc_ang, 2.0f, 1e-6f);
+}
+
+// ---- 双起点速度参数档位文件解析（2026-12-07）----
+TEST(speed_profile_file_parse_comments) {
+    const char* path = "/tmp/test_speed_profile_parse.txt";
+    {
+        std::ofstream f(path);
+        f << "# 档位注释\n\n  v_max: 0.25   # 行内注释\nhold: 0.1\nacc_lin: 0.4\n";
+    }
+    std::unordered_map<std::string, float> out;
+    std::string err;
+    CHECK(vision::loadKeyFloatFile(path, out, err));
+    CHECK(err.empty());
+    CHECK(out.size() == 3);
+    CHECK_NEAR(out["v_max"], 0.25f, 1e-6f);
+    CHECK_NEAR(out["hold"], 0.1f, 1e-6f);
+    CHECK_NEAR(out["acc_lin"], 0.4f, 1e-6f);
+    std::remove(path);
+}
+
+TEST(speed_profile_file_rejects_invalid) {
+    const char* path = "/tmp/test_speed_profile_bad.txt";
+    {
+        std::ofstream f(path);
+        f << "v_max: -0.2\n";   // 负值非法（会让限幅下限反过来）
+    }
+    std::unordered_map<std::string, float> out;
+    std::string err;
+    CHECK(!vision::loadKeyFloatFile(path, out, err));
+    CHECK(!err.empty());
+    {
+        std::ofstream f(path);
+        f << "v_max = 0.2\n";    // 缺冒号
+    }
+    CHECK(!vision::loadKeyFloatFile(path, out, err));
+    CHECK(!err.empty());
+    std::remove(path);
 }
 
 // ================= 入口 =================

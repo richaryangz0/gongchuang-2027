@@ -1,6 +1,7 @@
 #include <vision/map.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -221,6 +222,43 @@ bool loadMapFile(const std::string& path, MapData& out, std::string& err) {
     std::stringstream buf;
     buf << f.rdbuf();
     return parseMapText(buf.str(), out, err);
+}
+
+bool loadKeyFloatFile(const std::string& path,
+                      std::unordered_map<std::string, float>& out,
+                      std::string& err) {
+    std::ifstream f(path);
+    if (!f) {
+        err = "打不开参数档位文件: " + path;
+        return false;
+    }
+    out.clear();
+    std::string raw;
+    int line = 0;
+    while (std::getline(f, raw)) {
+        ++line;
+        const std::string s = trim(stripComment(raw));
+        if (s.empty()) continue;
+        const size_t colon = s.find(':');
+        if (colon == std::string::npos) {
+            err = "参数档位第 " + std::to_string(line) + " 行：缺冒号 -> " + s;
+            return false;
+        }
+        const std::string key = trim(s.substr(0, colon));
+        const std::string val = trim(s.substr(colon + 1));
+        if (key.empty() || val.empty()) {
+            err = "参数档位第 " + std::to_string(line) + " 行：键或值为空";
+            return false;
+        }
+        char* end = nullptr;
+        const float v = std::strtof(val.c_str(), &end);
+        if (end != val.c_str() + val.size() || !std::isfinite(v) || v <= 0.0f) {
+            err = "参数档位第 " + std::to_string(line) + " 行：数值须为正有限数 -> " + val;
+            return false;
+        }
+        out[key] = v;
+    }
+    return true;
 }
 
 bool selectStartZone(MapData& m, int zone, std::string& err) {
