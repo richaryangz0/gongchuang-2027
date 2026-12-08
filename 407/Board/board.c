@@ -44,6 +44,13 @@ void TIM6_DAC_IRQHandler(void) {
         us_high++;
     }
 }
+/* 把一组引脚配成「复用功能」（AF = Alternate Function，即把引脚交给某个外设用）。
+ * F407 与 F103 的关键差异（你从 103 转过来最容易懵的地方）：
+ *   - F103：用 GPIO_PinRemapConfig() 做「重映射」，只能整组脚在少数几种映射里选；
+ *   - F407：用 GPIO_PinAFConfig() 给每根脚单独指定「复用编号 AF0~AF15」，
+ *           一根脚能连到多个外设，灵活得多（例如 PA0 既可是 TIM5_CH1 也可是 TIM2_CH1）。
+ * first/last 是这组脚里第一根和最后一根的引脚编号（0..15），AF 相同时成对配置。
+ * 例：gpio_af(GPIOB, GPIO_Pin_8|GPIO_Pin_9, GPIO_AF_CAN1, 8, 9) = 把 PB8/PB9 配成 CAN1。 */
 static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first, uint8_t last) {
     GPIO_InitTypeDef g;
     GPIO_StructInit(&g);
@@ -92,7 +99,9 @@ void board_encoder_init(void) {
     gpio_af(BOARD_ENC2_PORT, BOARD_ENC2_PINS, BOARD_ENC2_AF, 0, 1);
     encoder_timer(BOARD_ENC1_TIM, BOARD_ENC1_MASK);
     encoder_timer(BOARD_ENC2_TIM, BOARD_ENC2_MASK);
-    /* Z 相：外部中断（每转 1 个脉冲），输入上拉、下降沿触发（极性未标定）。 */
+    /* Z 相：外部中断（每转 1 个脉冲），输入上拉、下降沿触发（极性未标定）。
+     * F407 vs F103：选「外部中断用哪根脚」——
+     *   F103 写 AFIO->EXTICR 寄存器；F407 改用 SYSCFG_EXTILineConfig()。 */
     GPIO_StructInit(&g);
     g.GPIO_Pin = BOARD_ENC1_Z_PIN;
     g.GPIO_Mode = GPIO_Mode_IN;

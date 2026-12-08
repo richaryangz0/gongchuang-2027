@@ -1,5 +1,4 @@
 #include "stm32f4xx_it.h"
-#include "delay.h"
 #include "board.h" /* 编译开关（BOARD_USB_ENABLE 等）必须先于下面的 #if 可见；
                      * 曾因 board.h 被包在 #if 里导致 OTG 中断入口整个没编译、
                      * 枚举时跳进启动文件弱默认死循环 → IWDG 复位循环。 */
@@ -58,7 +57,7 @@ void PendSV_Handler(void)
 
 void SysTick_Handler(void)
 {
-	TimingDelay_Decrement();	//每1ms递减一次延时计数,Delay_ms依赖此中断
+	/* 本项目延时走 board_micros()（TIM6 时基），不用 SysTick/Delay_ms，此中断保持空。 */
 }
 
 /******************************************************************************/

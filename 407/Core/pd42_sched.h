@@ -34,11 +34,11 @@ typedef struct {
     uint32_t ok, faults;
 } PD42Sched;
 
-void pd42_sched_init(PD42Sched *s, PD42Bus bus, uint32_t now);
-int pd42_sched_add(PD42Sched *s, uint8_t addr, uint32_t rx_id); /* 返回索引，满/非法返回 -1 */
-void pd42_sched_set_job(PD42Sched *s, unsigned index, uint8_t job);
-void pd42_sched_clear_fault(PD42Sched *s, unsigned index);
+void pd42_sched_init(PD42Sched *s, PD42Bus bus, uint32_t now);   /* 初始化调度器（重置所有节点） */
+int pd42_sched_add(PD42Sched *s, uint8_t addr, uint32_t rx_id);  /* 加一个节点，返回索引，满/非法返回 -1 */
+void pd42_sched_set_job(PD42Sched *s, unsigned index, uint8_t job); /* 设某节点任务（PD42_JOB_RPM 等） */
+void pd42_sched_clear_fault(PD42Sched *s, unsigned index);       /* 清某节点故障锁存 */
 int pd42_sched_receive(PD42Sched *s, uint32_t id, int extended, int remote, const uint8_t *p,
-                       uint8_t n, uint32_t now);
-void pd42_sched_tick(PD42Sched *s, uint32_t now);
+                       uint8_t n, uint32_t now);                 /* 喂回帧，返回当前事务是否 OK */
+void pd42_sched_tick(PD42Sched *s, uint32_t now);                /* 推进：查在途事务、轮转启动下一笔 */
 #endif

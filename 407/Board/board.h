@@ -1,3 +1,20 @@
+/* ============================================================================
+ * Board 层 —— 板级硬件适配（整个项目唯一直接操作引脚/寄存器的层）
+ *
+ * 干什么：把「芯片引脚 + 外设」封装成上层能用的函数，是硬件和逻辑之间的桥。
+ *   - 所有引脚、通道、编译开关，都集中用下面的 BOARD_* 宏定义，改接法只动这里；
+ *   - 对外提供两类函数：初始化（board_xxx_init）和 读/写（board_xxx_*）；
+ *   - 全项目统一时间戳 board_micros() 也在这里（TIM6 时基）。
+ *
+ * 分层关系（单向依赖，往下引用）：
+ *   main.c ──调用──> 本层(初始化硬件) + Core 各头文件(跑逻辑)
+ *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、MPU6050Bus 等）
+ *   Core 层源文件 ──只依赖自己，不碰寄存器，可在电脑上单独测试。
+ *
+ * 注意：本层是 F407 特有写法最集中的地方（AF 复用、SYSCFG、双 CAN、硬件 I2C、
+ * 32 位定时器），与 STM32F103 的标准库差异都在各函数处标注。
+ * ============================================================================
+ */
 #ifndef GC_BOARD_H
 #define GC_BOARD_H
 #include "wire.h"
@@ -89,33 +106,59 @@
 #error "BOARD_USB_TEST=2 (servo command test) requires BOARD_SERVO_ENABLE=1"
 #endif
 
+/* ---- 初始化与系统 ---- */
+/* 总初始化：系统时钟、TIM6 时基、随机数、日志串口 USART1、看门狗。main 最开始调用。 */
 void board_init(void);
+/* 返回上电以来的微秒数（TIM6 1MHz 时基 + 溢出扩展 32 位）。全项目延时/时间戳都靠它。 */
 uint32_t board_micros(void);
+/* 读本次上电的随机 ID（RNG 生成），用于识别"这次启动"，安全核心靠它防旧会话重放。 */
 uint32_t board_boot_id(void);
+
+/* ---- 收发（Pi 通信链路：USB 优先、串口退回）---- */
+/* 从接收环取一个字节：USB 枚举成功后走 USB CDC，否则退回 USART1。返回 1=取到，0=空。 */
 int board_rx_byte(uint8_t *byte);
+/* 取走并清零"接收故障"标志（溢出/帧错误/缓冲环满）。 */
 uint16_t board_take_rx_fault(void);
+/* 读当前硬件故障位（接收故障 + 平台/发送故障），只读不清零。 */
 uint16_t board_live_faults(void);
+/* 发一帧：USB 走 CDC，否则走 USART1 DMA。返回 1=成功入队，0=忙，-1=失败。 */
 int board_tx(const WireFrame *f);
+/* 喂独立看门狗（IWDG），主循环周期性调用，防止程序卡死不复位。 */
 void board_watchdog_feed(void);
+
+/* ---- 编码器（TIM3/TIM5 编码器接口模式，纯输入）---- */
+/* 初始化两路编码器：A/B 四倍频计数 + Z 相外部中断。 */
 void board_encoder_init(void);
+/* 读第 index 路编码器的原始计数值（index 0/1 → ENC1/ENC2）。 */
 uint32_t board_encoder_raw(int index);
+/* 返回第 index 路计数器位宽掩码（16 位 0xFFFF / 32 位 0xFFFFFFFF），给回绕换算用。 */
 uint32_t board_encoder_mask(int index);
+/* 读第 index 路编码器 Z 相脉冲累计数（每转 +1，可用于归零/打滑检测）。 */
 uint32_t board_encoder_z(int index);
+
 #if BOARD_SERVO_ENABLE
-/* TIM2 三路 PWM 初始化（比较值 0 = 不输出脉冲，舵机脱力），board_init 之后调用。
- * channel 0/1/2 → TIM2 CH1/CH2/CH3。角度→计数换算用 Core/servo.h。 */
+/* ---- 舵机（TIM2 三路 PWM）---- */
+/* 初始化三路舵机 PWM（比较值 0 = 无脉冲、舵机脱力），board_init 之后调用。 */
 void board_servo_init(void);
+/* 设某一路舵机的计数比较值：channel 0/1/2 → CH1/CH2/CH3。角度→计数用 Core/servo.h。 */
 void board_servo_set_counts(int channel, unsigned counts);
 #endif
+
+/* ---- IMU（硬件 I2C1）---- */
+/* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
+
 #if BOARD_USB_ENABLE
+/* ---- USB CDC（Pi↔F407 主数据链路）---- */
 void board_usb_init(void);      /* USBD_Init + CDC 类；在 board_init 之后调用 */
 int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊断用） */
 #endif
-/* CAN1（电机总线）：PB8=RX, PB9=TX（AF9），500kbps 扩展帧。 */
+
+/* ---- 电机 CAN1（PB8=RX / PB9=TX，AF9，500kbps 扩展帧）---- */
+/* 返回 PD42 电机使用的 CAN 总线接口（send/poll/abort 回调，由 CAN1 实现）。 */
 PD42Bus board_can_bus(void);
+/* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
-/* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=当前无帧，
- * -1=总线关闭/硬件错误。调用方负责按 ID 分发给事务或调度器。 */
+/* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
 #endif
