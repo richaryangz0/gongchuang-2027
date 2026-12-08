@@ -109,4 +109,66 @@ inline std::string formatGraspLine(const GraspObs& o) {
     return std::string(buf);
 }
 
+// ---------------------------------------------------------------- turntable
+//
+//   turntable <t> <0|1> <cw|ccw|na> <conf>
+//
+// 字段口径：
+//   t      发送端单调时钟，秒；必须 >= 0
+//   rot    0=转盘静止，1=转动中；只接受精确的 "0"/"1"
+//   dir    cw/ccw/na；na **只**表示"从未判出过方向"（静止时保留最近方向）
+//   conf   0..1；样本不足时 Python 侧给 0，调用方不得把 conf=0 当结论
+//
+// 语义约束：rot=1 时必须有方向，dir=na 视为坏行（转动却说不知道方向 = 自相矛盾）。
+// 与 Python obs_client.fmt_turntable 逐字节一致。
+
+struct TurntableObs {
+    double t = 0.0;
+    int rot = 0;
+    std::string dir = "na";
+    float conf = 0.0f;
+};
+
+inline bool parseTurntableLine(const std::string& line, TurntableObs& out,
+                               std::string* err = nullptr) {
+    const auto tok = obs_detail::splitWs(line);
+    auto fail = [&](const char* msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    if (tok.size() != 5) return fail("turntable 需要 5 个字段（kind + 4）");
+    if (tok[0] != "turntable") return fail("不是 turntable 行");
+
+    double t = 0.0;
+    if (!obs_detail::toDouble(tok[1], t)) return fail("t 不是有限数字");
+    if (t < 0.0) return fail("t 不能为负");
+
+    if (tok[2] != "0" && tok[2] != "1") return fail("rot 只能是 0 或 1");
+    const int rot = (tok[2] == "1") ? 1 : 0;
+
+    if (tok[3] != "cw" && tok[3] != "ccw" && tok[3] != "na")
+        return fail("dir 只能是 cw/ccw/na");
+    if (rot == 1 && tok[3] == "na") return fail("rot=1 时不能 na");
+
+    double conf = 0.0;
+    if (!obs_detail::toDouble(tok[4], conf)) return fail("conf 不是有限数字");
+    if (conf < 0.0 || conf > 1.0) return fail("conf 必须在 [0,1]");
+
+    TurntableObs o;
+    o.t = t;
+    o.rot = rot;
+    o.dir = tok[3];
+    o.conf = float(conf);
+    out = o;
+    return true;
+}
+
+// 生成一行 turntable；调用方必须已保证 rot/dir/conf 合法（与 Python 侧同口径）。
+inline std::string formatTurntableLine(const TurntableObs& o) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "turntable %.3f %d %s %.3f",
+                  o.t, o.rot, o.dir.c_str(), double(o.conf));
+    return std::string(buf);
+}
+
 } // namespace vision

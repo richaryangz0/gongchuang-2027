@@ -92,6 +92,15 @@ add_executable(vision_test_obs_node tests/test_obs_node.cpp)
 target_link_libraries(vision_test_obs_node PRIVATE vision_core)
 target_compile_options(vision_test_obs_node PRIVATE -Wall -Wextra)
 add_test(NAME obs_node COMMAND vision_test_obs_node)
-set_tests_properties(base m1 audit_regressions evlog servo obs_node PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+
+# 观测行 fixture 的 C++ 侧：与 Python test_obs_lines.py 读同一份向量，
+# 保证 grasp/turntable 的字段格式两端不漂（#34）
+add_executable(vision_test_obs_fixture tests/test_obs_fixture.cpp)
+target_link_libraries(vision_test_obs_fixture PRIVATE vision_core)
+target_compile_options(vision_test_obs_fixture PRIVATE -Wall -Wextra)
+target_compile_definitions(vision_test_obs_fixture PRIVATE
+    OBS_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../vision/detect/tests/fixtures/obs_lines.txt")
+add_test(NAME obs_fixture COMMAND vision_test_obs_fixture)
+set_tests_properties(base m1 audit_regressions evlog servo obs_node obs_fixture PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）
