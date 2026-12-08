@@ -80,6 +80,8 @@ def reformat(line):
             return obs_client.fmt_grasp(float(r[0]), float(r[1]), float(r[2]),
                                         float(r[3]), float(r[4]), float(r[5]),
                                         float(r[6]))
+        if kind == "turntable" and len(r) == 4:
+            return obs_client.fmt_turntable(float(r[0]), int(r[1]), r[2], float(r[3]))
     except (TypeError, ValueError):
         return None
     return None
@@ -110,11 +112,16 @@ def main():
     leaked = [b for b in bad if reformat(b) == b]
     ok &= check("bad_not_reproduced", not leaked, "泄漏: %r" % (leaked[:3],) if leaked else "")
 
-    # 3) 六类都要有样例行
+    # 3) 八类都要有样例行
     kinds = {v.split()[0] for v in valid if v.split()}
-    want = {"disk", "block", "ring", "landmark", "qr", "lost", "grasp"}
+    want = {"disk", "block", "ring", "landmark", "qr", "lost", "grasp", "turntable"}
     ok &= check("all_kinds_covered", want <= kinds,
-                "缺: %s" % sorted(want - kinds) if not want <= kinds else "7/7")
+                "缺: %s" % sorted(want - kinds) if not want <= kinds else "8/8")
+
+    # 3b) turntable 的三个方向枚举都要有行（cw/ccw/na 各一条，格式才不会退化成二元）
+    turns = {v.split()[3] for v in valid if v.startswith("turntable ") and len(v.split()) == 5}
+    ok &= check("turntable_dirs_covered", {"cw", "ccw", "na"} <= turns,
+                "缺: %s" % sorted({"cw", "ccw", "na"} - turns))
 
     # 4) ring idx=6 必须在（协议放宽的证据；若回退到 1..3，这条和 obs.h 一起改）
     ring6 = [v for v in valid if v.startswith("ring ") and v.split()[3] == "6"]
