@@ -18,5 +18,8 @@ python3 "$VISION/tests/test_grasp_geom.py"
 python3 "$VISION/tests/test_placement_geom.py"
 python3 "$VISION/tests/test_obs_lines.py"
 python3 "$VISION/tests/test_stop_detect.py"
-# 决策层：任务码解析（纯解析，不依赖相机）
+# 决策层：任务码解析 + 观测解析 + 抓取子状态机 + 主状态机（纯逻辑，不依赖相机）
 python3 "$ROOT/pi4/decision/tests/test_task_code.py"
+python3 "$ROOT/pi4/decision/tests/test_observations.py"
+python3 "$ROOT/pi4/decision/tests/test_pick.py"
+python3 "$ROOT/pi4/decision/tests/test_engine.py"

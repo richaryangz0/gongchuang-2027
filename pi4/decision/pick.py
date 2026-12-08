@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""pick.py -- 抓取子状态机（PICK 顶层状态内部）
+
+核心闭环（docs/决策层状态机.md §3，2026-12-07 定）：
+    **默认物块没转，去推算位置找；找不到说明转了，按方向追下一个位置。**
+
+规则在决策层，实时情报（block/turntable/grasp）在视觉。本文件只做"该不该抓、
+去哪找、找不到怎么追"的纯决策，不碰像素、不碰底盘速度。
+
+两阶段：
+    阶段一 DIR_UNKNOWN：相机只看近点第 1 个物块，没方向、不知道其他颜色。
+        近点物块 == 要抓的第 1 个 → 直接抓（它就在近点）；
+        否则等第 2 个物块转过近点，据此确定：①转盘方向 ②第 2 个颜色
+        ③推出第 3 个颜色 ④三个物块位置（120° 等距）。
+    阶段二 DIR_KNOWN：方向 + 三色 + 三位置确定后，按剩余顺序逐个抓，
+        统一走"默认不动、不在就追"。
+
+安全例外（贯穿全程，由引擎/视觉以中断信号触发，本文件只暴露状态）：
+    * 下抓中物块转动 → 立即抬升避让 → 按方向追下一位置。
+    * 伺服中(底盘对准、未下抓)物块转走 → 放弃本次，等下一停（无碰撞风险）。
+"""
+from enum import Enum
+
+
+class PickPhase(Enum):
+    DIR_UNKNOWN = "dir_unknown"   # 方向未知：只观察近点第 1 个物块
+    DIR_KNOWN = "dir_known"       # 方向已知：按剩余顺序"默认不动、不在就追"
+
+
+def infer_third_color(target_colors, c1, c2):
+    """已知本批要抓的 3 个颜色 target_colors，看到其中两个 c1/c2，推出第三个。
+
+    返回 target_colors 中除 c1、c2 外的那个颜色编号；无法唯一推出（视觉误检、
+    颜色重复）返回 None。假设（待与规则核对）：转盘三块颜色互异。
+    """
+    if c1 is None or c2 is None or c1 == c2:
+        return None
+    rest = [c for c in target_colors if c != c1 and c != c2]
+    return rest[0] if len(rest) == 1 else None
+
+
+class PickMachine:
+    """抓取子状态机。只表达决策（抓哪个、去哪、追不追），动作由指令层下发。
+
+    用法（引擎驱动）：
+        pm = PickMachine(target_colors)          # target_colors = 本批 3 个要抓颜色
+        pm.on_near_block(color)                  # 阶段一：报告近点物块颜色
+        pm.on_turntable(direction)              # 视觉给出方向 → 进阶段二
+        pm.on_predicted_result(found)            # 阶段二：去推算位置后回报是否抓到
+    """
+
+    def __init__(self, target_colors):
+        self.target_colors = tuple(target_colors)   # 本批要抓的颜色顺序（3 个）
+        self.remaining = list(target_colors)        # 剩余待抓的颜色队列
+        self.phase = PickPhase.DIR_UNKNOWN
+        self.direction = None                       # None / "cw" / "ccw"
+        self.known_colors = None                    # 转盘上三色（方向已知后，顺序按转动方向）
+        self.seen = []                              # 近点先后看到的颜色历史（阶段一用）
+        self.grabbed = 0
+
+    # ---- 阶段一：方向未知 ----
+
+    def on_near_block(self, color):
+        """视觉报告近点物块颜色。返回决策字符串（供引擎/日志判读）。
+
+        DIR_UNKNOWN 阶段：
+            抓到第 1 个之前，近点颜色 == 本批第 1 个要抓的 → "pick"（近点就是它）；
+            抓到第 1 个之后，或颜色不匹配 → "wait"（等第 2 个转过近点定方向三色）。
+        已在 DIR_KNOWN 阶段则忽略（不再看近点，改按推算位置抓）。
+        """
+        if self.phase != PickPhase.DIR_UNKNOWN:
+            return "ignore"
+        if not self.remaining:
+            return "done"
+        self.seen.append(color)
+        if self.grabbed == 0 and color == self.target_colors[0]:
+            return "pick"
+        return "wait"
+
+    # ---- 阶段一 → 阶段二：视觉给出方向，用 seen 里最近两色推断第三色 ----
+
+    def on_turntable(self, direction):
+        """视觉报告转盘方向，用 seen 里最近看到的两个颜色推断第三色，锁定阶段二。
+
+        输入：
+            direction: "cw"/"ccw"
+        成功推断第三色并进入 DIR_KNOWN 返回 True；颜色重复或 seen 不足返回 False。
+        """
+        if self.phase != PickPhase.DIR_UNKNOWN:
+            return False
+        if len(self.seen) < 2:
+            return False
+        c1, c2 = self.seen[-2], self.seen[-1]
+        third = infer_third_color(self.target_colors, c1, c2)
+        if third is None:
+            return False
+        self.direction = direction
+        # 三色按转动方向排列：近点先后为 c1、c2，第三色为 third。
+        # 120° 等距，具体位置由运动解算按方向 + 当前近点位置推算，决策层只记颜色队列。
+        self.known_colors = (c1, c2, third)
+        self.phase = PickPhase.DIR_KNOWN
+        return True
+
+    def confirm_pick(self):
+        """阶段一：确认已抓到近点物块，出队（on_near_block 返回 "pick" 后调用）。"""
+        if self.phase != PickPhase.DIR_UNKNOWN:
+            return
+        if self.remaining:
+            self.remaining.pop(0)
+            self.grabbed += 1
+
+    # ---- 阶段二：方向已知，统一"默认不动、不在就追" ----
+
+    def on_predicted_result(self, found):
+        """去推算位置找当前目标物块后的回报。
+
+        found=True  → 物块在，抓到，出队，返回 "next"（还有下一个）或 "done"（满 3）。
+        found=False → 位置空，说明转盘转了，按方向追下一位置，返回 "chase"。
+        """
+        if self.phase != PickPhase.DIR_KNOWN:
+            return "ignore"
+        if not self.remaining:
+            return "done"
+        if found:
+            self.remaining.pop(0)
+            self.grabbed += 1
+            return "done" if not self.remaining else "next"
+        return "chase"
+
+    # ---- 查询 ----
+
+    def current_target(self):
+        """当前要抓的颜色；队列空返回 None。"""
+        return self.remaining[0] if self.remaining else None
+
+    def full(self):
+        """本批 3 个是否抓满。"""
+        return self.grabbed >= len(self.target_colors)
