@@ -16,6 +16,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "usb_bsp.h"
 #include "stm32f4xx.h"
+#include "board.h"
 
 /**
  * @brief  USB_OTG_BSP_Init
@@ -58,13 +59,13 @@ void USB_OTG_BSP_EnableInterrupt(USB_OTG_CORE_HANDLE *pdev)
 
 /**
  * @brief  USB_OTG_BSP_uDelay / mDelay
- *         用 TIM5 1MHz 时基阻塞等待（board_init 先于 USB 初始化）。
+ *         用 board_micros()（TIM6 1MHz 时基）阻塞等待，board_init 先于 USB 初始化。
  *         只在枚举/复位时序里短时使用，不进主循环。
  */
 void USB_OTG_BSP_uDelay(const uint32_t usec)
 {
-    uint32_t start = TIM5->CNT;
-    while ((uint32_t)(TIM5->CNT - start) < usec) {
+    uint32_t start = board_micros();
+    while ((uint32_t)(board_micros() - start) < usec) {
     }
 }
 

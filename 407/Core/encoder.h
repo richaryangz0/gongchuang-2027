@@ -20,7 +20,7 @@ typedef struct {
     uint8_t ready;
 } Encoder;
 
-void encoder_init(Encoder *e, uint32_t raw, uint32_t mask);
-int32_t encoder_update(Encoder *e, uint32_t raw);
-int64_t encoder_distance_um(const Encoder *e);
+void encoder_init(Encoder *e, uint32_t raw, uint32_t mask);  /* 用初始计数和位宽掩码初始化 */
+int32_t encoder_update(Encoder *e, uint32_t raw);             /* 喂新计数，返回这一拍的有符号增量 */
+int64_t encoder_distance_um(const Encoder *e);                /* 累计计数→换算成行驶距离（微米） */
 #endif

@@ -1,3 +1,20 @@
+/* ============================================================================
+ * Board 层 —— 板级硬件适配（整个项目唯一直接操作引脚/寄存器的层）
+ *
+ * 干什么：把「芯片引脚 + 外设」封装成上层能用的函数，是硬件和逻辑之间的桥。
+ *   - 所有引脚、通道、编译开关，都集中用下面的 BOARD_* 宏定义，改接法只动这里；
+ *   - 对外提供两类函数：初始化（board_xxx_init）和 读/写（board_xxx_*）；
+ *   - 全项目统一时间戳 board_micros() 也在这里（TIM6 时基）。
+ *
+ * 分层关系（单向依赖，往下引用）：
+ *   main.c ──调用──> 本层(初始化硬件) + Core 各头文件(跑逻辑)
+ *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、MPU6050Bus 等）
+ *   Core 层源文件 ──只依赖自己，不碰寄存器，可在电脑上单独测试。
+ *
+ * 注意：本层是 F407 特有写法最集中的地方（AF 复用、SYSCFG、双 CAN、硬件 I2C、
+ * 32 位定时器），与 STM32F103 的标准库差异都在各函数处标注。
+ * ============================================================================
+ */
 #ifndef GC_BOARD_H
 #define GC_BOARD_H
 #include "wire.h"
@@ -8,71 +25,64 @@
  * addresses, units, signs and independent enable/stop hardware. */
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
-#define BOARD_IMU_ENABLE 0 /* opt-in provisional PB8=SCL, PB9=SDA; 3.3V pullups */
+#define BOARD_IMU_ENABLE 0 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
 #endif
 
-/* ---- 电源开关（4 路，高电平导通）与启动按键 ----
- * 引脚集中定义在此，核对后只需改这里与 407/引脚使用表.md。
- * 复位/死机期间 GPIO 浮空，由开关电路下拉电阻保证默认断电。 */
-#define BOARD_POWER_PORT    GPIOC
-#define BOARD_PWR_42        GPIO_Pin_1 /* PC1 42步进电源 */
-#define BOARD_PWR_35        GPIO_Pin_2 /* PC2 35步进电源 */
-#define BOARD_PWR_SERVO     GPIO_Pin_3 /* PC3 舵机电源 */
-#define BOARD_PWR_AUX       GPIO_Pin_4 /* PC4 其他外设电源(IMU/蓝牙/编码器) */
-#define BOARD_BTN_PORT      GPIOC
-#define BOARD_BTN_PIN       GPIO_Pin_13 /* PC13 启动按键，内部上拉，低电平触发 */
-
 /* ---- 独立里程计编码器（PD-1503-ENC ABZ，TIM 编码器接口模式四倍频）----
- * 2026-11-14 分配：ENC1=TIM2 CH1/CH2(PA0/PA1，32 位)；ENC2=TIM4 CH1/CH2(PB6/PB7，16 位)。
- * 两组脚在 DS8626 Table 7 均为 FT（5V 容忍输入），编码器 5V 推挽供电可直接接入。
- * 纯输入、内部上拉：编码器未供电时 A/B 同为高，不产生伪计数；本模块不驱动任何外部器件。
- * Z（每转 1 个 4µs 脉冲）本轮不接。预留与 A/B 同定时器的 CH3 输入捕获：
- * ENC1=PA2(TIM2_CH3)、ENC2=PD14(TIM4_CH3)，用于每转标定/打滑检测。
- * 代码尚未实现 Z 捕获（无 Z 宏），实接时再加 TIM2/TIM4 CH3 输入捕获。 */
+ * 2026-12-07 冻结（见 引脚使用表.md）：
+ *   ENC1 = TIM3 CH1/CH2（PB4/PB5，AF2，16 位），Z = PD0（EXTI0）；
+ *   ENC2 = TIM5 CH1/CH2（PA0/PA1，AF2，32 位），Z = PC1（EXTI1）。
+ * 纯输入、内部上拉：编码器未供电时 A/B 同为高，不产生伪计数；本模块不驱动外部器件。
+ * Z 相（每转 1 个脉冲）走外部中断，不做定时器输入捕获。 */
 #ifndef BOARD_ENC_ENABLE
 #define BOARD_ENC_ENABLE 1
 #endif
 #define BOARD_ENC_COUNT     2
-#define BOARD_ENC1_TIM      TIM2
-#define BOARD_ENC1_PORT     GPIOA
-#define BOARD_ENC1_PINS     (GPIO_Pin_0 | GPIO_Pin_1)
-#define BOARD_ENC1_AF       GPIO_AF_TIM2
-#define BOARD_ENC1_MASK     0xFFFFFFFFu
-#define BOARD_ENC2_TIM      TIM4
-#define BOARD_ENC2_PORT     GPIOB
-#define BOARD_ENC2_PINS     (GPIO_Pin_6 | GPIO_Pin_7)
-#define BOARD_ENC2_AF       GPIO_AF_TIM4
-#define BOARD_ENC2_MASK     0x0000FFFFu
+#define BOARD_ENC1_TIM      TIM3
+#define BOARD_ENC1_PORT     GPIOB
+#define BOARD_ENC1_PINS     (GPIO_Pin_4 | GPIO_Pin_5)
+#define BOARD_ENC1_AF       GPIO_AF_TIM3
+#define BOARD_ENC1_MASK     0x0000FFFFu
+#define BOARD_ENC1_Z_PORT   GPIOD
+#define BOARD_ENC1_Z_PIN    GPIO_Pin_0
+#define BOARD_ENC2_TIM      TIM5
+#define BOARD_ENC2_PORT     GPIOA
+#define BOARD_ENC2_PINS     (GPIO_Pin_0 | GPIO_Pin_1)
+#define BOARD_ENC2_AF       GPIO_AF_TIM5
+#define BOARD_ENC2_MASK     0xFFFFFFFFu
+#define BOARD_ENC2_Z_PORT   GPIOC
+#define BOARD_ENC2_Z_PIN    GPIO_Pin_1
 
-/* ---- CAN2 只读轮询开关（默认关）----
+/* ---- CAN1（电机总线）只读轮询开关（默认关）----
  * 打开后会按 1..4 号地址轮询四轮电机轴 RPM，只读状态、不发速度/使能。
  * 必须有驱动器在线并会 ACK，否则重发会让总线进 bus-off；台架无驱动器时保持 0。 */
 #ifndef BOARD_CAN_SCHED_ENABLE
 #define BOARD_CAN_SCHED_ENABLE 0
 #endif
 
-/* ---- 舵机 PWM（TIM8，50Hz，0.5–2.5ms 对应 0–180°）----
- * 2026-11-15 分配：SERVO1 = TIM8_CH1 / PC6（AF3）；后续 SERVO2/3 计划
- * TIM8_CH2/CH3（PC7/PC8），同一定时器时序一致。
+/* ---- 舵机 PWM（TIM2，50Hz，0.5–2.5ms 对应 0–270°）----
+ * 2026-12-07 冻结（见 引脚使用表.md）：三路全 270° 舵机，同一定时器 TIM2：
+ *   CH1=PA15（云台，AF1）、CH2=PB3（后转盘，AF1）、CH3=PB10（夹爪，AF1）。
+ * PA15(JTDI)/PB3(JTDO) 是 JTAG 脚：F407 无 SWJ_CFG 寄存器，配置成 AF1 后
+ * 自动脱离 JTAG（ST-Link 仍走 SWD，不受影响）。
  * 计数时钟 500kHz、周期 10000 计数，角度换算见 Core/servo.h。
  * 换引脚只改这里的宏与 board.c 的 board_servo_init()，不碰 Core 逻辑。 */
 #ifndef BOARD_SERVO_ENABLE
 #define BOARD_SERVO_ENABLE 0
 #endif
-#define BOARD_SERVO_TIM      TIM8
-#define BOARD_SERVO1_GPIO    GPIOC
-#define BOARD_SERVO1_PIN     GPIO_Pin_6
-#define BOARD_SERVO1_AF      GPIO_AF_TIM8
+#define BOARD_SERVO_TIM      TIM2
+#define BOARD_SERVO1_GPIO    GPIOA
+#define BOARD_SERVO1_PIN     GPIO_Pin_15
+#define BOARD_SERVO1_AF      GPIO_AF_TIM2
 #define BOARD_SERVO1_CHANNEL TIM_Channel_1
-
-/* 执行器上电集合。BOARD_SERVO_ENABLE=0 时不纳入 PC3：舵机模块关闭时
- * PC6 不会被配置成 TIM8 复用，此时拉高舵机电源等于给未初始化的脚供电。
- * 依赖上面的 BOARD_SERVO_ENABLE，故定义放在舵机宏之后。 */
-#if BOARD_SERVO_ENABLE
-#define BOARD_PWR_ACTUATORS (BOARD_PWR_42 | BOARD_PWR_35 | BOARD_PWR_SERVO)
-#else
-#define BOARD_PWR_ACTUATORS (BOARD_PWR_42 | BOARD_PWR_35)
-#endif
+#define BOARD_SERVO2_GPIO    GPIOB
+#define BOARD_SERVO2_PIN     GPIO_Pin_3
+#define BOARD_SERVO2_AF      GPIO_AF_TIM2
+#define BOARD_SERVO2_CHANNEL TIM_Channel_2
+#define BOARD_SERVO3_GPIO    GPIOB
+#define BOARD_SERVO3_PIN     GPIO_Pin_10
+#define BOARD_SERVO3_AF      GPIO_AF_TIM2
+#define BOARD_SERVO3_CHANNEL TIM_Channel_3
 
 /* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
  * 开关分两层：
@@ -96,36 +106,59 @@
 #error "BOARD_USB_TEST=2 (servo command test) requires BOARD_SERVO_ENABLE=1"
 #endif
 
+/* ---- 初始化与系统 ---- */
+/* 总初始化：系统时钟、TIM6 时基、随机数、日志串口 USART1、看门狗。main 最开始调用。 */
 void board_init(void);
+/* 返回上电以来的微秒数（TIM6 1MHz 时基 + 溢出扩展 32 位）。全项目延时/时间戳都靠它。 */
 uint32_t board_micros(void);
+/* 读本次上电的随机 ID（RNG 生成），用于识别"这次启动"，安全核心靠它防旧会话重放。 */
 uint32_t board_boot_id(void);
+
+/* ---- 收发（Pi 通信链路：USB 优先、串口退回）---- */
+/* 从接收环取一个字节：USB 枚举成功后走 USB CDC，否则退回 USART1。返回 1=取到，0=空。 */
 int board_rx_byte(uint8_t *byte);
+/* 取走并清零"接收故障"标志（溢出/帧错误/缓冲环满）。 */
 uint16_t board_take_rx_fault(void);
+/* 读当前硬件故障位（接收故障 + 平台/发送故障），只读不清零。 */
 uint16_t board_live_faults(void);
+/* 发一帧：USB 走 CDC，否则走 USART1 DMA。返回 1=成功入队，0=忙，-1=失败。 */
 int board_tx(const WireFrame *f);
+/* 喂独立看门狗（IWDG），主循环周期性调用，防止程序卡死不复位。 */
 void board_watchdog_feed(void);
-void board_power_init(void);
-void board_power_set(uint16_t pins, int on);
-int board_button_pressed(void);
+
+/* ---- 编码器（TIM3/TIM5 编码器接口模式，纯输入）---- */
+/* 初始化两路编码器：A/B 四倍频计数 + Z 相外部中断。 */
 void board_encoder_init(void);
+/* 读第 index 路编码器的原始计数值（index 0/1 → ENC1/ENC2）。 */
 uint32_t board_encoder_raw(int index);
+/* 返回第 index 路计数器位宽掩码（16 位 0xFFFF / 32 位 0xFFFFFFFF），给回绕换算用。 */
 uint32_t board_encoder_mask(int index);
+/* 读第 index 路编码器 Z 相脉冲累计数（每转 +1，可用于归零/打滑检测）。 */
+uint32_t board_encoder_z(int index);
+
 #if BOARD_SERVO_ENABLE
-/* TIM8 PWM 初始化（比较值 0 = 不输出脉冲，舵机脱力），board_init 之后调用。
- * 角度→计数换算用 Core/servo.h，这里只收硬件计数值。 */
+/* ---- 舵机（TIM2 三路 PWM）---- */
+/* 初始化三路舵机 PWM（比较值 0 = 无脉冲、舵机脱力），board_init 之后调用。 */
 void board_servo_init(void);
-void board_servo_set_counts(unsigned counts);
+/* 设某一路舵机的计数比较值：channel 0/1/2 → CH1/CH2/CH3。角度→计数用 Core/servo.h。 */
+void board_servo_set_counts(int channel, unsigned counts);
 #endif
+
+/* ---- IMU（硬件 I2C1）---- */
+/* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
+
 #if BOARD_USB_ENABLE
+/* ---- USB CDC（Pi↔F407 主数据链路）---- */
 void board_usb_init(void);      /* USBD_Init + CDC 类；在 board_init 之后调用 */
 int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊断用） */
 #endif
-/* Compiled CAN2 adapter: PB12=RX, PB13=TX. Bench main still does not
- * initialize CAN or call it, so this change cannot move a real motor. */
+
+/* ---- 电机 CAN1（PB8=RX / PB9=TX，AF9，500kbps 扩展帧）---- */
+/* 返回 PD42 电机使用的 CAN 总线接口（send/poll/abort 回调，由 CAN1 实现）。 */
 PD42Bus board_can_bus(void);
+/* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
-/* CAN2 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=当前无帧，
- * -1=总线关闭/硬件错误。调用方负责按 ID 分发给事务或调度器。 */
+/* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
 #endif
