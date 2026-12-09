@@ -73,7 +73,7 @@ target_link_libraries(motion_test_servo PRIVATE motion_core)
 add_executable(motion_test_obs_node tests/test_obs_node.cpp)
 target_link_libraries(motion_test_obs_node PRIVATE motion_core)
 
-# 实机入口指令行回环（决策层 fmt_cmd 格式解析 + v2 编码 + 状态行）
+# 实机入口指令行回环（决策层 fmt_cmd 格式解析 + nav 闭环 E2E + v2 编码 + 状态行）
 add_executable(motion_test_cmd tests/test_motion_cmd.cpp)
 target_link_libraries(motion_test_cmd PRIVATE motion_core)
 target_compile_options(motion_test_cmd PRIVATE -Wall -Wextra)
@@ -82,6 +82,11 @@ target_compile_options(motion_test_cmd PRIVATE -Wall -Wextra)
 add_executable(motion_test_motion tests/test_motion.cpp)
 target_link_libraries(motion_test_motion PRIVATE motion_core)
 target_compile_options(motion_test_motion PRIVATE -Wall -Wextra)
+
+# nav 位姿闭环控制律（纯逻辑：三段式相位/斜坡/wrap/收敛，无 IO）
+add_executable(motion_test_nav tests/test_nav_controller.cpp)
+target_link_libraries(motion_test_nav PRIVATE motion_core)
+target_compile_options(motion_test_nav PRIVATE -Wall -Wextra)
 
 # Run from the source directory because map tests use config/map_field.yaml.
 add_test(NAME base COMMAND motion_test)
@@ -92,6 +97,7 @@ add_test(NAME servo COMMAND motion_test_servo)
 add_test(NAME obs_node COMMAND motion_test_obs_node)
 add_test(NAME motion_cmd COMMAND motion_test_cmd)
 add_test(NAME motion COMMAND motion_test_motion)
+add_test(NAME motion_nav COMMAND motion_test_nav)
 
 # 观测行 fixture 的 C++ 侧：与 Python test_calib_intr/test_obs_lines 读同一份向量，
 # 保证 grasp/turntable 的字段格式两端不漂（PR #38）
@@ -101,8 +107,8 @@ target_compile_options(motion_test_obs_fixture PRIVATE -Wall -Wextra)
 target_compile_definitions(motion_test_obs_fixture PRIVATE
     OBS_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../vision/detect/tests/fixtures/obs_lines.txt")
 add_test(NAME obs_fixture COMMAND motion_test_obs_fixture)
-set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd motion obs_fixture
-    PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd motion motion_nav obs_fixture
+    PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 
 # ================================================================
 # 仿真台架与离线工具（不进实车链路；本地/WSL 验证用）

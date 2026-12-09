@@ -1,9 +1,10 @@
 // test_motion_cmd.cpp —— motion_main 实机入口回环测试（纯 localhost，无硬件）
 //
-// 覆盖（Issue #42 判据第 4 条）：
+// 覆盖（Issue #35 片 1 判据）：
 //   1. 指令行解析：决策层 fmt_cmd 五种格式 + 坏行拒绝
-//   2. v2 编码路径：nav 触发 SESSION_CMD 零速帧编码（不发送），帧结构逐字节校验
-//   3. 状态行回发：连接后 f407 DISARMED、nav 后 arrived 0
+//   2. nav 闭环：三段式控制器在完美底盘模型下收敛，到位边沿回发 arrived 1
+//   3. v2 编码路径：nav 触发 SESSION_CMD mode=1 帧编码（不发送），帧结构逐字节校验
+//   4. 状态行回发：连接后 f407 DISARMED、nav 后 arrived 0（重置）→ arrived 1（到位）
 #include <motion/cmd_server.h>
 #include <motion/protocol.h>
 
@@ -62,8 +63,8 @@ bool readLine(int fd, std::string& out, double timeoutSec) {
 } // namespace
 
 int main() {
-    motion::MotionMain app(0);   // 端口 0 = 系统分配
-    std::thread server([&] { app.run(20.0); });
+    motion::MotionMain app(0);   // 端口 0 = 系统分配；sim 位姿模型默认开
+    std::thread server([&] { app.run(30.0); });
 
     // 等服务起来
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -86,22 +87,22 @@ int main() {
         std::string out = s + "\n";
         ::send(fd, out.data(), out.size(), 0);
     };
-    send("nav 1.0 1.5 2.5 0.7");
+    send("nav 1.0 1.5 2.5 0.7");       // 远目标：全程闭环跑，不等到位
     send("align 2.0 -3.0 4.0");
     send("pick 3.0 4");
     send("place 4.0 rough 2");
     send("show_stats 5.0 452+321+254+312 5 4");
     send("bogus line here");
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-
-    // 3. nav 后收到 arrived 0
-    bool gotArrived = false;
+    // 3. nav 后收到 arrived 0（重置语义）
+    bool gotArrived0 = false;
     double deadline = nowSec() + 2.0;
     while (nowSec() < deadline) {
-        if (readLine(fd, line, 0.5) && line == "arrived 0") { gotArrived = true; break; }
+        if (readLine(fd, line, 0.5) && line == "arrived 0") { gotArrived0 = true; break; }
     }
-    check(gotArrived, "nav 后状态行 arrived 0");
+    check(gotArrived0, "nav 后状态行 arrived 0");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
     // 4. 解析计数
     check(app.stats().nav.load() == 1, "nav 解析 1 条");
@@ -113,9 +114,10 @@ int main() {
     check(app.stats().navX.load() == 1.5 && app.stats().navY.load() == 2.5 &&
           app.stats().navTheta.load() == 0.7, "nav 目标值正确");
 
-    // 5. v2 帧编码（不发送）：结构逐字节校验
+    // 5. v2 帧编码（不发送）：50Hz 闭环持续编码，帧结构逐字节校验
+    const int frames = app.stats().encodedFrames.load();
+    check(frames >= 5, "闭环 50Hz 持续编码（300ms ≥ 5 帧）", std::to_string(frames));
     const auto& f = app.lastFrame();
-    check(app.stats().encodedFrames.load() == 1, "编码 1 帧");
     check(f.size() == 2 + 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN + 2,
           "帧总长 28B", std::to_string(f.size()));
     check(f[0] == motion::FRAME_HEAD0 && f[1] == motion::FRAME_HEAD1, "帧头 AA 55");
@@ -125,13 +127,42 @@ int main() {
     uint16_t crc = motion::crc16_ccitt(&f[2], 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN);
     uint16_t crcIn = uint16_t(f[f.size() - 2] | (f[f.size() - 1] << 8));
     check(crc == crcIn, "CRC16 自洽");
-    // CMD16 零速占位：mode=0、flags=0、wheel 全 0、servo 全 0
+    // CMD16：token=0、mode=1（目标）、flags=0、轮速非零且 ±4000 内、servo 全 0
     const uint8_t* p = &f[6];           // 跳过 AA 55 TYPE LEN SEQ
-    bool zeros = p[0] == 0 && p[1] == 0; // token 低两字节（token=0）
-    for (int i = 0; i < 20; ++i) zeros = zeros && p[i] == 0;
-    check(zeros, "SESSION_CMD 零速占位（token=0/mode=0/轮速=0/舵机=0）");
+    bool token0 = p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0;
+    check(token0, "token=0 占位");
+    check(p[4] == 1, "mode=1（导航目标）");
+    check(p[5] == 0, "flags=0");
+    auto rd16 = [&](int off) {
+        return int16_t(uint16_t(p[off]) | (uint16_t(p[off + 1]) << 8));
+    };
+    bool wheelOk = false;
+    int wheelMax = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int w = std::abs(int(rd16(6 + 2 * i)));
+        if (w != 0) wheelOk = true;
+        if (w > wheelMax) wheelMax = w;
+    }
+    check(wheelOk, "轮速非零（闭环驱动中）");
+    check(wheelMax <= int(motion::MAX_WHEEL_STEPS), "轮速 ≤ ±4000 包络",
+          std::to_string(wheelMax));
+    bool servo0 = true;
+    for (int i = 14; i < 20; ++i) servo0 = servo0 && p[i] == 0;
+    check(servo0, "servo 全 0（v2 契约）");
 
-    // 6. 断开后服务端不崩，能等重连
+    // 6. 近目标 E2E：nav → 三段式收敛 → 到位边沿 arrived 1（模型仿真层级）
+    send("nav 2.0 0.05 0.0 0.0");
+    bool gotArrived1 = false;
+    deadline = nowSec() + 10.0;
+    while (nowSec() < deadline) {
+        if (readLine(fd, line, 1.0) && line == "arrived 1") { gotArrived1 = true; break; }
+        // 期间可能混入上一目标的 arrived（不会：远目标 10s 内到不了）
+    }
+    check(gotArrived1, "近目标收敛回发 arrived 1（模型仿真）");
+    check(app.stats().arrivedSent.load() >= 1, "arrived 1 计数");
+    check(app.stats().nav.load() == 2, "第二条 nav 解析");
+
+    // 7. 断开后服务端不崩，能等重连
     ::close(fd);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     int fd2 = socket(AF_INET, SOCK_STREAM, 0);
