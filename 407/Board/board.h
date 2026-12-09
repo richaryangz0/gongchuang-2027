@@ -110,7 +110,9 @@
  *                       纯串口台架可改 0，收帧退回 USART1；USART1 定位是日志口；
  *   BOARD_USB_TEST  —— 用测试 main 替换正式 main（默认 0）：
  *     1 = 回环测试（发什么收什么，验证枚举与双向通路）；
- *     2 = 舵机指令测试（模拟 Pi：CDC 收 "s<角度>\n" 驱动舵机，需 BOARD_SERVO_ENABLE=1）。
+ *     2 = 舵机指令测试（模拟 Pi：CDC 收 "s<角度>\n" 驱动舵机，需 BOARD_SERVO_ENABLE=1）；
+ *     4 = 编码器测试（CDC 每 200ms 上报两路编码器计数/Z相/里程，"r" 清零）；
+ *     5 = IMU 测试（CDC 每 200ms 上报角速度/加速度/温度，直接初始化 I2C1）。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
  * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
 #ifndef BOARD_USB_ENABLE
@@ -127,6 +129,9 @@
 #endif
 #if BOARD_USB_TEST == 3 && !BOARD_BT_ENABLE
 #error "BOARD_USB_TEST=3 (bluetooth test) requires BOARD_BT_ENABLE=1"
+#endif
+#if BOARD_USB_TEST == 4 && !BOARD_ENC_ENABLE
+#error "BOARD_USB_TEST=4 (encoder test) requires BOARD_ENC_ENABLE=1"
 #endif
 
 /* ---- 初始化与系统 ---- */
