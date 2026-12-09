@@ -126,11 +126,11 @@ MUTANTS = [
     },
     {
         "name": "M3-wheel-radius",
-        "file": "pi4/Path Planning/include/vision/config.h",
+        "file": "pi4/motion/include/motion/config.h",
         "old": "constexpr double WHEEL_RADIUS_M    = 0.04;",
         "new": "constexpr double WHEEL_RADIUS_M    = 0.03;",
         "project": "pi4",
-        "test": "vision_test",
+        "test": "motion_test",
     },
 ]
 
@@ -143,8 +143,8 @@ def _stage(project: str, dst: Path) -> None:
         (dst / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "tools" / "f407_link.py", dst / "tools" / "f407_link.py")
     else:
-        src = ROOT / "pi4" / "Path Planning"
-        shutil.copytree(src, dst / "pi4" / "Path Planning",
+        src = ROOT / "pi4" / "motion"
+        shutil.copytree(src, dst / "pi4" / "motion",
                         ignore=shutil.ignore_patterns("build", "__pycache__"))
 
 
@@ -157,7 +157,7 @@ def _build_and_test(project: str, tree: Path, test: str) -> tuple[int, str, str]
                "-DCMAKE_BUILD_TYPE=Debug"]
     else:
         b = tree / "bpi"
-        cfg = ["cmake", "-S", str(tree / "pi4" / "Path Planning"), "-B", str(b),
+        cfg = ["cmake", "-S", str(tree / "pi4" / "motion"), "-B", str(b),
                "-DCMAKE_BUILD_TYPE=Release"]
     code, out = run(cfg)
     if code != 0:
@@ -165,7 +165,7 @@ def _build_and_test(project: str, tree: Path, test: str) -> tuple[int, str, str]
     code, out = run(["cmake", "--build", str(b), "--target", test, "--parallel", "2"])
     if code != 0:
         return code, out, "build"
-    code, out = run([str(b / test)], cwd=tree / "pi4" / "Path Planning" if project == "pi4" else tree)
+    code, out = run([str(b / test)], cwd=tree / "pi4" / "motion" if project == "pi4" else tree)
     return code, out, "test"
 
 
