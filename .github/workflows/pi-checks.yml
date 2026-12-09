@@ -5,11 +5,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 依赖安装（cmake/g++/python3-opencv 等，约 175 MB）受镜像速度影响很大：
+    # 2026-12-08 曾因 us-west-2 镜像持续 Ign/重试，10 分钟上限被打满而假红。
+    # 这不是测试变慢，给足余量比重跑碰运气可靠。
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ python3-opencv python3-numpy python3-yaml
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::Retries=3 \
+            cmake g++ python3-opencv python3-numpy python3-yaml
       - name: Build and test
         run: bash tools/check-pi.sh
   firmware-core:
