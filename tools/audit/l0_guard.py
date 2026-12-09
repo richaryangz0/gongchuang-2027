@@ -26,12 +26,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD_407 = ROOT / ".local" / "audit-build-407"
-BUILD_PI = ROOT / "pi4" / "Path Planning" / "build"
+BUILD_PI = ROOT / "pi4" / "motion" / "build"
 
 # 用例/断言数下限：取当前实测值，只允许抬高，不允许下调来"修绿"。
 FLOORS = {
-    "vision_test": 20,        # 项测试
-    "vision_test_m1": 589,    # 项检查
+    "motion_test": 20,        # 项测试
+    "motion_test_m1": 589,    # 项检查
     "core_tests": 7,          # 个 group（main 实测 7；舵机组在开发分支，合入后抬回 8）
     "unittest": 4,            # 个 test
 }
@@ -46,8 +46,8 @@ UNITTEST_SKIP = re.compile(r"skipped=(\d+)")
 
 # (二进制名, 摘要正则, 失败数所在分组, 摘要说明)
 PI_SUITES = [
-    ("vision_test", SUMMARY_PI, 2, "项测试"),
-    ("vision_test_m1", SUMMARY_M1, 1, "项检查"),
+    ("motion_test", SUMMARY_PI, 2, "项测试"),
+    ("motion_test_m1", SUMMARY_M1, 1, "项检查"),
 ]
 FAILED = []
 
@@ -93,7 +93,7 @@ def c1_c2_suites() -> bool:
         ok &= record(n >= FLOORS["core_tests"],
                      "C1-core_tests-count", f"{n} >= {FLOORS['core_tests']}")
 
-    code, out = run(["cmake", "-S", "pi4/Path Planning", "-B", str(BUILD_PI),
+    code, out = run(["cmake", "-S", "pi4/motion", "-B", str(BUILD_PI),
                      "-DCMAKE_BUILD_TYPE=Release"])
     if code != 0:
         return record(False, "C0-build-pi", out[-2000:])
@@ -102,7 +102,7 @@ def c1_c2_suites() -> bool:
         return record(False, "C0-build-pi", out[-2000:])
 
     for name, pattern, fail_idx, unit in PI_SUITES:
-        code, out = run([str(BUILD_PI / name)], cwd=ROOT / "pi4" / "Path Planning")
+        code, out = run([str(BUILD_PI / name)], cwd=ROOT / "pi4" / "motion")
         m = pattern.search(out)
         if not m:
             ok &= record(False, f"C1-{name}", "未找到用例计数输出，无法判定是否空跑")
@@ -113,7 +113,7 @@ def c1_c2_suites() -> bool:
                      f"exit={code} failed={failed}")
         ok &= record(total >= FLOORS[name], f"C1-{name}-count",
                      f"{total} {unit} >= {FLOORS[name]}")
-        if name == "vision_test":
+        if name == "motion_test":
             ok &= record(groups[3] > 0, f"C1-{name}-asserts", f"{groups[3]} > 0")
 
     code, out = run(["ctest", "--test-dir", str(BUILD_PI), "--output-on-failure"])
@@ -248,16 +248,16 @@ def c4_threshold_self_check() -> bool:
     ok = True
     original = dict(FLOORS)
     try:
-        FLOORS["vision_test"] = 10 ** 9
-        red = not _floor_holds("vision_test", 19)
+        FLOORS["motion_test"] = 10 ** 9
+        red = not _floor_holds("motion_test", 19)
         ok &= record(red, "C4-impossible-threshold",
                      "阈值 1e9 时判定为红" if red else "阈值不可能满足却判为绿")
         FLOORS.clear()
         FLOORS.update(original)
-        zero = not _floor_holds("vision_test", 0)
+        zero = not _floor_holds("motion_test", 0)
         ok &= record(zero, "C4-zero-cases", "用例数为 0 时判定为红" if zero else "0 用例被判为绿")
-        FLOORS["vision_test"] = 10 ** 9
-        green = _floor_holds("vision_test", 10 ** 9)
+        FLOORS["motion_test"] = 10 ** 9
+        green = _floor_holds("motion_test", 10 ** 9)
         ok &= record(green, "C4-threshold-green",
                      "阈值恰好满足时判定为绿" if green else "判定恒红，阈值无效")
     finally:

@@ -117,12 +117,12 @@ def visible(R, t, bw, bh, margin=20.0):
 
 
 def collect(n, tex, bw, bh, center, rng, cfg, square, row_pitch=None,
-            zrange=(380.0, 460.0), off_mm=25.0):
+            zrange=(380.0, 460.0), off_mm=25.0, tilt=25.0):
     objpoints, imgpoints = [], []
     tries = 0
     while len(objpoints) < n and tries < n * 40:
         tries += 1
-        deg = [rng.uniform(-25, 25), rng.uniform(-25, 25), rng.uniform(-20, 20)]
+        deg = [rng.uniform(-tilt, tilt), rng.uniform(-tilt, tilt), rng.uniform(-20, 20)]
         R, t = pose_row(deg, rng.uniform(*zrange), rng.uniform(-25, 25),
                         rng.uniform(-25, 25), center)
         if not visible(R, t, bw, bh):
@@ -143,7 +143,11 @@ def test_chessboard():
     cfg = ci.parse_board("chessboard:9x6")
     tex, bw, bh, center = chess_tex(cfg["cols"], cfg["rows"], 25.0)
     rng = np.random.default_rng(7)
-    objp, imgp = collect(20, tex, bw, bh, center, rng, cfg, 25.0, off_mm=25.0)
+    # off_mm = 留白 + 一格：物点 (0,0) 是第一个内角点，不是板边。
+    # 姿态要够散（倾斜 ±40°、深度 300~600 mm），否则主点 cx/cy 是弱约束，
+    # 会解到偏十几像素的局部解（2026-12-09 实测：窄范围 cx=620.86）。
+    objp, imgp = collect(20, tex, bw, bh, center, rng, cfg, 25.0,
+                         zrange=(300.0, 600.0), off_mm=50.0, tilt=40.0)
     ok = check("detected_views", len(objp) == 20, "%d/20" % len(objp))
     if not ok:
         return False
@@ -178,18 +182,36 @@ def test_circles():
     return ok
 
 
+def _charuco_image(board, aruco, out_size, margin):
+    """生成 charuco 板图；当前 OpenCV 画不了就返回 None（由调用方 skip）。
+
+    - 4.7+ ：board.generateImage(...)
+    - 4.5/4.6：没有 generateImage；drawPlanarBoard / board.draw 在 CharucoBoard 上
+      会段错误（OpenCV 自身问题，实测 rc=139），不能拿来造图。
+    """
+    if hasattr(board, "generateImage"):
+        return board.generateImage(out_size, marginSize=margin)
+    return None
+
+
 def test_charuco():
     print("\n-- charuco 5x7 (detection only) --")
     cfg = ci.parse_board("charuco:5x7")
     cfg["dict"] = "DICT_4X4_50"
     aruco, d, board = ci.build_charuco(cfg, 40.0, 20.0)
-    img = board.generateImage((int(5 * 40 * PPM), int(7 * 40 * PPM)), marginSize=40)
+    out_size = (int(5 * 40 * PPM), int(7 * 40 * PPM))
+    img = _charuco_image(board, aruco, out_size, 40)
+    if img is None:
+        print("[SKIP] charuco_board_image  OpenCV %s 没有可用的造图 API"
+              "（generateImage 是 4.7+；4.6 的 draw 会崩），本条跳过不算通过"
+              % cv2.__version__)
+        return None
     res = ci.detect(img, cfg, 40.0, 20.0)
     ok = check("charuco_detected", res is not None)
     if res is None:
         return False
     n_corners = res[1].shape[0]
-    total = len(board.getChessboardCorners())
+    total = (cfg["cols"] - 1) * (cfg["rows"] - 1)   # 内角点数；4.5/4.6 没有 getChessboardCorners()
     ok &= check("corner_count", 6 <= n_corners <= total, "%d/%d" % (n_corners, total))
     ok &= check("obj_mm_units", float(res[0][:, :2].max()) > 50.0,
                 "max=%.1f mm" % float(res[0][:, :2].max()))
@@ -263,9 +285,15 @@ def main():
     ok &= test_chessboard()
     ok &= test_chessboard_shading()
     ok &= test_circles()
-    ok &= test_charuco()
+    skipped = 0
+    r = test_charuco()
+    if r is None:            # 当前 OpenCV 画不了 charuco 板图 -> 显式跳过，不算通过
+        skipped += 1
+    else:
+        ok &= r
     ok &= test_distortion_numeric()
-    print("\n%s" % ("ALL PASS" if ok else "SOME FAILED"))
+    print("\n%s%s" % ("ALL PASS" if ok else "SOME FAILED",
+                      "（跳过 %d 项，见上方 [SKIP]）" % skipped if skipped else ""))
     return 0 if ok else 1
 
 
