@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(vision CXX)
 
-# 移植纪律：只写 C++17（Ubuntu 22.04 GCC 11 / 24.04 GCC 13 都完整支持）
+# 移植纪律：只写 C++17（基线 Ubuntu 24.04 / GCC 13；旧 22.04 / GCC 11 也支持）
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -94,4 +94,5 @@ target_compile_options(vision_test_obs_node PRIVATE -Wall -Wextra)
 add_test(NAME obs_node COMMAND vision_test_obs_node)
 set_tests_properties(base m1 audit_regressions evlog servo obs_node PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
-# M2：CameraNode + VisionNode（需要 find_package(OpenCV 4.5.4 REQUIRED)）
+# 历史：M2 原计划用 C++ CameraNode/VisionNode 并 find_package(OpenCV)；
+# 现视觉在 Python 侧（pi4/vision/detect），C++ 只做运动解算与协议，不 link OpenCV。

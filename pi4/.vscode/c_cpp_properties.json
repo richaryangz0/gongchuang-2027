@@ -4,11 +4,11 @@
       "name": "Windows editor - WSL Linux headers",
       "includePath": [
         "${workspaceFolder}/Path Planning/include",
-        "\\\\wsl.localhost\\Ubuntu-22.04\\usr\\include\\c++\\11",
-        "\\\\wsl.localhost\\Ubuntu-22.04\\usr\\include\\x86_64-linux-gnu\\c++\\11",
-        "\\\\wsl.localhost\\Ubuntu-22.04\\usr\\lib\\gcc\\x86_64-linux-gnu\\11\\include",
-        "\\\\wsl.localhost\\Ubuntu-22.04\\usr\\include\\x86_64-linux-gnu",
-        "\\\\wsl.localhost\\Ubuntu-22.04\\usr\\include"
+        "\\\\wsl.localhost\\Ubuntu-24.04\\usr\\include\\c++\\13",
+        "\\\\wsl.localhost\\Ubuntu-24.04\\usr\\include\\x86_64-linux-gnu\\c++\\13",
+        "\\\\wsl.localhost\\Ubuntu-24.04\\usr\\lib\\gcc\\x86_64-linux-gnu\\13\\include",
+        "\\\\wsl.localhost\\Ubuntu-24.04\\usr\\include\\x86_64-linux-gnu",
+        "\\\\wsl.localhost\\Ubuntu-24.04\\usr\\include"
       ],
       "defines": [
         "__linux__",
