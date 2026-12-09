@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--expect-hold', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    source = root / 'pi4' / 'Path Planning'
+    source = root / 'pi4' / 'motion'
     output = root / '.local' / 'smoke' / ('z%d-%d' % (args.zone, time.time_ns()))
     output.mkdir(parents=True)
     truth, pty = output / 'truth.csv', output / 'pty.txt'
@@ -36,14 +36,14 @@ def main():
             device = pty.read_text().strip()
             print('Running zone %d; output=%s' % (args.zone, output), flush=True)
             with (output / 'main.log').open('w') as main_log:
-                result = subprocess.run([str(source / 'build/vision_main'), '--device', device,
+                result = subprocess.run([str(source / 'build/bench_main'), '--device', device,
                                          '--mode', 'plan', '--zone', str(args.zone),
                                          '--time', str(args.time), '--truth', str(truth),
                                          '--telemetry', str(output / 'telemetry.ndjson')] + blocks,
                                         cwd=source, stdout=main_log, stderr=subprocess.STDOUT,
                                         timeout=args.time + 15)
             if result.returncode:
-                raise RuntimeError('vision_main exited with %d' % result.returncode)
+                raise RuntimeError('bench_main exited with %d' % result.returncode)
         finally:
             sim.terminate()
             try:

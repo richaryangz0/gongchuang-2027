@@ -153,7 +153,7 @@ def detect(gray, cfg, square, marker=None, row_pitch=None):
     if hasattr(aruco, "CharucoDetector"):
         det = aruco.CharucoDetector(board)
         cc, ci, mc, mi = det.detectBoard(gray)
-    else:                                     # OpenCV 4.5.x (Ubuntu 22.04 apt)
+    else:                                     # OpenCV < 4.7 无 CharucoDetector（4.6.0 / 4.5.x 都走这里）
         mc, mi, _ = aruco.detectMarkers(gray, d)
         if mi is None or len(mi) < 2:
             return None

@@ -1,0 +1,10 @@
+# 构建产物
+build/
+compile_commands.json
+# CTest 本地运行临时目录
+Testing/
+
+# 编辑器与系统文件
+.idea/
+*.swp
+.DS_Store
