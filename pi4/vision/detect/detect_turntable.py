@@ -286,6 +286,13 @@ class TurntableTracker:
                 # 有位移但方向不统一：转动中的抖动/换块过渡，先不下方向结论
                 return 1, self.direction(now), 0.0
             direction = CW if phys_sign > 0 else CCW
+            if self._mode == MODE_FREE and self.direction(now) != NA:
+                # B 路径（盘心不可用）靠块心绝对位移判向，车体一动就会被污染。
+                # 因此只允许"从空记忆里锁存一次"，不覆盖已有方向——已有方向只能由
+                # A 路径（相对盘心，免疫平移）或 TTL 过期后的新窗口改写。
+                # 理由：车动产生的伪方向若覆盖已锁存的好方向，后续每帧都会重发这个错值，
+                # 决策层再怎么投票也纠正不回来（2026-12-09 推演，见 issue #46）。
+                return 1, self.direction(now), agree
             self._last_dir = direction
             self._last_dir_t = now
             return 1, direction, agree

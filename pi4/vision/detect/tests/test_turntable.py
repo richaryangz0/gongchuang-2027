@@ -35,7 +35,7 @@ T0 = 1000.0
 
 
 def stream(omega_deg_s, seconds, dir_sign=1, jitter_px=0.2, offset=(0.0, 0.0),
-           drift_px=0.0, drift_hz=0.2, pull=None, color=1, fps=FPS):
+           drift_px=0.0, drift_hz=0.2, pull=None, color=1, t0=T0, fps=FPS):
     """生成 (t, uc, vc, u, v, color) 序列。
 
     omega_deg_s > 0 表示屏幕上顺时针（图像 v 向下时 theta 增大）；
@@ -44,8 +44,8 @@ def stream(omega_deg_s, seconds, dir_sign=1, jitter_px=0.2, offset=(0.0, 0.0),
     n = int(round(seconds * fps))
     omega = math.radians(omega_deg_s)
     for k in range(n):
-        t = T0 + k / fps
-        theta = omega * (t - T0)
+        t = t0 + k / fps
+        theta = omega * (t - t0)
         # 盘心：慢漂移（正弦，幅度 drift_px）+ 整块平移 offset
         dx = drift_px * math.sin(2 * math.pi * drift_hz * (t - T0))
         uc = CENTER[0] + offset[0] + dx
@@ -256,6 +256,35 @@ def main():
     ok &= check("switch_clears_window", tk.samples <= 8, "samples=%d" % tk.samples)
     ok &= check("switch_keeps_direction_after", tk.direction() == dt.CW,
                 "dir=%s" % tk.direction())
+
+    # ---------------------------------------------------------------- 13 B 锁存一次不覆盖
+    # 车体移动会污染块心绝对位移（B 路径）；锁存过一次之后不许被反向伪方向覆盖
+    tk = dt.TurntableTracker()
+    run_free(tk, free_stream(+6.0, 0.5))
+    ok &= check("free_latch_first", tk.direction() == dt.CW, "dir=%s" % tk.direction())
+
+    out = run_free(tk, free_stream(-6.0, 0.6, t0=T0 + 1.5))
+    dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_no_overwrite", dirs == {dt.CW},
+                "dirs=%s（车动伪方向不应覆盖已锁存方向）" % sorted(dirs))
+
+    # A 路径（相对盘心）免疫平移，允许改写
+    tk = dt.TurntableTracker()
+    run(tk, stream(360.0 / 6.0, 0.5))
+    ok &= check("center_latch_first", tk.direction() == dt.CW, "dir=%s" % tk.direction())
+    run(tk, stream(-360.0 / 6.0, 0.6, t0=T0 + 1.5))
+    ok &= check("center_may_overwrite", tk.direction() == dt.CCW,
+                "dir=%s（A 路径应能改写）" % tk.direction())
+
+    # TTL 过期后 B 允许重新锁存（记忆视为空）
+    tk = dt.TurntableTracker(dir_ttl_s=1.0)
+    run_free(tk, free_stream(+6.0, 0.5))
+    out = []
+    for t, u, v, c in free_stream(-6.0, 0.6, t0=T0 + 1.5):
+        rot, d, conf = tk.update_no_center(t, u, v, color=c, now=t + 2.0)  # now 已超 TTL
+        out.append((t, rot, d, conf))
+    dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_relatch_after_ttl", dirs == {dt.CCW}, "dirs=%s" % sorted(dirs))
 
     print("\n=== %s ===" % ("全部通过" if ok else "有失败项"))
     return 0 if ok else 1
