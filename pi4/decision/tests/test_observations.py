@@ -37,6 +37,15 @@ def test_parse_each_kind():
     k, t, f = obs.parse_obs_line("lost 5.0 ring")
     check("lost 解析", k == "lost" and f == {"what": "ring"})
 
+    k, t, f = obs.parse_obs_line("turntable 6.0 1 cw 0.9")
+    check("turntable 解析（PR#38 格式）", k == "turntable" and t == 6.0
+          and f == {"rot": 1, "dir": "cw", "conf": 0.9}, f)
+
+    check("rot=1+dir=na 拒收", obs.parse_obs_line("turntable 6.0 1 na 0.9")
+          == (None, None, None))
+    check("rot=2 拒收", obs.parse_obs_line("turntable 6.0 2 cw 0.9")
+          == (None, None, None))
+
 
 def test_bad_lines():
     check("空行", obs.parse_obs_line("") == (None, None, None))

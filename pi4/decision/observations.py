@@ -5,7 +5,7 @@
 决策层不直接读像素，它消费视觉进程广播的"观测行"。本文件只负责把一行文本
 解析成结构化数据 (kind, t, fields)，是决策层最前端的输入接缝。
 
-行格式与 pi4/vision/detect/obs_client.py、C++ include/vision/obs.h 逐字节一致：
+行格式与 pi4/vision/detect/obs_client.py、C++ include/motion/obs.h 逐字节一致：
 
     disk     <t> <dx> <dy> <conf>
     block    <t> <color> <dx> <dy> <conf>          color: 1红 2黄 3蓝 4绿 5黑 6浅蓝
@@ -14,8 +14,8 @@
     qr       <t> <text>
     lost     <t> <what>
     grasp    <t> <x_mm> <y_mm> <z_mm> <du_px> <dv_px> <conf>   # 相机系 mm
-    turntable <t> <direction> <conf>   # 暂定格式，待视觉侧冻结（PR #38 / zch 对齐）
-                                       # direction: cw / ccw / static
+    turntable <t> <0|1> <cw|ccw|na> <conf>   # 与 PR #38 视觉侧格式一致（已冻结）
+                                       # rot: 0=静止 1=转动；dir: na=从未判出方向
 
 纪律（与 obs_client 约定一致）：
     * t = 发送端单调秒（time.monotonic），t >= 0
@@ -38,9 +38,9 @@ FIELDS = {
     "qr": ("text",),
     "lost": ("what",),
     "grasp": ("x_mm", "y_mm", "z_mm", "du_px", "dv_px", "conf"),
-    # turntable 为决策层提出的暂定格式（方向 + 置信度），视觉侧确认后冻结；
-    # 若行格式变化，同步改这里与 main.py 的字段映射。
-    "turntable": ("direction", "conf"),
+    # turntable 格式已按视觉侧 PR #38 冻结：rot u8(0|1) + dir(cw/ccw/na) + conf。
+    # rot=1 时 dir 不得为 na（转动却说不知道方向 = 自相矛盾，视觉侧按坏行处理）。
+    "turntable": ("rot", "dir", "conf"),
 }
 
 
@@ -80,9 +80,9 @@ def parse_obs_line(line):
 
     fields = {}
     for name, raw in zip(names, parts[2:]):
-        if name in ("text", "what", "station", "direction"):
+        if name in ("text", "what", "station", "dir"):
             fields[name] = raw                       # 文本字段原样保留
-        elif name in ("color", "idx", "id"):
+        elif name in ("color", "idx", "id", "rot"):
             # 整数字段：必须是整数，且不能是 1.5 这种伪装整数
             try:
                 iv = int(raw)
@@ -99,6 +99,13 @@ def parse_obs_line(line):
 
     if "conf" in fields:
         if not (0.0 <= fields["conf"] <= 1.0):
+            return None, None, None
+    # turntable 语义约束（PR #38）：rot∈{0,1}；rot=1 时必须有方向，
+    # 转动却说 na = 自相矛盾
+    if kind == "turntable":
+        if fields["rot"] not in (0, 1):
+            return None, None, None
+        if fields["rot"] == 1 and fields["dir"] == "na":
             return None, None, None
     return kind, t, fields
 

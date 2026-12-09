@@ -120,7 +120,9 @@ class DecisionMain:
             s.ring_idx = ring[1]["idx"]
         tt = self.latest.get("turntable")
         if tt:
-            s.turntable_direction = tt[1]["direction"]
+            # 只把确定的方向喂引擎；na（从未判出）不当作方向（PR #38 格式）
+            d = tt[1]["dir"]
+            s.turntable_direction = d if d in ("cw", "ccw") else None
         s.pose_arrived = self.status["arrived"]
         s.f407_state = self.status["f407"]
         s.start_signal = self.status["start"]
@@ -295,7 +297,7 @@ class DecisionMain:
 DEMO_OBS_SCRIPT = [
     (0.0, "qr 1.0 452+321+254+312"),
     (0.0, "block 2.0 4 1 1 0.9"),
-    (0.0, "turntable 3.0 cw 0.9"),
+    (0.0, "turntable 3.0 1 cw 0.9"),
     (0.0, "ring 4.0 c 2 1 1 0.9"),
     (0.6, "block 5.0 5 1 1 0.9"),
     (3.0, "block 6.0 2 1 1 0.9"),

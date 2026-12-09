@@ -52,7 +52,7 @@ def test_snapshot_mapping():
     dm.handle_obs_line("qr 1.0 452+321+254+312")
     dm.handle_obs_line("block 2.0 4 1 1 0.9")
     dm.handle_obs_line("ring 3.0 c 2 1 1 0.9")
-    dm.handle_obs_line("turntable 4.0 cw 0.9")
+    dm.handle_obs_line("turntable 4.0 1 cw 0.9")
     dm.handle_status_line("f407 READY")
     dm.handle_status_line("start")
     dm.handle_status_line("arrived 1")
