@@ -78,6 +78,11 @@ add_executable(motion_test_cmd tests/test_motion_cmd.cpp)
 target_link_libraries(motion_test_cmd PRIVATE motion_core)
 target_compile_options(motion_test_cmd PRIVATE -Wall -Wextra)
 
+# 伺服外环 + 地标校正（issue #35 纯逻辑缺口，纯函数无硬件）
+add_executable(motion_test_motion tests/test_motion.cpp)
+target_link_libraries(motion_test_motion PRIVATE motion_core)
+target_compile_options(motion_test_motion PRIVATE -Wall -Wextra)
+
 # Run from the source directory because map tests use config/map_field.yaml.
 add_test(NAME base COMMAND motion_test)
 add_test(NAME m1 COMMAND motion_test_m1)
@@ -86,6 +91,7 @@ add_test(NAME evlog COMMAND motion_test_evlog)
 add_test(NAME servo COMMAND motion_test_servo)
 add_test(NAME obs_node COMMAND motion_test_obs_node)
 add_test(NAME motion_cmd COMMAND motion_test_cmd)
+add_test(NAME motion COMMAND motion_test_motion)
 
 # 观测行 fixture 的 C++ 侧：与 Python test_calib_intr/test_obs_lines 读同一份向量，
 # 保证 grasp/turntable 的字段格式两端不漂（PR #38）
@@ -95,7 +101,7 @@ target_compile_options(motion_test_obs_fixture PRIVATE -Wall -Wextra)
 target_compile_definitions(motion_test_obs_fixture PRIVATE
     OBS_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../vision/detect/tests/fixtures/obs_lines.txt")
 add_test(NAME obs_fixture COMMAND motion_test_obs_fixture)
-set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd obs_fixture
+set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd motion obs_fixture
     PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # ================================================================
