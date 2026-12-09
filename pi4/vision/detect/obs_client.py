@@ -342,7 +342,8 @@ def live_loop(args, sender):
     # 单张图只有一帧，没有"多帧投票"可言：直接采用
     voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
     # 转盘转/停 + 方向：跨帧状态机，静止时保留最近方向（见 detect_turntable.py）
-    tracker = detect_turntable.TurntableTracker(dir_sign=args.turntable_dir_sign)
+    tracker = detect_turntable.TurntableTracker(
+        dir_sign=args.turntable_dir_sign, free_sign=args.turntable_free_sign)
     last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp", "turntable")}
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
@@ -405,16 +406,20 @@ def live_loop(args, sender):
                         last_seen["grasp"] = t
 
                 if "turntable" in sources:
-                    # 判向要盘心 + 同一目标的块心；缺一个就判不了（发 lost，等心跳兜底）
-                    blk = None
-                    if blocks_now:
-                        # 视场通常只覆盖近点一块；多块时取置信度最高的那块
-                        blk = max(blocks_now, key=lambda b: b.conf)
-                    if (disk_now is None or disk_now.conf < args.conf_min) or blk is None:
+                    # 视场通常只覆盖近点一块；多块时取置信度最高的那块
+                    blk = max(blocks_now, key=lambda b: b.conf) if blocks_now else None
+                    if blk is None:
                         tracker.lost(t)
                     else:
-                        rot, tdir, tconf = tracker.update(
-                            t, disk_now.u, disk_now.v, blk.u, blk.v, color=blk.cid)
+                        if disk_now is not None and disk_now.conf >= args.conf_min:
+                            # A 路径：块心相对盘心（块与盘心一起动，免疫车体平移）
+                            rot, tdir, tconf = tracker.update(
+                                t, disk_now.u, disk_now.v, blk.u, blk.v, color=blk.cid)
+                        else:
+                            # B 路径（降级）：盘心不可用，只用块心横向移动判向。
+                            # 前提是判向期间车停稳——阶段一本来就在近点等待。
+                            rot, tdir, tconf = tracker.update_no_center(
+                                t, blk.u, blk.v, color=blk.cid)
                         if tconf > 0.0:
                             sender.send(fmt_turntable(t, rot, tdir, tconf))
                             last_seen["turntable"] = t
@@ -528,6 +533,9 @@ def main():
     ap.add_argument("--turntable-dir-sign", type=int, default=1, choices=[1, -1],
                     help="转盘方向符号：+1=屏幕顺时针即 cw（俯视相机）；"
                          "相机装反/画面镜像时改 -1（不改协议）")
+    ap.add_argument("--turntable-free-sign", type=int, default=1, choices=[1, -1],
+                    help="盘心不可用时的降级方向符号：+1=块心向 +u 移动即 cw；"
+                         "按实车标定（前提：判向期间车停稳）")
     ap.add_argument("--ring-diameters", default="53,58,65,75,85,95",
                     help="标称环外径 mm（逗号分隔，序=环号 1..N）；off=按检出顺序排名")
     ap.add_argument("--diameters-tol", type=float, default=2.5,

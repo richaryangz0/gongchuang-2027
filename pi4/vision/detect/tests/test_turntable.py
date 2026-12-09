@@ -13,6 +13,9 @@
     8. dir_sign=-1            -> 方向整体翻转（相机装反的标定口）
     9. 停转后                 -> rot=0，但方向记忆保留；超 TTL 降级 na
    10. 样本不足               -> conf=0
+   11. 参数校验               -> 非法构造参数抛 ValueError
+   12. B 路径（无盘心降级）    -> 块心横向移动判向、free_sign 翻转、
+                                 纵向位移不算证据、静止不误报、切路径保方向记忆
 
 用法：python3 tests/test_turntable.py   （PASS/FAIL 逐项打印，全过返回 0）
 """
@@ -73,6 +76,29 @@ def first_decision(out):
         if rot == 1 and conf > 0:
             return t
     return None
+
+
+def free_stream(du_per_frame, seconds, dv_per_frame=0.0, jitter_px=0.2,
+                color=1, t0=T0, fps=FPS):
+    """B 路径用：只给块心绝对位置，没有盘心。du>0 = 块心向 +u 移动。"""
+    n = int(round(seconds * fps))
+    u, v = CENTER[0], CENTER[1]
+    for k in range(n):
+        t = t0 + k / fps
+        u += du_per_frame
+        v += dv_per_frame
+        jx = jitter_px * math.sin(12.9898 * k)
+        jy = jitter_px * math.cos(78.233 * k)
+        yield t, u + jx, v + jy, color
+
+
+def run_free(tracker, frames):
+    """喂 B 路径（无盘心），返回 [(t, rot, dir, conf), ...]。"""
+    out = []
+    for t, u, v, c in frames:
+        rot, d, conf = tracker.update_no_center(t, u, v, color=c)
+        out.append((t, rot, d, conf))
+    return out
 
 
 def check(name, cond, detail=""):
@@ -181,12 +207,55 @@ def main():
     bad_params = 0
     for kwargs in ({"window_s": 0}, {"min_frames": 1}, {"move_px": 0},
                    {"jump_px": 1.0, "move_px": 2.0}, {"dir_sign": 0},
-                   {"dir_ttl_s": 0}, {"agree_min": 0.0}):
+                   {"free_sign": 0}, {"dir_ttl_s": 0}, {"agree_min": 0.0}):
         try:
             dt.TurntableTracker(**kwargs)
         except ValueError:
             bad_params += 1
-    ok &= check("invalid_params_raise", bad_params == 7, "%d/7" % bad_params)
+    ok &= check("invalid_params_raise", bad_params == 8, "%d/8" % bad_params)
+
+    # ---------------------------------------------------------------- 12 B 路径
+    # 盘心不可用时的降级：只看块心横向移动（前提：车停稳）
+    tk = dt.TurntableTracker()
+    out = run_free(tk, free_stream(+6.0, 1.0))
+    dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    t_first = first_decision(out)
+    ok &= check("free_cw_direction", dirs == {dt.CW}, "dirs=%s" % sorted(dirs))
+    ok &= check("free_cw_latency", t_first is not None and (t_first - T0) <= 0.3,
+                "首个结论 %.3f s" % ((t_first - T0) if t_first else -1))
+    ok &= check("free_mode_reported", tk.mode == dt.MODE_FREE, "mode=%s" % tk.mode)
+
+    tk = dt.TurntableTracker()
+    out = run_free(tk, free_stream(-6.0, 1.0))
+    dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_ccw_direction", dirs == {dt.CCW}, "dirs=%s" % sorted(dirs))
+
+    tk = dt.TurntableTracker(free_sign=-1)
+    out = run_free(tk, free_stream(+6.0, 1.0))
+    dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_sign_flips", dirs == {dt.CCW}, "dirs=%s" % sorted(dirs))
+
+    # 纵向为主的位移不算方向证据（相机俯仰/换块，不是转盘切向）
+    tk = dt.TurntableTracker()
+    out = run_free(tk, free_stream(0.0, 1.0, dv_per_frame=+6.0))
+    bad = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_vertical_not_direction", not bad, "误报: %s" % sorted(bad) if bad else "无")
+
+    # 静止 + 抖动：不误报
+    tk = dt.TurntableTracker()
+    out = run_free(tk, free_stream(0.0, 1.0))
+    bad = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
+    ok &= check("free_still_no_direction", not bad, "误报: %s" % sorted(bad) if bad else "无")
+
+    # 切路径清窗口但保方向记忆
+    tk = dt.TurntableTracker()
+    run(tk, stream(360.0 / 6.0, 0.6))            # 先走 A 路径判出 cw
+    ok &= check("switch_keeps_direction_before", tk.direction() == dt.CW,
+                "dir=%s" % tk.direction())
+    run_free(tk, free_stream(0.0, 0.2, t0=T0 + 1.0))   # 切到 B 路径（静止，时间接续）
+    ok &= check("switch_clears_window", tk.samples <= 8, "samples=%d" % tk.samples)
+    ok &= check("switch_keeps_direction_after", tk.direction() == dt.CW,
+                "dir=%s" % tk.direction())
 
     print("\n=== %s ===" % ("全部通过" if ok else "有失败项"))
     return 0 if ok else 1
