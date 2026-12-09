@@ -61,3 +61,32 @@ def show_stats(task_code, picked, placed):
     """屏幕显示：任务码原文 + 抓取正确数 + 放置正确数。"""
     return Command(KIND_SHOW_STATS, {
         "task_code": task_code, "picked": int(picked), "placed": int(placed)})
+
+
+# ---------------------------------------------------------------- 序列化
+# 决策层 → 运动解算的指令行格式（TCP 文本行，唯一序列化实现）：
+#     nav <t> <x> <y> <theta>        目标位姿，世界系 m / rad
+#     align <t> <du> <dv>            视觉伺服对准，像素偏差 px
+#     pick <t> <target>              抓取，target 为目标描述（颜色编号）
+#     place <t> <station> <ring>     放置，station=rough|temp，ring 为环号/目标
+#     show_stats <t> <task_code> <picked> <placed>   屏幕显示
+# t = 决策层发送时刻（time.monotonic 秒）。C++ 侧解析以这里为准，冻结进接口契约前
+# 标「暂定」。
+
+
+def fmt_cmd(cmd, t):
+    """Command → 一行文本（发往运动解算）。未知 kind 抛 ValueError。"""
+    p = cmd.payload
+    k = cmd.kind
+    if k == KIND_NAV:
+        return "nav %.3f %.3f %.3f %.3f" % (t, p["x"], p["y"], p["theta"])
+    if k == KIND_ALIGN:
+        return "align %.3f %.2f %.2f" % (t, p["du"], p["dv"])
+    if k == KIND_PICK:
+        return "pick %.3f %s" % (t, p["target"])
+    if k == KIND_PLACE:
+        return "place %.3f %s %s" % (t, p["station"], p["ring"])
+    if k == KIND_SHOW_STATS:
+        return "show_stats %.3f %s %d %d" % (
+            t, p["task_code"], p["picked"], p["placed"])
+    raise ValueError("未知指令类型 %r" % k)

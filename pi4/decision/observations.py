@@ -14,6 +14,8 @@
     qr       <t> <text>
     lost     <t> <what>
     grasp    <t> <x_mm> <y_mm> <z_mm> <du_px> <dv_px> <conf>   # 相机系 mm
+    turntable <t> <direction> <conf>   # 暂定格式，待视觉侧冻结（PR #38 / zch 对齐）
+                                       # direction: cw / ccw / static
 
 纪律（与 obs_client 约定一致）：
     * t = 发送端单调秒（time.monotonic），t >= 0
@@ -36,7 +38,9 @@ FIELDS = {
     "qr": ("text",),
     "lost": ("what",),
     "grasp": ("x_mm", "y_mm", "z_mm", "du_px", "dv_px", "conf"),
-    # turntable 待视觉侧定行格式（语义：static/moving + direction cw/ccw）
+    # turntable 为决策层提出的暂定格式（方向 + 置信度），视觉侧确认后冻结；
+    # 若行格式变化，同步改这里与 main.py 的字段映射。
+    "turntable": ("direction", "conf"),
 }
 
 
@@ -76,7 +80,7 @@ def parse_obs_line(line):
 
     fields = {}
     for name, raw in zip(names, parts[2:]):
-        if name in ("text", "what", "station"):
+        if name in ("text", "what", "station", "direction"):
             fields[name] = raw                       # 文本字段原样保留
         elif name in ("color", "idx", "id"):
             # 整数字段：必须是整数，且不能是 1.5 这种伪装整数

@@ -122,8 +122,9 @@ class DecisionEngine:
                 d = pm.on_predicted_result(snap.grasp_found)
                 if d == "chase":
                     cmds.append(C.align(0.0, 0.0))   # 占位：按方向追下一位置
-                elif d in ("next", "done"):
-                    cmds.append(C.pick(pm.current_target()))  # 占位：抓当前目标
+                elif d == "next":
+                    cmds.append(C.pick(pm.current_target()))  # 占位：抓下一个目标
+                # d == "done"：本批抓满，下面 pm.full() 统一转 NAV_ROUGH，不再发 pick
 
         if pm.full():
             self.state = State.NAV_ROUGH
