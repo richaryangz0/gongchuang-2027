@@ -55,6 +55,30 @@ static void diag_line(void) {
     diag_str("\r\n");
 }
 
+/* 把 u32/i32 转成十进制字符串写入缓冲区（返回写后的指针）。
+ * 供各测试 main 拼 CDC 文本上报行用；不依赖 printf/浮点，裸机安全。 */
+static char *put_u32(char *p, uint32_t v) {
+    char t[10];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    while (n)
+        *p++ = t[--n];
+    return p;
+}
+static char *put_i32(char *p, int32_t v) {
+    uint32_t u;
+    if (v < 0) {
+        *p++ = '-';
+        u = (uint32_t)(-(int64_t)v);
+    } else {
+        u = (uint32_t)v;
+    }
+    return put_u32(p, u);
+}
+
 #if BOARD_USB_TEST == 1
 int main(void) {
     RCC_ClocksTypeDef c;
@@ -253,6 +277,176 @@ int main(void) {
         if ((uint32_t)(board_micros() - last) >= 1000000u) {
             last = board_micros();
             diag_line();
+        }
+    }
+}
+#elif BOARD_USB_TEST == 4
+/* ---------------------------------------------------------------------------
+ * 编码器测试（ENC1=TIM3 PB4/PB5，Z=PD0；ENC2=TIM5 PA0/PA1，Z=PC1）：
+ * 纯输入测试，不跑安全核心/上电时序/CAN/舵机/IMU。
+ *   CDC 每 200ms 上报两行（一路编码器一行）：
+ *     e1 raw=<原始计数> d=<本拍增量> tot=<累计计数> z=<Z相计数> um=<换算里程微米>
+ *   CDC 指令：r → 累计清零（以当前计数为基准重新起算）。
+ * 手转编码器轴验证要点：
+ *   1) raw 随转动增减，来回转动后 tot 能回到原值（正交计数无丢步）；
+ *   2) 转一整圈 tot 变化 ≈ ±4096（1024 线 × 四倍频口径）；
+ *   3) Z 相每整转 +1（EXTI 下降沿触发，极性未标定，反转时应仍约等于圈数）；
+ *   4) 正方向符号由接线决定，此处不做人为翻转，标定后再写死。
+ * 报告间隔 200ms：手转最慢也在每拍数千 counts 量级，TIM3 16 位（65536）
+ * 不会在两拍之间回绕超过一圈，Core 层解回绕逻辑成立。
+ * ------------------------------------------------------------------------- */
+#include "encoder.h"
+
+extern int vcp_rx_byte(uint8_t *b);
+extern void vcp_tx_str(const char *s);
+
+/* 读一路编码器、推进 Core 层累计，并拼一行报告。raw 只读一次，
+ * 保证打印的 raw 与参与增量计算的 raw 是同一个值。 */
+static char *enc_report(char *p, const char *tag, Encoder *e, int index) {
+    uint32_t raw = board_encoder_raw(index);
+    int32_t d = encoder_update(e, raw);
+    const char *s;
+    for (s = tag; *s; s++)
+        *p++ = *s;
+    *p++ = ' ';
+    memcpy(p, "raw=", 4u);
+    p += 4;
+    p = put_u32(p, raw);
+    memcpy(p, " d=", 3u);
+    p += 3;
+    p = put_i32(p, d);
+    memcpy(p, " tot=", 5u);
+    p += 5;
+    p = put_i32(p, e->total);
+    memcpy(p, " z=", 3u);
+    p += 3;
+    p = put_u32(p, board_encoder_z(index));
+    memcpy(p, " um=", 4u);
+    p += 4;
+    /* 里程理论上可超 int32（约 2.1km），台架手转场景远达不到，直接截断打印 */
+    p = put_i32(p, (int32_t)encoder_distance_um(e));
+    return p;
+}
+
+int main(void) {
+    Encoder e1, e2;
+    uint8_t byte;
+    char line[96];
+    char *p;
+    uint32_t last = 0;
+    board_init();
+    board_encoder_init();
+    board_usb_init();
+    diag_line(); /* 上电打一次 USART1 时钟诊断：sysclk=168000000 才说明时基正确 */
+    encoder_init(&e1, board_encoder_raw(0), board_encoder_mask(0));
+    encoder_init(&e2, board_encoder_raw(1), board_encoder_mask(1));
+    vcp_tx_str("\r\nenc-test: r = reset\r\n");
+    for (;;) {
+        board_watchdog_feed();
+        while (vcp_rx_byte(&byte)) {
+            if ((byte | 0x20) == 'r') {
+                encoder_init(&e1, board_encoder_raw(0), board_encoder_mask(0));
+                encoder_init(&e2, board_encoder_raw(1), board_encoder_mask(1));
+                vcp_tx_str("ok rst\r\n");
+            }
+        }
+        if ((uint32_t)(board_micros() - last) >= 200000u) {
+            last = board_micros();
+            p = line;
+            p = enc_report(p, "e1", &e1, 0);
+            *p++ = '\r';
+            *p++ = '\n';
+            *p = 0;
+            vcp_tx_str(line);
+            p = line;
+            p = enc_report(p, "e2", &e2, 1);
+            *p++ = '\r';
+            *p++ = '\n';
+            *p = 0;
+            vcp_tx_str(line);
+        }
+    }
+}
+#elif BOARD_USB_TEST == 5
+/* ---------------------------------------------------------------------------
+ * IMU 测试（MPU6050，硬件 I2C1：PB6=SCL / PB7=SDA，AD0 下拉 → 地址 0x68）：
+ * 纯输入测试，不跑安全核心/CAN/舵机/编码器。直接初始化 I2C1，不依赖
+ * BOARD_IMU_ENABLE（那是正式固件里"是否采样并上传 IMU 帧"的开关）。
+ *   CDC 每 200ms 上报一行（imu.valid 有效才发）：
+ *     imu g=<gx>,<gy>,<gz> a=<ax>,<ay>,<az> t=<temp> seq=<seq>
+ *   g = 角速度（°/s ×100 定点，1234 = 12.34°/s）；量程 ±500°/s
+ *   a = 加速度（mg，1g=1000；静止平放 z 轴 ≈ ±1000 即重力 ±1g）
+ *   t = 温度（°C ×10，251 = 25.1°C）
+ *   seq = 采样序号（内部 5ms 采一次，200ms 上报一次所以会跳号，正常）
+ * 手拿模块验证：
+ *   1) 静止：g 三轴接近 0（零点漂移 <1°/s 正常）；
+ *   2) 绕某轴转：对应 g 轴明显变化；
+ *   3) 静止平放：a 的 z 轴 ≈ ±1000，x/y 接近 0；
+ *   4) 温度接近室温。
+ * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/340 + 36.53。
+ * 初始化失败（I2C 无 ACK / WHO_AM_I≠0x68）时每秒打一次 imu fault，不上报。
+ * ------------------------------------------------------------------------- */
+#include "mpu6050.h"
+
+extern int vcp_rx_byte(uint8_t *b);
+extern void vcp_tx_str(const char *s);
+
+/* 角速度 °/s ×100 = raw×200/131（°/s = raw/65.5，×100 保留两位）。 */
+static int32_t gyro_cds(int16_t raw) { return (int32_t)raw * 200 / 131; }
+/* 加速度 mg = raw×125/1024（g = raw/8192，×1000 得 mg）。 */
+static int32_t accel_mg(int16_t raw) { return (int32_t)raw * 125 / 1024; }
+/* 温度 °C ×10 = raw×10/340 + 365（°C = raw/340 + 36.53）。 */
+static int32_t temp_x10(int16_t raw) { return (int32_t)raw * 10 / 340 + 365; }
+
+static char *imu_report(char *p, const MPU6050 *m) {
+    int i;
+    memcpy(p, "imu g=", 6u);
+    p += 6;
+    for (i = 0; i < 3; i++) {
+        if (i)
+            *p++ = ',';
+        p = put_i32(p, gyro_cds(m->gyro[i]));
+    }
+    memcpy(p, " a=", 3u);
+    p += 3;
+    for (i = 0; i < 3; i++) {
+        if (i)
+            *p++ = ',';
+        p = put_i32(p, accel_mg(m->accel[i]));
+    }
+    memcpy(p, " t=", 3u);
+    p += 3;
+    p = put_i32(p, temp_x10(m->temperature));
+    memcpy(p, " seq=", 5u);
+    p += 5;
+    p = put_u32(p, m->seq);
+    return p;
+}
+
+int main(void) {
+    MPU6050 imu;
+    char line[80];
+    char *p;
+    uint32_t last_rpt = 0, last_fault = 0;
+    board_init();
+    board_usb_init();
+    mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
+    diag_line();
+    vcp_tx_str("\r\nimu-test: report per 200ms\r\n");
+    for (;;) {
+        board_watchdog_feed();
+        mpu6050_tick(&imu, board_micros());
+        if (imu.valid && (uint32_t)(board_micros() - last_rpt) >= 200000u) {
+            last_rpt = board_micros();
+            p = imu_report(line, &imu);
+            *p++ = '\r';
+            *p++ = '\n';
+            *p = 0;
+            vcp_tx_str(line);
+        }
+        if (imu.errors && (uint32_t)(board_micros() - last_fault) >= 1000000u) {
+            last_fault = board_micros();
+            vcp_tx_str("imu fault\r\n");
         }
     }
 }
