@@ -84,6 +84,26 @@
 #define BOARD_SERVO3_AF      GPIO_AF_TIM2
 #define BOARD_SERVO3_CHANNEL TIM_Channel_3
 
+/* ---- 蓝牙（HC-05 V3，USART2 PA2=TX / PA3=RX + PC0=EN 使能）----
+ * 2026-12-07 冻结（见 引脚使用表.md）：急停/遥控附加通道。
+ * HC-05 V3（固件 3.0-8）实测仅支持基础 AT 指令（AT/RESET/VERSION/ORGL/ADDR/NAME/
+ * UART/CMODE/BIND/RMAAD/STATE/DISC，见 docs 蓝牙指令实测记录），用作透明串口从机；
+ * 主从搜索类指令（INQ/LINK/INIT 等）全部不支持，配对码设置无效（保持默认 1234）。
+ * PC0 接模块 EN(KEY) 脚：高 = AT 命令模式，低/悬空 = 常规透传模式（从机，被动连接）。
+ * 模块复位/断电时 EN 脚随 MCU 复位浮空 → 常规模式，默认安全。
+ * 工作波特率默认 9600（V3 出厂值）；进 AT 模式时经典模块锁 38400，测试固件可在线切换。 */
+#ifndef BOARD_BT_ENABLE
+#define BOARD_BT_ENABLE 1 /* 正式固件默认初始化蓝牙接口；协议未接入前主循环不消费 */
+#endif
+#ifndef BOARD_BT_BAUD
+#define BOARD_BT_BAUD 9600
+#endif
+#define BOARD_BT_PORT      GPIOA
+#define BOARD_BT_PINS      (GPIO_Pin_2 | GPIO_Pin_3)
+#define BOARD_BT_AF        GPIO_AF_USART2
+#define BOARD_BT_EN_PORT   GPIOC
+#define BOARD_BT_EN_PIN    GPIO_Pin_0
+
 /* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
  * 开关分两层：
  *   BOARD_USB_ENABLE —— 编译 USB CDC 驱动并作为正式主链路（默认 1）。
@@ -104,6 +124,9 @@
 #endif
 #if BOARD_USB_TEST == 2 && !BOARD_SERVO_ENABLE
 #error "BOARD_USB_TEST=2 (servo command test) requires BOARD_SERVO_ENABLE=1"
+#endif
+#if BOARD_USB_TEST == 3 && !BOARD_BT_ENABLE
+#error "BOARD_USB_TEST=3 (bluetooth test) requires BOARD_BT_ENABLE=1"
 #endif
 
 /* ---- 初始化与系统 ---- */
@@ -147,6 +170,25 @@ void board_servo_set_counts(int channel, unsigned counts);
 /* ---- IMU（硬件 I2C1）---- */
 /* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
+
+#if BOARD_BT_ENABLE
+/* ---- 蓝牙（HC-05 V3，USART2 + PC0=EN）---- */
+/* 初始化 USART2（9600-8-N-1，RXNE 中断 + 环形缓冲）与 PC0 使能脚（默认低=常规模式），
+ * board_init 之后调用。 */
+void board_bluetooth_init(void);
+/* 从蓝牙接收环取一个字节。返回 1=取到，0=空。 */
+int board_bt_rx_byte(uint8_t *byte);
+/* 取走并清零蓝牙接收故障标志（溢出/帧错误），返回值为故障计数。 */
+unsigned board_bt_take_rx_fault(void);
+/* 阻塞发送 len 字节给蓝牙模块（9600 下约 1ms/字节）。 */
+void board_bt_tx_bytes(const char *data, unsigned len);
+/* 阻塞发送以 0 结尾的字符串给蓝牙模块。 */
+void board_bt_tx_str(const char *s);
+/* 控制模块 EN 脚：1=高（AT 命令模式），0=低（常规透传模式）。 */
+void board_bt_set_en(int high);
+/* 在线切换 USART2 波特率（9600/38400/115200），收发参数保持 8-N-1。 */
+void board_bt_set_baud(uint32_t baud);
+#endif
 
 #if BOARD_USB_ENABLE
 /* ---- USB CDC（Pi↔F407 主数据链路）---- */

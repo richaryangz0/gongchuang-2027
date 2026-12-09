@@ -169,6 +169,93 @@ int main(void) {
         }
     }
 }
+#elif BOARD_USB_TEST == 3
+/* ---------------------------------------------------------------------------
+ * 蓝牙测试（HC-05 V3，USART2 PA2/PA3 + PC0=EN，模拟调试台）：
+ *   对端：手机/电脑蓝牙串口 ↔ 模块 ↔ 407；PC 经 USB CDC 控制台操作。
+ *   CDC 文本行指令（\n 或 \r 结尾）：
+ *     at <指令>       → 给模块发 AT 指令（自动补 \r\n），如 at AT+NAME?
+ *     en1 / en0       → PC0 拉高/拉低（EN：高=AT 命令模式，低=常规透传模式）
+ *     baud96 / baud38 / baud115 → USART2 波特率切 9600/38400/115200
+ *                       （V3 出厂 9600；经典模块 AT 模式锁 38400，两种都试）
+ *     其余任意文本    → 原样发进蓝牙（透传给对端）
+ *   蓝牙收到的每个字节：原样回发对端（回环验证）+ 转发到 CDC 控制台；
+ *   接收故障（溢出/帧错误）在控制台报 bt fault。
+ * 安全口径：蓝牙是附加通道，本测试不触碰舵机/电机路径；EN 默认低=常规模式。
+ * ------------------------------------------------------------------------- */
+extern int vcp_rx_byte(uint8_t *b);
+extern void vcp_tx_str(const char *s);
+
+int main(void) {
+    char line[32];
+    unsigned len = 0;
+    uint8_t byte;
+    char echo[33];
+    unsigned echo_len = 0;
+    uint32_t last = 0;
+    board_init();
+    board_bluetooth_init();
+    board_usb_init();
+    diag_str("\r\nbt-test: at <cmd> / en0,en1 / baud96,baud38,baud115 / other text -> BT\r\n");
+    for (;;) {
+        board_watchdog_feed();
+        /* CDC 控制台：逐字节攒行，整行处理。 */
+        while (vcp_rx_byte(&byte)) {
+            if (byte == '\n' || byte == '\r') {
+                if (len) {
+                    line[len] = 0;
+                    if (len >= 3u && (line[0] | 0x20) == 'a' && (line[1] | 0x20) == 't' &&
+                        line[2] == ' ') {
+                        board_bt_tx_str(&line[3]);
+                        board_bt_tx_str("\r\n"); /* AT 指令以回车换行结尾 */
+                    } else if (len == 3 && line[0] == 'e' && line[1] == 'n' &&
+                               (line[2] == '0' || line[2] == '1')) {
+                        board_bt_set_en(line[2] == '1');
+                        vcp_tx_str(line[2] == '1' ? "ok en=1 (AT mode)\r\n"
+                                                  : "ok en=0 (normal mode)\r\n");
+                    } else if (len == 6 && line[0] == 'b' && line[1] == 'a' && line[2] == 'u' &&
+                               line[3] == 'd' && line[4] == '9' && line[5] == '6') {
+                        board_bt_set_baud(9600u);
+                        vcp_tx_str("ok uart=9600\r\n");
+                    } else if (len == 6 && line[0] == 'b' && line[1] == 'a' && line[2] == 'u' &&
+                               line[3] == 'd' && line[4] == '3' && line[5] == '8') {
+                        board_bt_set_baud(38400u);
+                        vcp_tx_str("ok uart=38400\r\n");
+                    } else if (len == 7 && line[0] == 'b' && line[1] == 'a' && line[2] == 'u' &&
+                               line[3] == 'd' && line[4] == '1' && line[5] == '1' &&
+                               line[6] == '5') {
+                        board_bt_set_baud(115200u);
+                        vcp_tx_str("ok uart=115200\r\n");
+                    } else {
+                        board_bt_tx_str(line); /* 透传：原样发给对端 */
+                    }
+                    len = 0;
+                }
+            } else if (len < sizeof(line) - 1u) {
+                line[len++] = (char)byte;
+            } else {
+                len = 0; /* 超长行丢弃 */
+            }
+        }
+        /* 蓝牙回环：收到的字节回发对端并转发 CDC 控制台。 */
+        while (board_bt_rx_byte(&byte)) {
+            board_bt_tx_bytes((const char *)&byte, 1u);
+            if (echo_len < sizeof(echo) - 1u)
+                echo[echo_len++] = (char)byte;
+        }
+        if (echo_len) {
+            echo[echo_len] = 0;
+            vcp_tx_str(echo);
+            echo_len = 0;
+        }
+        if (board_bt_take_rx_fault())
+            vcp_tx_str("bt fault\r\n");
+        if ((uint32_t)(board_micros() - last) >= 1000000u) {
+            last = board_micros();
+            diag_line();
+        }
+    }
+}
 #endif /* BOARD_USB_TEST */
 
 #else /* 正式台架固件 */
@@ -220,6 +307,12 @@ int main(void) {
 #endif
     /* 一起上电：编码器（纯输入）与 IMU 直接初始化，无分阶段上电时序。 */
     board_encoder_init();
+#if BOARD_BT_ENABLE
+    /* 蓝牙（USART2 PA2/PA3 + PC0=EN）：接口已就绪留给上层急停/遥控协议。
+     * 当前主循环不读 board_bt_rx_byte()；模块空闲自发不发送，接收环不会积压。
+     * EN 默认输出低 = 常规透传从机模式（GC407，115200-8-N-1，见引脚使用表）。 */
+    board_bluetooth_init();
+#endif
 #if BOARD_IMU_ENABLE
     mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
 #endif
