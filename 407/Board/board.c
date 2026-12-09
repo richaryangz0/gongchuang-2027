@@ -221,6 +221,108 @@ void board_servo_set_counts(int channel, unsigned counts) {
         TIM_SetCompare3(BOARD_SERVO_TIM, counts);
 }
 #endif
+#if BOARD_BT_ENABLE
+/* ---- 蓝牙 HC-05 V3（USART2 PA2 TX / PA3 RX + PC0=EN）----
+ * 急停/遥控附加通道：模块作透明串口从机，对端（手机/电脑）主动连它。
+ * RX 与 USART1 同套路：RXNE 中断 + 环形缓冲，错误标志只计数不恢复；
+ * TX 阻塞发送，9600 下 1ms/字节，急停/遥控短报文可接受，正式协议若提速再改中断/DMA。
+ * EN 脚（PC0）默认输出低 = 常规透传模式；拉高进 AT 命令模式（V3 动态切换，
+ * 经典模块需 EN 高电平下重新上电，测试固件里用 en1+模块重新上电覆盖这种情况）。 */
+#define BT_RX_SIZE 128u /* 2 的幂；9600 波特率下主循环轮询绰绰有余 */
+static volatile uint16_t bt_rx_head, bt_rx_tail;
+static volatile unsigned bt_rx_fault;
+static uint8_t bt_rx_buffer[BT_RX_SIZE];
+
+void board_bluetooth_init(void) {
+    GPIO_InitTypeDef g;
+    USART_InitTypeDef u;
+    NVIC_InitTypeDef n;
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOC, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE); /* F407：USART2 挂 APB1（F103 亦同） */
+    gpio_af(BOARD_BT_PORT, BOARD_BT_PINS, BOARD_BT_AF, 2, 3);
+    /* PC0 = EN 脚，推挽输出，默认低电平 → 常规透传模式（从机被动可连）。 */
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = BOARD_BT_EN_PIN;
+    g.GPIO_Mode = GPIO_Mode_OUT;
+    g.GPIO_OType = GPIO_OType_PP;
+    g.GPIO_Speed = GPIO_Speed_2MHz;
+    g.GPIO_PuPd = GPIO_PuPd_NOPULL;
+    GPIO_Init(BOARD_BT_EN_PORT, &g);
+    GPIO_ResetBits(BOARD_BT_EN_PORT, BOARD_BT_EN_PIN);
+    USART_StructInit(&u);
+    u.USART_BaudRate = BOARD_BT_BAUD;
+    u.USART_Mode = USART_Mode_Rx | USART_Mode_Tx;
+    USART_Init(USART2, &u);
+    n.NVIC_IRQChannel = USART2_IRQn;
+    n.NVIC_IRQChannelPreemptionPriority = 2; /* 低于日志口 USART1(1)：9600 慢速不抢中断 */
+    n.NVIC_IRQChannelSubPriority = 0;
+    n.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&n);
+    USART_ITConfig(USART2, USART_IT_RXNE, ENABLE);
+    USART_ITConfig(USART2, USART_IT_ERR, ENABLE);
+    USART_Cmd(USART2, ENABLE);
+}
+void USART2_IRQHandler(void) {
+    uint32_t sr = USART2->SR;
+    uint8_t byte;
+    uint16_t next;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
+        byte = (uint8_t)USART2->DR; /* 读 DR 同时清 RXNE 与错误标志 */
+        if (sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
+            bt_rx_fault++;
+            return;
+        }
+        next = (uint16_t)((bt_rx_head + 1u) & (BT_RX_SIZE - 1u));
+        if (next == bt_rx_tail) {
+            bt_rx_fault++;
+            return;
+        }
+        bt_rx_buffer[bt_rx_head] = byte;
+        __DMB();
+        bt_rx_head = next;
+    }
+}
+int board_bt_rx_byte(uint8_t *byte) {
+    if (bt_rx_tail == bt_rx_head)
+        return 0;
+    *byte = bt_rx_buffer[bt_rx_tail];
+    __DMB();
+    bt_rx_tail = (uint16_t)((bt_rx_tail + 1u) & (BT_RX_SIZE - 1u));
+    return 1;
+}
+unsigned board_bt_take_rx_fault(void) {
+    unsigned f = bt_rx_fault;
+    bt_rx_fault = 0;
+    return f;
+}
+void board_bt_tx_bytes(const char *data, unsigned len) {
+    unsigned i;
+    for (i = 0; i < len; i++) {
+        while (!(USART2->SR & USART_SR_TXE)) {
+        }
+        USART2->DR = (uint8_t)data[i];
+    }
+}
+void board_bt_tx_str(const char *s) { board_bt_tx_bytes(s, (unsigned)strlen(s)); }
+void board_bt_set_en(int high) {
+    if (high)
+        GPIO_SetBits(BOARD_BT_EN_PORT, BOARD_BT_EN_PIN);
+    else
+        GPIO_ResetBits(BOARD_BT_EN_PORT, BOARD_BT_EN_PIN);
+}
+void board_bt_set_baud(uint32_t baud) {
+    USART_InitTypeDef u;
+    USART_Cmd(USART2, DISABLE);
+    USART_StructInit(&u);
+    u.USART_BaudRate = baud;
+    u.USART_Mode = USART_Mode_Rx | USART_Mode_Tx;
+    USART_Init(USART2, &u); /* 内部按 APB1 时钟重算 BRR */
+    USART_ITConfig(USART2, USART_IT_RXNE, ENABLE);
+    USART_ITConfig(USART2, USART_IT_ERR, ENABLE);
+    USART_Cmd(USART2, ENABLE);
+}
+#endif /* BOARD_BT_ENABLE */
+
 void board_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;
