@@ -55,6 +55,18 @@ def load_fixture():
     return img
 
 
+def qr_backend_available():
+    """这个 OpenCV 有没有二维码解码后端。
+
+    Ubuntu 22.04 的 python3-opencv 没链 QUIRC：detectAndDecode 永远返回空串，
+    控制台打 "Library QUIRC is not linked. No decoding is performed."。
+    目标基线是 24.04（有后端），22.04 属过渡环境——缺后端时本套测试显式跳过，
+    不要整片红，也不要静默当成通过。
+    """
+    txt, _, _ = cv2.QRCodeDetector().detectAndDecode(load_fixture())
+    return TEXT in (txt or "")
+
+
 def blank(seed=0):
     img = np.full((H, W, 3), 235, np.uint8)
     rng = np.random.default_rng(seed)
@@ -131,6 +143,10 @@ def case_voting():
 
 
 def main():
+    if not qr_backend_available():
+        print("[SKIP] qr_backend  OpenCV %s 没有二维码解码后端（QUIRC 未链接）；"
+              "22.04 的 python3-opencv 属这种情况，跳过不算通过" % cv2.__version__)
+        return 0
     meta = make_meta()
     qr = load_fixture()
     ok = True

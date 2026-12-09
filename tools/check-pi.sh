@@ -19,6 +19,14 @@ python3 "$VISION/tests/test_placement_geom.py"
 python3 "$VISION/tests/test_obs_lines.py"
 python3 "$VISION/tests/test_stop_detect.py"
 python3 "$VISION/tests/test_turntable.py"
+# 检测器合成回归：盘/环/二维码/场地坐标换算
+# （2026-12-09 补：这 6 套此前不在 CI 里，和 test_calib_intr 一样属于"红了没人知道"的风险面）
+python3 "$VISION/tests/test_disk_synthetic.py"
+python3 "$VISION/tests/test_ring_synthetic.py"
+python3 "$VISION/tests/test_ring_ladder.py"
+python3 "$VISION/tests/test_ring_radial.py"
+python3 "$VISION/tests/test_qr_synthetic.py"
+python3 "$VISION/tests/test_geo.py"
 # 内参标定自检：合成图按已知内参渲染 -> 反推必须回到真值。
 # 2026-12-09 前它从未进过 CI，红了两套环境没人发现（见 PR #43）。
 python3 "$VISION/tests/test_calib_intr.py"
