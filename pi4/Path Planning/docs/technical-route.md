@@ -5,7 +5,7 @@
 > **2026-12-07 基线变更（后补）**：系统已统一 **Ubuntu 24.04**（GCC 13 / Python 3.12 / OpenCV 4.6），开发机与目标机同版本。本文正文里的 `22.04`、`OpenCV 4.5.4`、`Python 3.10` 属当时的记录，按历史保留，不再作为现行要求；现行口径见[当前技术基线](../../../docs/当前技术基线.md)。
 
 > 项目：四麦轮底盘 + F407 底层 + 树莓派 5 上层（视觉识别 / 传感器融合 / 路径规划）
-> 当前开发机：Windows 编辑 + WSL2 Ubuntu 22.04 x86_64 运行；目标机：树莓派 5 Ubuntu 22.04 aarch64（尚未持有）。
+> 编写时开发机：Windows 编辑 + WSL2 Ubuntu 22.04 x86_64 运行；目标机：树莓派 5 Ubuntu 22.04 aarch64（尚未持有）。
 > 配套文档：[plan-A-node-architecture.md](plan-A-node-architecture.md)（节点架构详解）、[important-notes.md](important-notes.md)（注意事项清单）
 > 状态：技术路线已讨论定稿（2026-09-16）
 
