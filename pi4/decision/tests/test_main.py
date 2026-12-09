@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""test_main.py -- 决策层薄壳（main.py）单测 + 全链路 E2E 回环测试
+
+跑法: python3 tests/test_main.py
+E2E：假运动解算（回发状态行）+ 真 socket + 假视觉脚本 → 决策层走完两批流程，
+最终断言收到 show_stats、状态机到 SHOW_STATS。纯 localhost，无硬件无相机。
+"""
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import commands as C
+import main as M
+from engine import DecisionEngine, Snapshot
+from match_params import MatchParams
+from states import State
+
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    print("[%s] %s %s" % ("PASS" if cond else "FAIL", name, extra))
+    if not cond:
+        FAIL.append(name)
+
+
+def test_fmt_cmd():
+    t = 1.0
+    check("fmt nav", C.fmt_cmd(C.nav(1.5, 2.5, 0.7), t)
+          == "nav 1.000 1.500 2.500 0.700")
+    check("fmt align", C.fmt_cmd(C.align(-3.0, 4.0), t)
+          == "align 1.000 -3.00 4.00")
+    check("fmt pick", C.fmt_cmd(C.pick(4), t) == "pick 1.000 4")
+    check("fmt place", C.fmt_cmd(C.place("rough", 2), t)
+          == "place 1.000 rough 2")
+    check("fmt show_stats", C.fmt_cmd(C.show_stats("452+321+254+312", 5, 4), t)
+          == "show_stats 1.000 452+321+254+312 5 4")
+    try:
+        C.fmt_cmd(C.Command("bogus", {}), t)
+        check("fmt 未知 kind 抛错", False)
+    except ValueError:
+        check("fmt 未知 kind 抛错", True)
+
+
+def test_snapshot_mapping():
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0,
+                        cmd_host="127.0.0.1", cmd_port=1)
+    dm.handle_obs_line("qr 1.0 452+321+254+312")
+    dm.handle_obs_line("block 2.0 4 1 1 0.9")
+    dm.handle_obs_line("ring 3.0 c 2 1 1 0.9")
+    dm.handle_obs_line("turntable 4.0 1 cw 0.9")
+    dm.handle_status_line("f407 READY")
+    dm.handle_status_line("start")
+    dm.handle_status_line("arrived 1")
+    dm.handle_status_line("grasp_found 1")
+    snap = dm.build_snapshot(9.9)
+    check("qr 映射", snap.qr_text == "452+321+254+312")
+    check("block 颜色映射", snap.near_block_color == 4)
+    check("ring 环号映射", snap.ring_idx == 2)
+    check("turntable 方向映射", snap.turntable_direction == "cw")
+    check("状态行映射", snap.pose_arrived and snap.start_signal
+          and snap.f407_state == "READY" and snap.grasp_found is True)
+    check("now 映射", snap.now == 9.9)
+
+    # 坏状态行不进控制环
+    dm.handle_status_line("bogus x y")
+    dm.handle_status_line("arrived")
+    check("未知状态行忽略", dm.status["arrived"] is True)
+    # 坏观测行静默丢弃
+    dm.handle_obs_line("block 1.0 4 1 1")
+    check("坏观测行丢弃", dm.latest["block"][1]["color"] == 4)
+    dm.close()
+
+
+def test_nav_resets_arrived():
+    """发出 nav 后薄壳自动清 arrived（新目标 = 旧到达作废）。"""
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0,
+                        cmd_host="127.0.0.1", cmd_port=1)
+    dm.status["start"] = True
+    dm.status["f407"] = "READY"
+    dm.status["arrived"] = True
+    dm.tick_and_send(1.0)
+    check("INIT→NAV_READ 发 nav", dm.engine.state == State.NAV_READ)
+    check("nav 后 arrived 清零", dm.status["arrived"] is False)
+    check("grasp_found 消费后清空", dm.status["grasp_found"] is None)
+    dm.close()
+
+
+def test_e2e_demo():
+    """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。"""
+    mot = M.FakeMotion()
+    mot.start()
+    check("假运动解算就绪", mot.ready_evt.wait(2.0))
+
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0,
+                        cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
+    vis = M.FakeVision(dm.obs_port_actual)
+    vis.start()
+
+    t0 = time.monotonic()
+    dm.run(seconds=20.0)   # 到 SHOW_STATS 自动提前退出
+    elapsed = time.monotonic() - t0
+    mot.stop()
+    mot.join(timeout=1.0)  # 等假运动解算线程把最后几行指令记录完再断言
+
+    with mot.lock:
+        cmds = list(mot.received)
+    kinds = [ln.split()[0] for ln in cmds if ln.split()]
+
+    check("终态 SHOW_STATS", dm.engine.state == State.SHOW_STATS)
+    check("及时收敛(<20s)", elapsed < 20.0, "%.1fs" % elapsed)
+    check("收到 nav", "nav" in kinds)
+    check("收到 align", "align" in kinds)
+    check("收到 pick", "pick" in kinds)
+    check("收到 place", "place" in kinds)
+    check("收到 show_stats", "show_stats" in kinds)
+    check("两批 nav 总数正确（6 次）", kinds.count("nav") == 6,
+          "nav=%d" % kinds.count("nav"))
+    if FAIL:
+        print("  指令序列: %s" % cmds[:40])
+
+
+def main():
+    test_fmt_cmd()
+    test_snapshot_mapping()
+    test_nav_resets_arrived()
+    test_e2e_demo()
+    print("")
+    if FAIL:
+        print("=== 失败 %d 项: %s ===" % (len(FAIL), ", ".join(FAIL)))
+        return 1
+    print("=== 全通过 ===")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

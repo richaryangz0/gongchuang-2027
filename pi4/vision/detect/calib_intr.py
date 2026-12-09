@@ -108,8 +108,12 @@ def _aruco_dict(name):
 def build_charuco(cfg, square, marker):
     aruco, d = _aruco_dict(cfg.get("dict", "DICT_4X4_50"))
     mk = marker if marker else square / 2.0
-    board = aruco.CharucoBoard((cfg["cols"], cfg["rows"]),
-                               square / 1000.0, mk / 1000.0, d)
+    cols, rows = cfg["cols"], cfg["rows"]
+    # OpenCV 4.6 起是构造函数 CharucoBoard(...)；4.5.x 只有 CharucoBoard_create(...)
+    if hasattr(aruco, "CharucoBoard"):
+        board = aruco.CharucoBoard((cols, rows), square / 1000.0, mk / 1000.0, d)
+    else:
+        board = aruco.CharucoBoard_create(cols, rows, square / 1000.0, mk / 1000.0, d)
     return aruco, d, board
 
 
@@ -153,7 +157,7 @@ def detect(gray, cfg, square, marker=None, row_pitch=None):
     if hasattr(aruco, "CharucoDetector"):
         det = aruco.CharucoDetector(board)
         cc, ci, mc, mi = det.detectBoard(gray)
-    else:                                     # OpenCV 4.5.x (Ubuntu 22.04 apt)
+    else:                                     # OpenCV < 4.7 无 CharucoDetector（4.6.0 / 4.5.x 都走这里）
         mc, mi, _ = aruco.detectMarkers(gray, d)
         if mi is None or len(mi) < 2:
             return None
@@ -163,7 +167,12 @@ def detect(gray, cfg, square, marker=None, row_pitch=None):
     if cc is None or ci is None or len(ci) < 6:
         return None
     ids = ci.flatten().astype(np.int32)
-    objp = board.getChessboardCorners()[ids].astype(np.float32) * 1000.0   # 米 -> 毫米
+    # 4.5/4.6 上是属性 chessboardCorners（米）；老写法 getChessboardCorners() 两版都没有，
+    # 这里保留兼容分支以防将来绑定改名。
+    cb = getattr(board, "chessboardCorners", None)
+    if cb is None:
+        cb = board.getChessboardCorners()
+    objp = cb[ids].astype(np.float32) * 1000.0   # 米 -> 毫米
     return objp, cc.reshape(-1, 1, 2).astype(np.float32)
 
 
@@ -200,8 +209,47 @@ def per_view_rms(objp, imgp, rvec, tvec, K, D):
 
 
 def calibrate(objpoints, imgpoints, size, drop_outliers=True):
-    """最小二乘标定；可选剔掉单张 RMS > 2x 均值的糊张后重标一次。返回 dict。"""
+    """最小二乘标定；可选剔掉单张 RMS > 2x 均值的糊张后重标一次。返回 dict。
+
+    初始化重试（2026-12-09 加）：很扁的板（如非对称圆点 11x4 = 210x30 mm）用
+    OpenCV 默认初始化会落进坏的局部解——典型表现是 RMS 2~3 px、fx 偏 3 倍，
+    但每帧对应关系其实是准的。策略：
+        1. RMS > 1 px 时先用"典型焦距 + 主点居中"重试（覆盖常见 hfov）；
+        2. 再用上一次的解当初值迭代（很扁的板要连续爬几步才出得去）。
+    只接受 RMS 严格更小的解，正常数据（RMS <0.5）不会触发。
+    """
     rms, K, D, rvecs, tvecs = cv2.calibrateCamera(objpoints, imgpoints, size, None, None)
+    retries = 0
+
+    def _retry(guess_k, guess_d):
+        try:
+            return cv2.calibrateCamera(
+                objpoints, imgpoints, size, guess_k, guess_d,
+                flags=cv2.CALIB_USE_INTRINSIC_GUESS)
+        except cv2.error:
+            return None
+
+    if rms > 1.0:
+        w, h = size
+        for f in (0.7 * max(w, h), 1.2 * max(w, h)):
+            Kg = np.array([[f, 0.0, w / 2.0],
+                           [0.0, f, h / 2.0],
+                           [0.0, 0.0, 1.0]], np.float64)
+            got = _retry(Kg, np.zeros(5))
+            retries += 1
+            if got is not None and got[0] < rms:
+                rms, K, D, rvecs, tvecs = got
+
+        # 迭代：用当前解当初值，直到不再明显变好（最多 6 步）
+        for _ in range(6):
+            if rms <= 1e-3:
+                break
+            got = _retry(K.copy(), D.copy())
+            retries += 1
+            if got is None or got[0] >= rms * 0.999:
+                break
+            rms, K, D, rvecs, tvecs = got
+
     errs = [per_view_rms(objpoints[i], imgpoints[i], rvecs[i], tvecs[i], K, D)
             for i in range(len(objpoints))]
     dropped = []
@@ -218,7 +266,7 @@ def calibrate(objpoints, imgpoints, size, drop_outliers=True):
             errs = [per_view_rms(o2[i], i2[i], rvecs[i], tvecs[i], K, D)
                     for i in range(len(o2))]
     return {"rms": float(rms), "K": K, "D": D, "per_view": errs,
-            "n": len(errs), "dropped": dropped}
+            "n": len(errs), "dropped": dropped, "retries": retries}
 
 
 def report(res, size, board_desc):
@@ -230,6 +278,8 @@ def report(res, size, board_desc):
     print("")
     print("board      : %s" % board_desc)
     print("views      : %d (dropped %d)" % (res["n"], len(res["dropped"])))
+    if res.get("retries"):
+        print("init       : 初值重试 %d 次（默认初始化 RMS 偏高，已换初值重算）" % res["retries"])
     print("RMS        : %.4f px   %s"
           % (res["rms"], "PASS(<1.0)" if res["rms"] < 1.0 else "FAIL(>=1.0, 重拍/换光)"))
     print("fx fy      : %.2f  %.2f" % (fx, fy))

@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Hardware;.\Core;.\Board;.\Library\usb\inc</IncludePath>
+              <IncludePath>.\Library\CMSIS\Include;.\Library\STM32F4xx_StdPeriph_Driver\inc;.\System;.\User;.\Core;.\Board;.\Library\usb\inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -717,86 +717,6 @@
         </Group>
         <Group>
           <GroupName>Objects</GroupName>
-        </Group>
-        <Group>
-          <GroupName>Hardware</GroupName>
-          <Files>
-            <File>
-              <FileName>delay.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\delay.c</FilePath>
-            </File>
-            <File>
-              <FileName>delay.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\delay.h</FilePath>
-            </File>
-            <File>
-              <FileName>key.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\key.c</FilePath>
-            </File>
-            <File>
-              <FileName>key.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\key.h</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_fonts.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\lcd_fonts.c</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_fonts.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\lcd_fonts.h</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_image.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\lcd_image.c</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_image.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\lcd_image.h</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_spi_154.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\lcd_spi_154.c</FilePath>
-            </File>
-            <File>
-              <FileName>lcd_spi_154.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\lcd_spi_154.h</FilePath>
-            </File>
-            <File>
-              <FileName>led.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\led.c</FilePath>
-            </File>
-            <File>
-              <FileName>led.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\led.h</FilePath>
-            </File>
-            <File>
-              <FileName>usart.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\usart.c</FilePath>
-            </File>
-            <File>
-              <FileName>usart.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\usart.h</FilePath>
-            </File>
-            <File>
-              <FileName>mycan.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\mycan.h</FilePath>
-            </File>
-          </Files>
         </Group>
         <Group>
           <GroupName>Project core</GroupName>

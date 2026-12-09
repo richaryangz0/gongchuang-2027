@@ -91,7 +91,7 @@ INVENTORY = [
     },
 ]
 
-TEST_GLOBS = ["407/tests/*", "pi4/tests/*", "pi4/Path Planning/tests/*"]
+TEST_GLOBS = ["407/tests/*", "pi4/tests/*", "pi4/motion/tests/*"]
 
 
 def test_sources() -> list[Path]:

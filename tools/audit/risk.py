@@ -30,13 +30,13 @@ RISK_PATTERNS = {
     "protocol": [
         "407/Core/wire.",
         "407/Core/pd42",
-        "pi4/Path Planning/include/vision/protocol.h",
-        "pi4/Path Planning/include/vision/messages.h",
-        "pi4/Path Planning/src/protocol.cpp",
-        "pi4/Path Planning/include/vision/serial_node",
-        "pi4/Path Planning/src/serial_node",
-        "pi4/Path Planning/include/vision/evlog.h",
-        "pi4/Path Planning/src/evlog.cpp",
+        "pi4/motion/include/motion/protocol.h",
+        "pi4/motion/include/motion/messages.h",
+        "pi4/motion/src/protocol.cpp",
+        "pi4/motion/include/motion/serial_node",
+        "pi4/motion/src/serial_node",
+        "pi4/motion/include/motion/evlog.h",
+        "pi4/motion/src/evlog.cpp",
     ],
     "safety": [
         "407/Core/safety.",
@@ -47,11 +47,11 @@ RISK_PATTERNS = {
     ],
     "geometry": [
         "407/Core/encoder.",
-        "pi4/Path Planning/include/vision/kinematics.h",
-        "pi4/Path Planning/src/kinematics.cpp",
-        "pi4/Path Planning/include/vision/config.h",
-        "pi4/Path Planning/include/vision/fusion_node.h",
-        "pi4/Path Planning/src/fusion_node.cpp",
+        "pi4/motion/include/motion/kinematics.h",
+        "pi4/motion/src/kinematics.cpp",
+        "pi4/motion/include/motion/config.h",
+        "pi4/motion/include/motion/fusion_node.h",
+        "pi4/motion/src/fusion_node.cpp",
     ],
     "gate": [
         "tools/audit/",
@@ -59,7 +59,7 @@ RISK_PATTERNS = {
         "tools/build-407.ps1",
         ".github/workflows/",
         "407/tests/",
-        "pi4/Path Planning/tests/",
+        "pi4/motion/tests/",
     ],
 }
 

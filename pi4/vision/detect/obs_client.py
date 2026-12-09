@@ -20,7 +20,7 @@
     # 4) 录像回放（离线调参/回归）
     python3 obs_client.py --video data/real/w1.avi --source ring --h config/homography.yaml
 
-行格式（与 C++ include/vision/obs.h 逐字节一致）:
+行格式（与 C++ include/motion/obs.h 逐字节一致）:
     disk     <t> <dx> <dy> <conf>
     block    <t> <color> <dx> <dy> <conf>
     ring     <t> <station> <idx> <dx> <dy> <conf>      station: c=粗加工 s=暂存
