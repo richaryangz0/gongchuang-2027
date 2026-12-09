@@ -86,7 +86,16 @@ add_test(NAME evlog COMMAND motion_test_evlog)
 add_test(NAME servo COMMAND motion_test_servo)
 add_test(NAME obs_node COMMAND motion_test_obs_node)
 add_test(NAME motion_cmd COMMAND motion_test_cmd)
-set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd
+
+# 观测行 fixture 的 C++ 侧：与 Python test_calib_intr/test_obs_lines 读同一份向量，
+# 保证 grasp/turntable 的字段格式两端不漂（PR #38）
+add_executable(motion_test_obs_fixture tests/test_obs_fixture.cpp)
+target_link_libraries(motion_test_obs_fixture PRIVATE motion_core)
+target_compile_options(motion_test_obs_fixture PRIVATE -Wall -Wextra)
+target_compile_definitions(motion_test_obs_fixture PRIVATE
+    OBS_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../vision/detect/tests/fixtures/obs_lines.txt")
+add_test(NAME obs_fixture COMMAND motion_test_obs_fixture)
+set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd obs_fixture
     PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
 # ================================================================

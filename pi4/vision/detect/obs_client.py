@@ -28,6 +28,7 @@
     qr       <t> <text>
     lost     <t> <what>
     grasp    <t> <x_mm> <y_mm> <z_mm> <du_px> <dv_px> <conf>   # V2 抓取，相机系
+    turntable <t> <0|1> <cw|ccw|na> <conf>                     # 转盘转/停 + 方向
 
 纪律:
     * t = time.monotonic()（发送端单调时钟，C++ 用它和位姿对齐）
@@ -61,7 +62,7 @@ COLOR_NAMES = {1: "red", 2: "yellow", 3: "blue", 4: "green", 5: "black", 6: "lbl
 #    top   6000：转盘/盘心、物料、圆环
 #    rear  6001：二维码；障碍物扫描与起点判定随后接入（见 records/pi5-dual-camera-*.md）
 ROLE_SOURCES = {
-    "top": ("disk", "ring", "block"),
+    "top": ("disk", "ring", "block", "turntable"),
     "rear": ("qr",),
 }
 
@@ -98,6 +99,32 @@ def fmt_grasp(t, x_mm, y_mm, z_mm, du_px, dv_px, conf):
     """V2 抓取行：相机系 XYZ + 像素伺服误差；与 C++ obs.h 逐字节一致。"""
     return "grasp %.3f %.2f %.2f %.2f %.2f %.2f %.3f" % (
         t, x_mm, y_mm, z_mm, du_px, dv_px, conf)
+
+
+def fmt_turntable(t, rot, direction, conf):
+    """转盘观测行：rot 0=静止 1=转动，dir cw/ccw/na，conf 0..1。
+
+    语义（见 docs/接口契约.md）：
+        * na **只**表示"从未判出过方向"；静止时保留最近方向
+        * rot=1 时必须有方向，不许 na
+    与 C++ obs.h 的 formatTurntableLine 逐字节一致；非法组合直接抛 ValueError，
+    让造坏数据的代码当场炸，而不是把坏行发进控制环。
+    """
+    t = float(t)
+    if not math.isfinite(t) or t < 0.0:
+        raise ValueError("t 必须是非负有限数")
+    r = int(rot)
+    if r not in (0, 1):
+        raise ValueError("rot 只能是 0 或 1")
+    d = str(direction).lower()
+    if d not in ("cw", "ccw", "na"):
+        raise ValueError("direction 只能是 cw/ccw/na")
+    if r == 1 and d == "na":
+        raise ValueError("rot=1 时必须给出方向，不能 na")
+    c = float(conf)
+    if not math.isfinite(c) or not (0.0 <= c <= 1.0):
+        raise ValueError("conf 必须在 [0,1]")
+    return "turntable %.3f %d %s %.3f" % (t, r, d, c)
 
 
 # ---------------------------------------------------------------- 连接
@@ -186,6 +213,8 @@ def demo_lines(t0):
         out.append(fmt_ring(t, st, (n // 500) % 3 + 1, 100.0, 20.0, 0.80))
     if n % 700 < 33:
         out.append(fmt_landmark(t, 3, 0.0, 0.0, 0.99))
+    if n % 400 < 33:
+        out.append(fmt_turntable(t, 1, "cw" if (n // 400) % 2 else "ccw", 0.85))
     if 2000 <= n < 2100:
         out.append(fmt_qr(t, "452+321+254+312"))
     if n % 1000 < 33:
@@ -252,6 +281,7 @@ def live_loop(args, sender):
     import detect_ring
     import detect_block
     import detect_qr
+    import detect_turntable
     import grasp_geom
 
     meta = geo.load_homography(args.h)
@@ -311,7 +341,10 @@ def live_loop(args, sender):
 
     # 单张图只有一帧，没有"多帧投票"可言：直接采用
     voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
-    last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp")}
+    # 转盘转/停 + 方向：跨帧状态机，静止时保留最近方向（见 detect_turntable.py）
+    tracker = detect_turntable.TurntableTracker(
+        dir_sign=args.turntable_dir_sign, free_sign=args.turntable_free_sign)
+    last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp", "turntable")}
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
     frames = 0
@@ -341,25 +374,29 @@ def live_loop(args, sender):
                 next_t = max(next_t + period, now)
                 t = time.monotonic()
 
-                if "disk" in sources:
-                    d = detect_disk.detect_disk(frame, meta, polarity=args.disk_polarity)
-                    if d is not None and d.conf >= args.conf_min:
-                        x, y = _to_car(meta, geo, d.cx_mm, d.cy_mm, phi, tx, ty)
-                        sender.send(fmt_disk(t, x, y, d.conf))
-                        last_seen["disk"] = t
+                disk_now = None
+                blocks_now = None
+
+                if "disk" in sources or "turntable" in sources:
+                    disk_now = detect_disk.detect_disk(frame, meta, polarity=args.disk_polarity)
+
+                if "disk" in sources and disk_now is not None and disk_now.conf >= args.conf_min:
+                    x, y = _to_car(meta, geo, disk_now.cx_mm, disk_now.cy_mm, phi, tx, ty)
+                    sender.send(fmt_disk(t, x, y, disk_now.conf))
+                    last_seen["disk"] = t
+
+                if any(k in sources for k in ("block", "grasp", "turntable")):
+                    blocks_now = [b for b in detect_block.detect_blocks(frame, meta)
+                                  if b.conf >= args.conf_min]
 
                 if "block" in sources:
-                    for b in detect_block.detect_blocks(frame, meta):
-                        if b.conf < args.conf_min:
-                            continue
+                    for b in (blocks_now or []):
                         x, y = _to_car(meta, geo, b.cx_mm, b.cy_mm, phi, tx, ty)
                         sender.send(fmt_block(t, b.cid, x, y, b.conf))
                         last_seen["block"] = t
 
                 if "grasp" in sources:
-                    for b in detect_block.detect_blocks(frame, meta):
-                        if b.conf < args.conf_min:
-                            continue
+                    for b in (blocks_now or []):
                         g = grasp_geom.grasp_from_block(
                             b, args._grasp_fx, args._grasp_cx, args._grasp_cy,
                             face_diameter_mm=args.grasp_face_mm,
@@ -367,6 +404,25 @@ def live_loop(args, sender):
                         sender.send(fmt_grasp(t, g.x_mm, g.y_mm, g.z_mm,
                                               g.du_px, g.dv_px, b.conf))
                         last_seen["grasp"] = t
+
+                if "turntable" in sources:
+                    # 视场通常只覆盖近点一块；多块时取置信度最高的那块
+                    blk = max(blocks_now, key=lambda b: b.conf) if blocks_now else None
+                    if blk is None:
+                        tracker.lost(t)
+                    else:
+                        if disk_now is not None and disk_now.conf >= args.conf_min:
+                            # A 路径：块心相对盘心（块与盘心一起动，免疫车体平移）
+                            rot, tdir, tconf = tracker.update(
+                                t, disk_now.u, disk_now.v, blk.u, blk.v, color=blk.cid)
+                        else:
+                            # B 路径（降级）：盘心不可用，只用块心横向移动判向。
+                            # 前提是判向期间车停稳——阶段一本来就在近点等待。
+                            rot, tdir, tconf = tracker.update_no_center(
+                                t, blk.u, blk.v, color=blk.cid)
+                        if tconf > 0.0:
+                            sender.send(fmt_turntable(t, rot, tdir, tconf))
+                            last_seen["turntable"] = t
 
                 if "ring" in sources:
                     # 环号按标称外径表定号（漏检不串号）；idx=0 = 对不上表 -> 不发
@@ -445,8 +501,8 @@ def main():
     ap.add_argument("--demo", action="store_true", help="发假数据（自检链路）")
 
     ap.add_argument("--source", default=None,
-                    choices=["disk", "ring", "block", "qr", "grasp", "all"],
-                    help="跑哪个检测器；不给则用角色的默认组合（top: disk/ring/block，rear: qr）")
+                    choices=["disk", "ring", "block", "qr", "grasp", "turntable", "all"],
+                    help="跑哪个检测器；不给则用角色的默认组合（top: disk/ring/block/turntable，rear: qr）")
     ap.add_argument("--image", default=None, help="单张图片（跑一次就退出）")
     ap.add_argument("--video", default=None, help="录像文件")
     ap.add_argument("--index", type=int, default=1, help="相机索引（Windows 本机常为 1）")
@@ -474,6 +530,12 @@ def main():
     ap.add_argument("--qr-n", type=int, default=5)
     ap.add_argument("--qr-k", type=int, default=3)
     ap.add_argument("--disk-polarity", default="dark", choices=["dark", "bright"])
+    ap.add_argument("--turntable-dir-sign", type=int, default=1, choices=[1, -1],
+                    help="转盘方向符号：+1=屏幕顺时针即 cw（俯视相机）；"
+                         "相机装反/画面镜像时改 -1（不改协议）")
+    ap.add_argument("--turntable-free-sign", type=int, default=1, choices=[1, -1],
+                    help="盘心不可用时的降级方向符号：+1=块心向 +u 移动即 cw；"
+                         "按实车标定（前提：判向期间车停稳）")
     ap.add_argument("--ring-diameters", default="53,58,65,75,85,95",
                     help="标称环外径 mm（逗号分隔，序=环号 1..N）；off=按检出顺序排名")
     ap.add_argument("--diameters-tol", type=float, default=2.5,

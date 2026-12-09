@@ -28,6 +28,9 @@ VALID|qr 1234.500 任务码 带空格
 VALID|lost 1234.500 ring
 VALID|grasp 1234.500 2.44 -4.89 225.92 5.00 -3.00 0.900
 VALID|grasp 1234.600 0.00 0.00 200.00 -0.40 0.20 0.800
+VALID|turntable 1234.500 1 cw 0.830
+VALID|turntable 1234.600 0 ccw 0.900
+VALID|turntable 1234.700 0 na 0.500
 BAD|disk 1.0 2.0
 BAD|disk x 2.0 3.0 0.5
 BAD|disk -1.0 2.0 3.0 0.5
@@ -49,5 +52,13 @@ BAD|grasp 1.0 0.0 0.0 200.0 0.0 0.0 1.5
 BAD|grasp -1.0 0.0 0.0 200.0 0.0 0.0 0.5
 BAD|grasp nan 0.0 0.0 200.0 0.0 0.0 0.5
 BAD|grasp 1.0 0.0 0.0 200.0 0.0 0.0 0.5 extra
+BAD|turntable 1.0 2 cw 0.5
+BAD|turntable 1.0 1 na 0.5
+BAD|turntable 1.0 1 up 0.5
+BAD|turntable 1.0 1 cw 1.5
+BAD|turntable -1.0 1 cw 0.5
+BAD|turntable 1.0 1 cw
+BAD|turntable 1.0 1 cw 0.5 extra
+BAD|turntable 1.0 1.0 cw 0.5
 BAD|unknown 1.0 2.0 3.0 0.5
 BAD|
