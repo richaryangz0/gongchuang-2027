@@ -28,6 +28,8 @@ B. 盘心不可用（降级路径，2026-12-09 按审查意见加）
     rot   0/1        0=静止，1=转动
     dir   cw/ccw/na  na **只**表示"从未判出过方向"；静止时保留最近方向（dir_ttl_s 内）
     conf  0..1       本次结论的把握；样本不足时给 0，调用方按"不可用"处理
+                     —— 返回"记忆方向"时，conf 是**该方向锁存时**的一致性，不是本次窗口的
+                     （本次窗口可能正被车体运动污染；用它的 agree 给旧方向背书会错配）
 
 用法：
     tk = TurntableTracker()
@@ -171,6 +173,8 @@ class TurntableTracker:
         self._last_t = None
         self._last_dir = NA
         self._last_dir_t = None
+        # 方向锁存那一刻的一致性；返回"记忆方向"时用它，不用本次窗口的 agree
+        self._last_conf = 0.0
 
     # ---------------------------------------------------------------- 状态
 
@@ -184,6 +188,7 @@ class TurntableTracker:
         if clear_direction:
             self._last_dir = NA
             self._last_dir_t = None
+            self._last_conf = 0.0
 
     def lost(self, t=None):
         """这一帧没有可用目标（块或盘心丢了）：清窗口，方向记忆按 TTL 自然失效。"""
@@ -292,9 +297,12 @@ class TurntableTracker:
                 # A 路径（相对盘心，免疫平移）或 TTL 过期后的新窗口改写。
                 # 理由：车动产生的伪方向若覆盖已锁存的好方向，后续每帧都会重发这个错值，
                 # 决策层再怎么投票也纠正不回来（2026-12-09 推演，见 issue #46）。
-                return 1, self.direction(now), agree
+                # conf 用**锁存时**的一致性：本次窗口的一致度描述的是本次（可能被污染的）
+                # 判向，拿它给旧方向背书会让下游按 conf 加权时拿到错配的置信度。
+                return 1, self.direction(now), self._last_conf
             self._last_dir = direction
             self._last_dir_t = now
+            self._last_conf = agree
             return 1, direction, agree
 
         still_conf = 1.0 - 0.5 * min(1.0, max_step / self.move_px)

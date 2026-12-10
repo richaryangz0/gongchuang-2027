@@ -46,8 +46,8 @@ def stream(omega_deg_s, seconds, dir_sign=1, jitter_px=0.2, offset=(0.0, 0.0),
     for k in range(n):
         t = t0 + k / fps
         theta = omega * (t - t0)
-        # 盘心：慢漂移（正弦，幅度 drift_px）+ 整块平移 offset
-        dx = drift_px * math.sin(2 * math.pi * drift_hz * (t - T0))
+        # 盘心：慢漂移（正弦，幅度 drift_px，相位跟 t0 走，和 theta 同基准）+ 整块平移 offset
+        dx = drift_px * math.sin(2 * math.pi * drift_hz * (t - t0))
         uc = CENTER[0] + offset[0] + dx
         vc = CENTER[1] + offset[1]
         u = uc + R_PX * math.cos(theta)
@@ -285,6 +285,20 @@ def main():
         out.append((t, rot, d, conf))
     dirs = {d for _, rot, d, conf in out if rot == 1 and conf > 0}
     ok &= check("free_relatch_after_ttl", dirs == {dt.CCW}, "dirs=%s" % sorted(dirs))
+
+    # conf 语义：锁存后返回"记忆方向"时，conf 取锁存时的值，不是本次窗口的 agree
+    # （本次窗口可能正被车体运动污染，拿它的 agree 给旧方向背书会错配）
+    tk = dt.TurntableTracker(agree_min=0.5)
+    run_free(tk, free_stream(+6.0, 0.5))
+    c_latch = tk._last_conf
+    mixed = []
+    for k, (t, u, v, c) in enumerate(free_stream(+6.0, 0.3, t0=T0 + 1.5)):
+        mixed.append((t, u + (0.0 if k % 2 == 0 else 12.0), v, c))   # 交替跳变 → 方向混合
+    out = run_free(tk, mixed)
+    confs = {round(conf, 9) for _, rot, d, conf in out if rot == 1 and d == dt.CW}
+    ok &= check("free_conf_is_latched",
+                bool(confs) and all(abs(x - round(c_latch, 9)) < 1e-9 for x in confs),
+                "latch=%.3f 返回=%s" % (c_latch, sorted(confs)))
 
     print("\n=== %s ===" % ("全部通过" if ok else "有失败项"))
     return 0 if ok else 1
