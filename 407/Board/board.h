@@ -104,6 +104,20 @@
 #define BOARD_BT_EN_PORT   GPIOC
 #define BOARD_BT_EN_PIN    GPIO_Pin_0
 
+/* ---- 屏幕（淘晶驰 TJC 串口屏，UART4 PC10=TX / PC11=RX，AF8，9600-8-N-1）----
+ * 2026-12-07 冻结（见 引脚使用表.md）：任务码与计数显示。
+ * 纯输出：F407 发淘晶驰 ASCII 指令 + 0xFF×3 结束符给屏，屏不回数据
+ * （非触摸屏 bkcmd=2 只回错误码，合法指令静默），故只配 TX、不配 RX 中断。
+ * 屏的界面布局（控件名/位置/字库）由上位机工程决定，F407 只发指令改控件内容。 */
+#ifndef BOARD_LCD_ENABLE
+#define BOARD_LCD_ENABLE 1
+#endif
+#define BOARD_LCD_UART    UART4
+#define BOARD_LCD_BAUD    9600
+#define BOARD_LCD_PORT    GPIOC
+#define BOARD_LCD_PINS    (GPIO_Pin_10 | GPIO_Pin_11)
+#define BOARD_LCD_AF      GPIO_AF_UART4
+
 /* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
  * 开关分两层：
  *   BOARD_USB_ENABLE —— 编译 USB CDC 驱动并作为正式主链路（默认 1）。
@@ -193,6 +207,12 @@ void board_bt_tx_str(const char *s);
 void board_bt_set_en(int high);
 /* 在线切换 USART2 波特率（9600/38400/115200），收发参数保持 8-N-1。 */
 void board_bt_set_baud(uint32_t baud);
+#endif
+
+#if BOARD_LCD_ENABLE
+/* ---- 屏幕（UART4 → 淘晶驰 TJC）---- */
+void board_lcd_init(void);              /* 初始化 UART4（9600-8-N-1，只 TX），board_init 之后调用 */
+void board_lcd_send_cmd(const char *s); /* 发一条淘晶驰指令：ASCII 字符串 + 3 个 0xFF 结束符（阻塞） */
 #endif
 
 #if BOARD_USB_ENABLE
