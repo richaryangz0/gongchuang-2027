@@ -98,11 +98,16 @@ def test_e2e_demo():
 
     dm = M.DecisionMain(params=MatchParams(), obs_port=0,
                         cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
-    vis = M.FakeVision(dm.obs_port_actual)
+    # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在 ~20s，
+    # 一次性脚本早已耗尽）：2/5 交替 → batch2 阶段一 [2,5] → 推 4 进阶段二。
+    # demo 脚本里 3.0s/4.2s 的两行是 batch1 节奏的历史遗留，保留不动。
+    vis = M.FakeVision(dm.obs_port_actual,
+                       loop_lines=["block 20.0 2 1 1 0.9",
+                                   "block 21.0 5 1 1 0.9"])
     vis.start()
 
     t0 = time.monotonic()
-    dm.run(seconds=20.0)   # 到 SHOW_STATS 自动提前退出
+    dm.run(seconds=60.0)   # 到 SHOW_STATS 自动提前退出
     elapsed = time.monotonic() - t0
     mot.stop()
     mot.join(timeout=1.0)  # 等假运动解算线程把最后几行指令记录完再断言
@@ -112,7 +117,8 @@ def test_e2e_demo():
     kinds = [ln.split()[0] for ln in cmds if ln.split()]
 
     check("终态 SHOW_STATS", dm.engine.state == State.SHOW_STATS)
-    check("及时收敛(<20s)", elapsed < 20.0, "%.1fs" % elapsed)
+    # 两批 4 次放置 × place_s(2s) + 2 次抓回 × pick_s(2s) ≈ 24s 节拍 + 导航/抓取开销
+    check("及时收敛(<60s)", elapsed < 60.0, "%.1fs" % elapsed)
     check("收到 nav", "nav" in kinds)
     check("收到 align", "align" in kinds)
     check("收到 pick", "pick" in kinds)
