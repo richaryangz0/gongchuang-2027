@@ -482,8 +482,9 @@ int main(void) {
     WireParser parser;
     WireFrame in, out;
     MPU6050 imu;
-    uint32_t now, last_status = 0, loop_start, last_rx = 0;
-    uint16_t fault, tx_seq = 0;
+    Encoder enc1, enc2;
+    uint32_t now, last_status = 0, loop_start, last_rx = 0, last_enc = 0;
+    uint16_t fault, tx_seq = 0, enc_seq = 0;
     uint8_t byte, caps;
     unsigned budget, i;
     int tx;
@@ -501,6 +502,8 @@ int main(void) {
 #endif
     /* 一起上电：编码器（纯输入）与 IMU 直接初始化，无分阶段上电时序。 */
     board_encoder_init();
+    encoder_init(&enc1, board_encoder_raw(0), board_encoder_mask(0));
+    encoder_init(&enc2, board_encoder_raw(1), board_encoder_mask(1));
 #if BOARD_BT_ENABLE
     /* 蓝牙（USART2 PA2/PA3 + PC0=EN）：接口已就绪留给上层急停/遥控协议。
      * 当前主循环不读 board_bt_rx_byte()；模块空闲自发不发送，接收环不会积压。
@@ -569,6 +572,36 @@ int main(void) {
             } else if (tx < 0)
                 safety_fault(&safety, FAULT_PLATFORM);
         }
+#if BOARD_ENC_ENABLE
+        /* 编码器原始帧（ENCODER 0x14，200Hz 5ms 节拍，2026-12-10 契约冻结）：
+         * ts 打在读 CNT 之前；tot 由 Core 层 Encoder 跨回绕推进，Pi 侧相邻帧
+         * 差分得增量（i32 减法覆盖回绕）。与 IMU tick 相邻执行、各带各的 ts，
+         * Pi 按 ts 配对融合。enc_seq 每采样加一，TX 忙丢帧表现为跳号。 */
+        now = board_micros();
+        if ((uint32_t)(now - last_enc) >= 5000u) {
+            last_enc = now;
+            (void)encoder_update(&enc1, board_encoder_raw(0));
+            (void)encoder_update(&enc2, board_encoder_raw(1));
+            memset(&out, 0, sizeof(out));
+            out.type = MSG_ENC;
+            out.len = 24;
+            out.seq = tx_seq;
+            wire_put32(out.data, now);
+            wire_put32(out.data + 4, (uint32_t)enc1.total);
+            wire_put32(out.data + 8, (uint32_t)enc2.total);
+            wire_put32(out.data + 12, board_encoder_z(0));
+            wire_put32(out.data + 16, board_encoder_z(1));
+            wire_put16(out.data + 20, enc_seq);
+            /* 22..23 reserved=0（memset 已清零） */
+            tx = board_tx(&out);
+            if (tx > 0) {
+                ++tx_seq;
+            } else if (tx < 0) {
+                safety_fault(&safety, FAULT_PLATFORM);
+            }
+            ++enc_seq;
+        }
+#endif
 #if BOARD_IMU_ENABLE
         if (mpu6050_tick(&imu, board_micros())) {
             memset(&out, 0, sizeof(out));
