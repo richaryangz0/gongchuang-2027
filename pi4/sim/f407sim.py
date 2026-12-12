@@ -122,9 +122,9 @@ class SimF407:
         # ---- 世界模型（理想积分）----
         # 车体系速度（m/s, rad/s）—— 由 wheel_steps 经麦轮 FK 反解
         self.body_v = [0.0, 0.0, 0.0]         # vx(车头), vy(横向), w
-        # 装配系位姿 [x_m, z_m, theta_rad]，与 geometry.py 对齐：
-        #   theta=0 车头 +x；绕 +y 右手系转 → 正 w 使车头 +x 转向 -z。
-        #   vy 正方向 = Ry(θ)·(0,0,1)，即 θ=0 时沿 +z（车哪一侧随 X 构型口径冻结）。
+        # 装配系位姿 [x_m, y_m, theta_rad]，与 geometry.py（SW 装配系）对齐：
+        #   地面平面 = x/y，z 朝上；theta=0 车头 = SW 装配朝向（云台侧 +y），
+        #   正 w 绕 +z 右手系转。vy 正方向 = Rz(θ)·(0,1,0)。
         self.pose = [0.0, 0.0, 0.0]
         # 四轮累计转过的步数（viewer 换轮自转角用）
         self.wheel_travel = [0.0, 0.0, 0.0, 0.0]
@@ -254,12 +254,13 @@ class SimF407:
         w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
         self.body_v = [vx, vy, w]
 
-        # 位姿积分（装配系，绕 y 轴右手系：车头方向 (cosθ, -sinθ)、横向 (sinθ, cosθ)）
+        # 位姿积分（装配系 z 朝上、绕 z 右手系）：
+        #   车头方向 Rz(θ)·(0,1,0) = (-sinθ, cosθ)；横向 Rz(θ)·(1,0,0) = (cosθ, -sinθ)
         if dt > 0:
             th = self.pose[2]
             c, s = math.cos(th), math.sin(th)
-            self.pose[0] += (self.body_v[0] * c + self.body_v[1] * s) * dt
-            self.pose[1] += (-self.body_v[0] * s + self.body_v[1] * c) * dt
+            self.pose[0] += (self.body_v[0] * (-s) + self.body_v[1] * c) * dt
+            self.pose[1] += (self.body_v[0] * c + self.body_v[1] * (-s)) * dt
             self.pose[2] += self.body_v[2] * dt
 
         # 轮子累计行程（步）→ viewer 轮自转角

@@ -101,10 +101,10 @@ def main():
             tot1 - int(round(sim.pod_disp[0] / (3.14159 * 58 / 4096)))) <= 2,
             "tot1=%d disp=%.1fmm" % (tot1, sim.pod_disp[0]))
 
-    # 4.5 位姿积分：直线前进 θ=0、横向 0、x=里程
-    check("直线前进 pose.x>0", 0.05 < sim.pose[0] < 0.2,
-          "%.4f m" % sim.pose[0])
-    check("直线前进 pose.z=0", abs(sim.pose[1]) < 1e-9)
+    # 4.5 位姿积分：直线前进 θ=0 车头=+y、横向 0、y=里程
+    check("直线前进 pose.y>0", 0.05 < sim.pose[1] < 0.2,
+          "%.4f m" % sim.pose[1])
+    check("直线前进 pose.x=0", abs(sim.pose[0]) < 1e-9)
     check("直线前进 θ=0", abs(sim.pose[2]) < 1e-9)
     check("轮行程累计≈目标×时长", abs(sim.wheel_travel[0] - 1000.0) < 1.0,
           "%.1f 步" % sim.wheel_travel[0])
@@ -121,7 +121,7 @@ def main():
     check("mode=0 撤销", sim.targets == [0, 0, 0, 0])
 
     # 5.5 位姿积分旋转语义（新实例干净测）：原地旋转 → 位移 0、θ 变；
-    #     转后直线前进 → 位移沿车头方向 (cosθ, -sinθ)
+    #     转后直线前进 → 位移沿车头方向 (-sinθ, cosθ)
     sim2 = SimF407(boot_id=99)
     sim2.feed(build_frame(TYPE_CONTROL, 1, struct.pack("<B B H I", 1, 2, 0, 0)))
     sim2.tick(1.0, 0.005)
@@ -138,13 +138,13 @@ def main():
     sim2.feed(session_cmd(tok2, 1, [500, 500, 500, 500], seq=3))
     for i in range(200):                       # 再直线前进 1s
         sim2.tick(1.5 + i * 0.005, 0.005)
-    dx, dz = sim2.pose[0], sim2.pose[1]
-    L = math.hypot(dx, dz)
+    dx, dy = sim2.pose[0], sim2.pose[1]
+    L = math.hypot(dx, dy)
     check("转后前进沿车头方向", L > 0.01
-          and abs(dx - L * math.cos(th)) < 1e-4
-          and abs(dz - (-L * math.sin(th))) < 1e-4,
-          "方向偏差 x=%.2e z=%.2e" % (abs(dx - L * math.cos(th)),
-                                     abs(dz - (-L * math.sin(th)))) if L > 0 else "")
+          and abs(dx - (-L * math.sin(th))) < 1e-4
+          and abs(dy - (L * math.cos(th))) < 1e-4,
+          "方向偏差 x=%.2e y=%.2e" % (abs(dx - (-L * math.sin(th))),
+                                     abs(dy - (L * math.cos(th)))) if L > 0 else "")
 
     # 6. 会话看门狗：ARMED 下停喂 → FAULT
     sim.state = STATE_ARMED

@@ -1,91 +1,81 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""geometry.py -- 比赛仿真器几何配置（单点，2026-12-13 从 SolidWorks 装配体实测/推导）
+"""geometry.py -- 比赛仿真器几何配置（2026-12-13 全面改版：SW 装配真值驱动）
 
-坐标系（装配系，与 STL 导出一致）：
-    x/z = 地面平面，y 向上，单位 mm。
-    地面 y=-17.7（由 OPS9 从动轮：轴高 11.3 - 轮半径 29 反推）。
+坐标系（SW 总装1005 装配系，与 sw_dump --cascade 导出一致）：
+    x/y = 地面平面，z 朝上，单位 mm。
+    地面 GROUND_Z = -82.0（麦轮轴心 z=-42 减轮半径 40，四轮级联一致）。
 
-所有数值**可改**：3D 渲染后肉眼核对，偏差改这里即可。来源标注：
-    [实测] 用户在 SolidWorks 量取
-    [推导] 由实测/契约几何推算
-    [契约] docs/接口契约.md 冻结值
+摆位数据全部来自 sw_assembly_world.json（SolidWorks COM 从总装1005.SLDASM
+读出的组件根系 4x4 变换，211 组件），不在本文件手写任何位置常量。
+STL 全部为 SW 文档坐标系（z 朝上）导出，直接用组件变换渲染，无轴转换。
 
-STL 清单：sw模型/仿真模型/ 下，加载时按 role 给 transform（见 MESHES）。
+底盘 STL 特例：底盘1005-1 组件变换为单位阵，其导出 STL 坐标即根系坐标
+（bbox z 底 -82.1 与麦轮轮底自洽），同样直渲染。
+
+来源标注：
+    [SW]    sw_assembly_world.json 真值
+    [推导]  由 SW 真值/契约推算
 """
 
 import os
 
-# STL 根目录（单点，可用环境变量 SIM_STL_DIR 覆盖，挪 WSL/Pi 时只改这里）
+# ---- 文件路径 ----
+_HERE = os.path.dirname(os.path.abspath(__file__))
 STL_DIR = os.environ.get("SIM_STL_DIR", r"D:\gongchuang\sw模型\仿真模型")
+SW_WORLD_JSON = os.environ.get(
+    "SIM_SW_WORLD", os.path.join(_HERE, "sw_assembly_world.json"))
 
 
 def _stl(name):
     return os.path.join(STL_DIR, name)
 
-
 # ---- 地面与基准 ----
-GROUND_Y = -17.7            # [推导] OPS9 轮：轴 11.3 - 半径 29
-TOP_PLATE_Y = (0.0, 3.0)    # [实测] 底板底/顶面（底板 STL y 0..3）
+GROUND_Z = -82.0            # [SW] 麦轮轮底（联轴器 z=-42 - 半径 40）
 
-# ---- 底盘（静态本体，来自 总装配.STL，装配坐标系原样加载）----
-CHASSIS_STL = _stl("总装配.STL")
+# ---- 组件名 → STL 映射（名字与 sw_assembly_world.json 一致）----
+# 静态/半静态件：直接按组件根系变换渲染
+CHASSIS_STL = _stl("底盘1005.STL")            # [SW] 底盘子装配（含电机轴系）
+CHASSIS_COMP = "底盘1005-1"                    # 变换为单位阵，STL 即根系坐标
+GIMBAL_STL = _stl("云台旋转底盘1005.STL")
+GIMBAL_COMP = "底盘1005-1/云台旋转底盘1005-1"   # [SW] 根系位置 (0, 85, 4)
+TURNTABLE_STL = _stl("物块放置圆盘1005.STL")
+TURNTABLE_COMP = "物块放置圆盘1005-1"           # [SW] 根系位置 (0, -80, 21.5)
+TURNTABLE_DIAMETER = 140.0                     # [SW] STL bbox 140×139.9
+BLOCK_STL = _stl("比赛物块1005.STL")
+BLOCK_COMPS = ["比赛物块1005-1", "比赛物块1005-2",
+               "比赛物块1005-3", "比赛物块1005-4"]
+OPS9_STL = _stl("总装配.STL")                  # [SW] 旧"总装配"= OPS9 从动轮模块
+OPS9_COMP = "总装配-1"                         # 180° 旋转嵌入，变换已含在 json
+OMNI_WHEEL_STL = _stl("58mm全向轮.STL")
+OMNI_WHEEL_COMPS = ["总装配-1/58mm全向轮-1", "总装配-1/58mm全向轮-2"]
+POD_WHEEL_RADIUS = 29.0                        # [SW] STL 径向 ±29
+SLIDE_TOWER_COMP = "滑轨立柱1005-1"             # [SW] 机械臂塔根系 (164.6, -91, 304.5)
+SLIDE_TOWER_STL = _stl("滑轨立柱1005.STL")      # 10×10×215 立柱（示意）
+SAMPLE_STL = _stl("示例1005.STL")              # [SW] (0, 360, -82) 300×300 板
+SAMPLE_COMP = "示例1005-2"
 
-# ---- 麦轮 ×4（80mm，动力轮）----
-MECANUM_WHEEL_STL = r"D:\gongchuang\sw模型\仿真模型\麦轮.STL"
-MECANUM_RADIUS = 40.0       # [契约] 直径 80
-# [契约+推导] 车体中心 = 底板中心 (38.05, -38.1)；轮位 X±124.76 / Y±117（契约）
-# 装配系映射：车体 X → 装配 x，车体 Y → 装配 z；轮轴高 y=22.3 [推导]
-CHASSIS_CENTER = (38.05, -38.1)
-MECANUM_AXIS_Y = 22.3
-MECANUM_POSITIONS = {       # name -> (x, y, z) 轮轴心（装配系）
-    "fl": (CHASSIS_CENTER[0] - 124.76, MECANUM_AXIS_Y, CHASSIS_CENTER[1] + 117.0),
-    "fr": (CHASSIS_CENTER[0] + 124.76, MECANUM_AXIS_Y, CHASSIS_CENTER[1] + 117.0),
-    "rl": (CHASSIS_CENTER[0] - 124.76, MECANUM_AXIS_Y, CHASSIS_CENTER[1] - 117.0),
-    "rr": (CHASSIS_CENTER[0] + 124.76, MECANUM_AXIS_Y, CHASSIS_CENTER[1] - 117.0),
-}
-# X 构型对角平行（FL∥RR / FR∥RL）——3D 渲染时按此排辊子朝向，初始 0°
+# ---- 动件（组件名 → STL；动画轴为 Guess，渲染后核对）----
+LIFT_PLATE_STL = _stl("同步带压板1005.STL")     # 升降压板（竖直滑台）
+LIFT_PLATE_COMP = "滑轨立柱1005-1/同步带压板1005-1"
+EXTEND_PLATE_STL = _stl("6mm同步带压板1005.STL")  # 伸缩压板（水平滑台）
+EXTEND_PLATE_COMP = "滑轨立柱1005-1/6mm同步带压板1005-1"
+GRIPPER_STL = _stl("夹抓1005改.STL")
+GRIPPER_COMP = "滑轨立柱1005-1/夹抓1005改-1"
+GRIPPER_MIRROR = True                          # 单侧设计，第二爪镜像
 
-# ---- OPS9 编码器从动轮 ×2（58mm 全向轮，里程计来源 = ENCODER 0x14 的两路）----
-OMNI_WHEEL_STL = r"D:\gongchuang\sw模型\仿真模型\58mm全向轮.STL"
-POD_WHEEL_RADIUS = 29.0     # [实测] 58mm 全向轮
-POD_POSITIONS = {           # [推导] 从删除前总装配包围盒记录的轴心
-    "pod1": (-16.3, 11.3, -56.0),
-    "pod2": (56.0, 11.3, 16.3),
-}
+# ---- 麦轮（轮体挂联轴器组件变换；轮心=联轴器原点）----
+MECANUM_WHEEL_STL = _stl("麦轮.STL")            # STL 轮轴沿零件 z，径向 80
+MECANUM_RADIUS = 40.0                          # [契约] 80mm 直径
+MECANUM_HUB_COMPS = [                          # [SW] 联轴器=轮轴锚点
+    "底盘1005-1/联轴器1005-1", "底盘1005-1/联轴器1005-2",
+    "底盘1005-1/联轴器1005-3", "底盘1005-1/联轴器1005-4",
+]
 
-# ---- 云台（机械臂底座旋转自由度，整个云台视为绕轴旋转）----
-GIMBAL_STL = r"D:\gongchuang\sw模型\仿真模型\云台旋转底盘1005.STL"
-GIMBAL_DIAMETER = 110.0     # [实测]
-# [推导] 轴心 (55, -21.2)：110 圆与底板前缘 x=110、"半边"线相切 —— 待 3D 肉眼确认
-GIMBAL_AXIS = (55.0, -21.2)
-GIMBAL_ORIGIN_Y = 75.0      # [实测] 原点面距上底板 34 → 34 + 顶板顶 41 = 75
-GIMBAL_BOTTOM_Y = 41.0      # [推导] 底面贴合上底板顶面
-GIMBAL_TOP_Y = 107.0        # [推导] 原点 + 32
+# ---- 行程（供动画/测试；轴语义待与 v1 CMD 帧冻结）----
+LIFT_TRAVEL_MM = (0.0, 140.0)      # [待冻结] 升降 Δz（v1 时代 149→289 是 y-up 口径）
+EXTEND_TRAVEL_MM = (0.0, 200.0)    # [待冻结] 伸缩 Δd
+GRIP_GAP_MAX_MM = 40.0             # [待冻结] 夹爪开口
 
-# ---- 升降（同步带压板，平移自由度）----
-LIFT_PLATE_STL = r"D:\gongchuang\sw模型\仿真模型\同步带压板1005.STL"
-LIFT_PULLEY_RADIUS = None   # [待实测] 同步带轮半径 —— 压板位移 = 轴角 × 此半径
-LIFT_TRAVEL = (149.0, 289.0)  # [实测] 压板底部 y：云台顶+42 → +182（行程 140）
-LIFT_BASE_Y = 107.0         # [实测] 升降底座贴合云台顶，直径同云台 110
-
-# ---- 伸缩（6mm 同步带压板，平移自由度）----
-EXTEND_PLATE_STL = r"D:\gongchuang\sw模型\仿真模型\6mm同步带压板1005.STL"
-EXTEND_TRAVEL = (10.0, 210.0)  # [实测] 压板内侧面距云台轴 10 → 210（行程 200）
-
-# ---- 夹爪（舵机开合；单侧设计，两侧等效镜像）----
-GRIPPER_STL = r"D:\gongchuang\sw模型\仿真模型\夹抓1005改.STL"
-GRIPPER_MIRROR = True       # 第二爪 = 第一爪沿夹爪中线镜像
-
-# ---- 转盘（物块放置圆盘，判向/抓取源头）----
-TURNTABLE_STL = r"D:\gongchuang\sw模型\仿真模型\物块放置圆盘1005.STL"
-TURNTABLE_DIAMETER = 140.0  # [实测]
-# [推导] 车尾方向（-x，车头=+x 假设待确认）：距云台轴 165，中线 z 同云台
-TURNTABLE_AXIS = (GIMBAL_AXIS[0] - 165.0, GIMBAL_AXIS[1])
-TURNTABLE_TRAY_Y = 64.5     # [实测] 托盘面 = 上底板顶 41 + 23.5
-
-# ---- 物块（比赛物块，场上 3 块/批）----
-BLOCK_STL = r"D:\gongchuang\sw模型\仿真模型\比赛物块1005.STL"
-
-# ---- 场地（3D 里简单几何生成：280×287.52 比赛场地按规则另配）----
-FIELD = None                # [待定] 场地 STL 或代码生成，暂无
+# ---- 比赛 场地（280×287.52 规则布局，下一轮做地图场景）----
+FIELD = None
