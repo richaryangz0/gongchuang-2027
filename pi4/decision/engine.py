@@ -39,6 +39,8 @@ class Snapshot:
     near_block_color: int = None          # block 行：近点物块颜色（1~6）
     turntable_direction: str = None       # turntable 行：None/"cw"/"ccw"（视觉待补齐）
     grasp_found: bool = None              # 去推算位置后视觉是否确认目标物块在（占位）
+    grasp_ok: bool = None                 # grasp_ok 行：抓取校验结论（True=抓到；
+                                          # None=窗口内未报告；连续 W 帧才采信）
     ring_idx: int = None                  # ring 行：当前对准环号（放置用，占位）
 
     # ---- 运动解算 ----
@@ -76,6 +78,68 @@ class ActionPacer:
         self.until = None
 
 
+class GraspAction:
+    """一次抓取尝试的门控子状态机（Issue #62 缺口 3：时长节拍 + 视觉校验）。
+
+    设计（2026-12-13 与用户定稿）：
+        ALIGN  发 align 占位指令，等 T_align（视觉伺服收敛信号接入前用时长近似）
+        EXEC   发 pick 指令（下压/闭合/抬升整段由运动层执行），等 T_close + T_lift
+               ——抬升期间底盘不动，为视觉校验窗口
+        VERIFY 消费 grasp_ok 观测：连续 W 帧同值才采信（单帧不可信，用户强调
+               "判断可能错，要持续判断"）；超时未结论 → FAIL 保守处理
+    结论映射（调用方执行）：
+        阶段一 PASS → pm.confirm_pick()；阶段二 PASS → pm.on_predicted_result(True)
+        FAIL → 阶段一回到等待（物块转走则 seen 逻辑自然接续）；
+               阶段二 → pm.on_predicted_result(False) → chase（物块还在就重抓，
+               转走了就追）—— 复用既有追及逻辑，不套新状态机。
+    """
+
+    ALIGN, EXEC, VERIFY = "align", "exec", "verify"
+
+    def __init__(self, now, params, target):
+        self.target = target                   # C.pick 指令用的颜色编号
+        self.phase = self.ALIGN
+        self.until = now + params.duration("align_s", 1.0)
+        self.exec_s = (params.duration("grasp_close_s", 1.5)
+                       + params.duration("lift_s", 1.0))
+        self.verify_frames = int(params.duration("verify_frames", 3))
+        self.last = None                       # 窗口内最近一次 grasp_ok
+        self.count = 0                         # 连续一致帧数
+        self.deadline = None                   # VERIFY 超时（秒，Snapshot.now 口径）
+
+    def drive(self, now, snap, params):
+        """推进一格。返回 (done, passed, cmd)；done=False 时 cmd 为 None。
+
+        phase 转换时通过 cmd 让调用方发对应指令（ALIGN→EXEC 时发 pick）。
+        """
+        if self.phase == self.ALIGN:
+            if now < self.until:
+                return False, None, None
+            self.phase = self.EXEC
+            self.until = now + self.exec_s
+            return False, None, C.pick(self.target)
+        if self.phase == self.EXEC:
+            if now < self.until:
+                return False, None, None
+            self.phase = self.VERIFY
+            self.deadline = now + params.duration("verify_timeout_s", 2.5)
+            self.last = None
+            self.count = 0
+            return False, None, None
+        # VERIFY
+        v = snap.grasp_ok
+        if v is not None:
+            if v == self.last:
+                self.count += 1
+            else:
+                self.last, self.count = v, 1
+            if self.count >= self.verify_frames:
+                return True, bool(v), None
+        if now >= self.deadline:
+            return True, False, None   # 超时未结论 → 保守判失败（重抓安全）
+        return False, None, None
+
+
 class DecisionEngine:
     """决策层主状态机。用法：
 
@@ -98,6 +162,9 @@ class DecisionEngine:
         # 动作节拍器（Issue #62 缺陷 2）：放置/抓回每块间隔 = 固定时长（待实测）
         self._place_pacer = ActionPacer(self.params.duration("place_s", 2.0))
         self._pick_pacer = ActionPacer(self.params.duration("pick_s", 2.0))
+        # 抓取门控（Issue #62 缺口 3）：None = 空闲；非 None = 抓取动作进行中
+        self.grasp_action = None
+        self.grasp_cooldown_until = -1.0       # FAIL 后的重抓冷却（Snapshot.now 口径）
 
     # ---------------------------------------------------------------- 主循环
 
@@ -131,33 +198,60 @@ class DecisionEngine:
         return cmds
 
     def _on_pick(self, snap):
-        """PICK：驱动抓取子状态机，载物区抓满 3 → 去粗加工区。"""
+        """PICK：驱动抓取子状态机 + 抓取门控（Issue #62），载物区抓满 3 → 去粗加工区。"""
         cmds = []
         pm = self.pick
-        if pm.phase == PickPhase.DIR_UNKNOWN:
-            # 阶段一：只看近点物块，方向未知。先处理方向（进阶段二优先），
-            # 再按近点颜色决定抓/等，避免方向到来时误抓。
-            if snap.turntable_direction:
-                pm.on_turntable(snap.turntable_direction)   # 视觉给方向 → 进阶段二
-            if pm.phase == PickPhase.DIR_UNKNOWN and snap.near_block_color is not None:
-                d = pm.on_near_block(snap.near_block_color)
-                if d == "pick":
-                    cmds.append(C.align(0.0, 0.0))   # 占位：视觉伺服对准近点
-                    pm.confirm_pick()
-        else:
-            # 阶段二：默认不动、不在就追
-            if snap.grasp_found is not None:
-                d = pm.on_predicted_result(snap.grasp_found)
-                if d == "chase":
-                    cmds.append(C.align(0.0, 0.0))   # 占位：按方向追下一位置
-                elif d == "next":
-                    cmds.append(C.pick(pm.current_target()))  # 占位：抓下一个目标
-                # d == "done"：本批抓满，下面 pm.full() 统一转 NAV_ROUGH，不再发 pick
+        now = snap.now
 
-        if pm.full():
-            self.state = State.NAV_ROUGH
-            a = self.params.anchor("rough")
-            cmds.append(C.nav(a.x, a.y, a.theta))
+        # ---- 进行中的抓取动作：推进门控子状态机 ----
+        if self.grasp_action is not None:
+            done, passed, cmd = self.grasp_action.drive(now, snap, self.params)
+            if cmd is not None:
+                cmds.append(cmd)
+            if not done:
+                return cmds
+            self.grasp_action = None
+            if passed:
+                if pm.phase == PickPhase.DIR_UNKNOWN:
+                    pm.confirm_pick()                    # 阶段一：出队
+                else:
+                    pm.on_predicted_result(True)         # 阶段二：出队 → next/done
+            else:
+                # FAIL：冷却（保持夹爪位置持续判定已由视觉做，这里冷却后重试）
+                self.grasp_cooldown_until = now + self.params.duration(
+                    "retry_cooldown_s", 2.0)
+                if pm.phase == PickPhase.DIR_KNOWN:
+                    pm.on_predicted_result(False)        # → chase（物块转走则追）
+
+        # ---- 空闲：满载转场 / 冷却 / 发起新抓取 ----
+        if self.grasp_action is None:
+            if pm.full():
+                a = self.params.anchor("rough")
+                cmds.append(C.nav(a.x, a.y, a.theta))
+                self.state = State.NAV_ROUGH
+                self._place_pacer.reset()
+                return cmds
+            if now < self.grasp_cooldown_until:
+                return cmds                              # 重抓冷却中
+            if pm.phase == PickPhase.DIR_UNKNOWN:
+                # 阶段一：先处理方向（进阶段二优先），再按近点颜色决定抓/等
+                if snap.turntable_direction:
+                    pm.on_turntable(snap.turntable_direction)
+                if pm.phase == PickPhase.DIR_UNKNOWN and snap.near_block_color is not None:
+                    d = pm.on_near_block(snap.near_block_color)
+                    if d == "pick":
+                        # 抓到确认延后到 VERIFY PASS（修复前此处直接 confirm）
+                        cmds.append(C.align(0.0, 0.0))   # 占位：伺服对准近点
+                        self.grasp_action = GraspAction(now, self.params,
+                                                        pm.current_target())
+            else:
+                # 阶段二：推算位置上有目标（grasp_found）→ 抓；没有 → 追（占位）
+                if snap.grasp_found is True:
+                    cmds.append(C.align(0.0, 0.0))       # 占位：对准推算位置
+                    self.grasp_action = GraspAction(now, self.params,
+                                                    pm.current_target())
+                elif snap.grasp_found is False:
+                    cmds.append(C.align(0.0, 0.0))       # 占位：按方向追下一位置
         return cmds
 
     def _on_nav_rough(self, snap):

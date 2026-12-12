@@ -123,6 +123,9 @@ class DecisionMain:
             # 只把确定的方向喂引擎；na（从未判出）不当作方向（PR #38 格式）
             d = tt[1]["dir"]
             s.turntable_direction = d if d in ("cw", "ccw") else None
+        gok = self.latest.get("grasp_ok")
+        if gok:
+            s.grasp_ok = bool(gok[1]["ok"])
         s.pose_arrived = self.status["arrived"]
         s.f407_state = self.status["f407"]
         s.start_signal = self.status["start"]
@@ -306,12 +309,18 @@ DEMO_OBS_SCRIPT = [
 
 
 class FakeVision(threading.Thread):
-    """假视觉：按脚本时序把观测行发到 main 的观测端口。"""
+    """假视觉：按脚本时序把观测行发到 main 的观测端口。
 
-    def __init__(self, port, script=None):
+    loop_lines 非空时：脚本播完后按 1s 间隔**交替**循环发送这些行（电平语义 +
+    决策层同色去重，幂等）。用途：时长驱动后流程节奏变慢（Issue #62），batch2
+    的抓取观测不能靠一次性脚本定时，改由循环供给直到流程推进到它。
+    """
+
+    def __init__(self, port, script=None, loop_lines=None):
         super().__init__(daemon=True)
         self.port = port
         self.script = script if script is not None else DEMO_OBS_SCRIPT
+        self.loop_lines = loop_lines or []
 
     def run(self):
         time.sleep(0.15)   # 等 main 起来
@@ -326,14 +335,21 @@ class FakeVision(threading.Thread):
             if wait > 0:
                 time.sleep(wait)
             s.sendall((line + "\n").encode("utf-8"))
-        s.close()
+        i = 0
+        while self.loop_lines:
+            time.sleep(1.0)
+            s.sendall((self.loop_lines[i % len(self.loop_lines)] + "\n")
+                      .encode("utf-8"))
+            i += 1
 
 
 class FakeMotion(threading.Thread):
     """假运动解算：收指令行记录，并按节奏回发状态行（--demo 与 E2E 测试共用）。
 
     节奏：连接后先发 f407 READY + start；之后每 0.35s 发 arrived 1（导航推进）、
-    每 0.5s 发 grasp_found 1（抓取推进）。均为占位语义，见模块 docstring。
+    每 0.7s 发 grasp_found 1（抓取推进）。抓取校验 grasp_ok 是视觉观测行，
+    由 FakeVision 的 loop_lines 提供（走观测通道），不在本线程发。
+    均为占位语义，见模块 docstring。
     """
 
     def __init__(self):
@@ -364,7 +380,7 @@ class FakeMotion(threading.Thread):
                     conn.sendall(b"arrived 1\n")
                     self.stop_evt.wait(0.35)
                     conn.sendall(b"grasp_found 1\n")
-                    self.stop_evt.wait(0.15)
+                    self.stop_evt.wait(0.35)
             except OSError:
                 pass
 
