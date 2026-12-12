@@ -5,6 +5,8 @@
 用法：
     python viewer.py --demo            # 无 TCP：脚本化动作循环，肉眼核对几何
     python viewer.py --demo --speed 2  # demo 动作加速 2 倍
+    python viewer.py --tcp             # 联动模式：收 sim_main UDP 状态实时渲染
+        （sim_main 侧：python sim_main.py --tcp 9000 --viewer）
 
 分层纪律（用户 2026-12-13 定）：
     电机模型管"轴"（f407sim），传动层管"轴→末端"换算，本文件只管"末端→画面"。
@@ -21,9 +23,11 @@
     伸缩压板高度、夹爪挂点与朝向、物块在托盘上的半径分布。
 """
 import argparse
+import json
 import math
 import os
 import shutil
+import socket
 import tempfile
 import time
 
@@ -212,6 +216,40 @@ def demo_state(t):
     return st
 
 
+# ---------------------------------------------------------------- 联动模式
+
+class UdpState:
+    """收 sim_main --viewer 的 UDP 状态包（JSON，30Hz），持有最新一帧。
+
+    无连接、非阻塞：包没来就保持上一帧（车静止），断了不崩。
+    """
+
+    def __init__(self, port):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.setblocking(False)
+        self.latest = None
+
+    def poll(self):
+        try:
+            while True:
+                data = self.sock.recv(65536)
+                self.latest = json.loads(data.decode("ascii"))
+        except BlockingIOError:
+            pass
+        return self.latest
+
+
+def state_from_snapshot(snap):
+    """f407sim.snapshot() 字典 → SimState（字段一一对应；末端机构随
+    v1 CMD 舵机帧解析接入后补，当前保持零位）。"""
+    s = SimState()
+    s.x, s.z, s.heading = snap["pose"]
+    s.wheel_deg = list(snap["wheel_deg"])
+    s.pod_deg = list(snap["pod_deg"])
+    return s
+
+
 # ---------------------------------------------------------------- 场景
 
 class Scene:
@@ -361,11 +399,30 @@ def main():
     ap = argparse.ArgumentParser(description="比赛仿真器 3D 可视化")
     ap.add_argument("--demo", action="store_true", help="脚本化动作循环（无 TCP）")
     ap.add_argument("--speed", type=float, default=1.0, help="demo 时间倍速")
+    ap.add_argument("--tcp", action="store_true",
+                    help="联动模式：监听 sim_main UDP 状态实时渲染")
+    ap.add_argument("--state-port", type=int, default=9100,
+                    help="UDP 状态监听口（默认 9100，与 sim_main --viewer-port 一致）")
     ap.add_argument("--hz", type=float, default=30.0)
     args = ap.parse_args()
 
     scene = Scene()
-    scene.run(lambda t: demo_state(t * args.speed), hz=args.hz)
+    if args.tcp:
+        rx = UdpState(args.state_port)
+        last = SimState()
+
+        def state_fn(_t):
+            nonlocal last
+            snap = rx.poll()
+            if snap:
+                last = state_from_snapshot(snap)
+            return last
+
+        print("[viewer] 联动模式：UDP 127.0.0.1:%d 等待 sim_main --viewer ..."
+              % args.state_port)
+        scene.run(state_fn, hz=args.hz)
+    else:
+        scene.run(lambda t: demo_state(t * args.speed), hz=args.hz)
 
 
 if __name__ == "__main__":

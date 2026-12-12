@@ -121,8 +121,13 @@ class SimF407:
 
         # ---- 世界模型（理想积分）----
         # 车体系速度（m/s, rad/s）—— 由 wheel_steps 经麦轮 FK 反解
-        self.body_v = [0.0, 0.0, 0.0]         # vx, vy(横), w
-        self.pose = [0.0, 0.0, 0.0]           # 世界系 x, y(横), theta —— 装配系映射见 geometry
+        self.body_v = [0.0, 0.0, 0.0]         # vx(车头), vy(横向), w
+        # 装配系位姿 [x_m, z_m, theta_rad]，与 geometry.py 对齐：
+        #   theta=0 车头 +x；绕 +y 右手系转 → 正 w 使车头 +x 转向 -z。
+        #   vy 正方向 = Ry(θ)·(0,0,1)，即 θ=0 时沿 +z（车哪一侧随 X 构型口径冻结）。
+        self.pose = [0.0, 0.0, 0.0]
+        # 四轮累计转过的步数（viewer 换轮自转角用）
+        self.wheel_travel = [0.0, 0.0, 0.0, 0.0]
         # OPS9 编码器 tot（mm 位移沿各自滚动轴积分 → counts）
         self.pod_disp = [0.0, 0.0]            # pod1 沿 x（mm），pod2 沿 z（mm）
 
@@ -249,12 +254,19 @@ class SimF407:
         w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
         self.body_v = [vx, vy, w]
 
-        # 位姿积分（装配系：x/z 地面，绕 y 轴转 θ；车头朝向由使用方映射）
+        # 位姿积分（装配系，绕 y 轴右手系：车头方向 (cosθ, -sinθ)、横向 (sinθ, cosθ)）
         if dt > 0:
-            self.pose[0] += (self.body_v[0]) * dt         # 简化：vx 沿世界 x
-            self.pose[1] += self.body_v[2] * dt
-            # 车体系 vy/w 对 pod 编码器的影响见 pod_disp；位姿完整旋转积分
-            # 待可视化接入后按 θ 旋转矩阵补（理想版先直线语义，标记 TODO）
+            th = self.pose[2]
+            c, s = math.cos(th), math.sin(th)
+            self.pose[0] += (self.body_v[0] * c + self.body_v[1] * s) * dt
+            self.pose[1] += (-self.body_v[0] * s + self.body_v[1] * c) * dt
+            self.pose[2] += self.body_v[2] * dt
+
+        # 轮子累计行程（步）→ viewer 轮自转角
+        if dt > 0:
+            self.wheel_travel = [t + w * dt
+                                 for t, w in zip(self.wheel_travel,
+                                                 self.wheel_steps)]
 
         # OPS9 编码器：位移沿滚动轴积分 → tot（counts）
         if dt > 0:
@@ -319,3 +331,20 @@ class SimF407:
         f = build_frame(TYPE_STATUS, self.tx_seq, p)
         self.tx_seq += 1
         return f
+
+    # ------------------------------------------------------------ viewer 快照
+
+    def snapshot(self):
+        """viewer 联动用状态快照（装配系 mm / deg，可直接渲染）。
+
+        目前只驱动底盘（pose / 麦轮自转 / OPS9 从动轮）；
+        云台 / 升降 / 伸缩 / 夹爪待 v1 CMD 舵机帧解析接入后补字段。
+        """
+        return {
+            "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
+                     math.degrees(self.pose[2])],
+            "wheel_deg": [t / STEPS_PER_MOTOR_REV * 360.0
+                          for t in self.wheel_travel],
+            "pod_deg": [d / (POD_WHEEL_DIAMETER_MM / 2.0) * 180.0 / math.pi
+                        for d in self.pod_disp],
+        }
