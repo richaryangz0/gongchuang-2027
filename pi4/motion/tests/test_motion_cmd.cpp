@@ -87,13 +87,7 @@ int main() {
         ::send(fd, out.data(), out.size(), 0);
     };
     send("nav 1.0 1.5 2.5 0.7");
-    send("align 2.0 -3.0 4.0");
-    send("pick 3.0 4");
-    send("place 4.0 rough 2");
-    send("show_stats 5.0 452+321+254+312 5 4");
-    send("bogus line here");
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
     // 3. nav 后收到 arrived 0
     bool gotArrived = false;
@@ -103,7 +97,33 @@ int main() {
     }
     check(gotArrived, "nav 后状态行 arrived 0");
 
-    // 4. 解析计数
+    // 4. nav 触发 SESSION_CMD 零速帧（不发送）：逐字节校验
+    {
+        const auto& f = app.lastFrame();
+        check(app.stats().encodedFrames.load() == 1, "nav 编码 1 帧");
+        check(f.size() == 2 + 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN + 2,
+              "帧总长 28B", std::to_string(f.size()));
+        check(f[0] == motion::FRAME_HEAD0 && f[1] == motion::FRAME_HEAD1, "帧头 AA 55");
+        check(f[2] == motion::TYPE_SESSION_CMD, "TYPE=0x12");
+        check(f[3] == motion::SESSION_CMD_PAYLOAD_LEN, "LEN=20");
+        uint16_t crc = motion::crc16_ccitt(&f[2], 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN);
+        uint16_t crcIn = uint16_t(f[f.size() - 2] | (f[f.size() - 1] << 8));
+        check(crc == crcIn, "CRC16 自洽");
+        const uint8_t* p = &f[6];           // 跳过 AA 55 TYPE LEN SEQ
+        bool zeros = true;
+        for (int i = 0; i < 20; ++i) zeros = zeros && p[i] == 0;
+        check(zeros, "SESSION_CMD 零速占位（token=0/mode=0/轮速=0/舵机=0）");
+    }
+
+    send("align 2.0 -3.0 4.0");
+    send("pick 3.0 4");
+    send("place 4.0 rough 2");
+    send("show_stats 5.0 452+321+254+312 5 4");
+    send("bogus line here");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    // 5. 解析计数
     check(app.stats().nav.load() == 1, "nav 解析 1 条");
     check(app.stats().align.load() == 1, "align 解析 1 条");
     check(app.stats().pick.load() == 1, "pick 解析 1 条");
@@ -113,23 +133,23 @@ int main() {
     check(app.stats().navX.load() == 1.5 && app.stats().navY.load() == 2.5 &&
           app.stats().navTheta.load() == 0.7, "nav 目标值正确");
 
-    // 5. v2 帧编码（不发送）：结构逐字节校验
-    const auto& f = app.lastFrame();
-    check(app.stats().encodedFrames.load() == 1, "编码 1 帧");
-    check(f.size() == 2 + 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN + 2,
-          "帧总长 28B", std::to_string(f.size()));
-    check(f[0] == motion::FRAME_HEAD0 && f[1] == motion::FRAME_HEAD1, "帧头 AA 55");
-    check(f[2] == motion::TYPE_SESSION_CMD, "TYPE=0x12");
-    check(f[3] == motion::SESSION_CMD_PAYLOAD_LEN, "LEN=20");
-    // CRC 自洽：CRC 覆盖 TYPE..PAYLOAD，最后两字节小端
-    uint16_t crc = motion::crc16_ccitt(&f[2], 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN);
-    uint16_t crcIn = uint16_t(f[f.size() - 2] | (f[f.size() - 1] << 8));
-    check(crc == crcIn, "CRC16 自洽");
-    // CMD16 零速占位：mode=0、flags=0、wheel 全 0、servo 全 0
-    const uint8_t* p = &f[6];           // 跳过 AA 55 TYPE LEN SEQ
-    bool zeros = p[0] == 0 && p[1] == 0; // token 低两字节（token=0）
-    for (int i = 0; i < 20; ++i) zeros = zeros && p[i] == 0;
-    check(zeros, "SESSION_CMD 零速占位（token=0/mode=0/轮速=0/舵机=0）");
+    // 6. show_stats 触发 DISPLAY 帧（不发送）：逐字节校验
+    {
+        const auto& f = app.lastFrame();
+        check(app.stats().encodedFrames.load() == 2, "编码 2 帧");
+        check(f.size() == 2 + 1 + 1 + 2 + motion::DISPLAY_PAYLOAD_LEN + 2,
+              "DISPLAY 帧总长", std::to_string(f.size()));
+        check(f[2] == motion::TYPE_DISPLAY, "TYPE=0x15");
+        check(f[3] == motion::DISPLAY_PAYLOAD_LEN, "LEN=20");
+        uint16_t crc = motion::crc16_ccitt(&f[2], 1 + 1 + 2 + motion::DISPLAY_PAYLOAD_LEN);
+        uint16_t crcIn = uint16_t(f[f.size() - 2] | (f[f.size() - 1] << 8));
+        check(crc == crcIn, "DISPLAY CRC16 自洽");
+        const uint8_t* p = &f[6];           // 跳过 AA 55 TYPE LEN SEQ
+        check(std::string(reinterpret_cast<const char*>(p), 15) == "452+321+254+312",
+              "task_code 正确");
+        check(motion::getU16(p + 16) == 5, "picked=5");
+        check(motion::getU16(p + 18) == 4, "placed=4");
+    }
 
     // 6. 断开后服务端不崩，能等重连
     ::close(fd);
