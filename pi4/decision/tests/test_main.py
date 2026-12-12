@@ -91,18 +91,28 @@ def test_nav_resets_arrived():
 
 
 def test_e2e_demo():
-    """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。"""
+    """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。
+
+    用快节奏动作时长（参数即接口的体现：仿真/测试与实机共用参数结构，只改数值）。
+    """
+    fast = MatchParams(action_durations={
+        "align_s": 0.2, "grasp_close_s": 0.3, "lift_s": 0.2,
+        "place_s": 0.5, "pick_s": 0.5,
+        "verify_frames": 2, "verify_timeout_s": 1.0,
+        "retry_cooldown_s": 0.5,
+    })
     mot = M.FakeMotion()
     mot.start()
     check("假运动解算就绪", mot.ready_evt.wait(2.0))
 
-    dm = M.DecisionMain(params=MatchParams(), obs_port=0,
+    dm = M.DecisionMain(params=fast, obs_port=0,
                         cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
-    # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在 ~20s，
-    # 一次性脚本早已耗尽）：2/5 交替 → batch2 阶段一 [2,5] → 推 4 进阶段二。
-    # demo 脚本里 3.0s/4.2s 的两行是 batch1 节奏的历史遗留，保留不动。
+    # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在数秒后，
+    # 一次性脚本早已耗尽）；grasp_ok 是视觉观测行，同走循环（VERIFY 消费）。
+    # 循环顺序把 grasp_ok 放首位，保证 VERIFY 窗口 1s 内能拿到 2 帧一致结论。
     vis = M.FakeVision(dm.obs_port_actual,
-                       loop_lines=["block 20.0 2 1 1 0.9",
+                       loop_lines=["grasp_ok 20.0 1 0.95",
+                                   "block 20.5 2 1 1 0.9",
                                    "block 21.0 5 1 1 0.9"])
     vis.start()
 
