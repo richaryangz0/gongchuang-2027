@@ -266,8 +266,23 @@ private:
         if (std::sscanf(line.c_str(), "show_stats %lf %63s %d %d",
                         &t, code, &picked, &placed) == 4) {
             stats_.showStats.fetch_add(1);
-            std::printf("[motion] show_stats: %s 抓%d 放%d（屏幕链路待接）\n",
-                        code, picked, placed);
+            std::printf("[motion] show_stats: %s 抓%d 放%d\n", code, picked, placed);
+            // 编码 DISPLAY 帧——只入缓冲不发送（与 nav 零速帧同纪律，真串口待接）
+            DisplayMsg d{};
+            std::memset(d.task_code, 0, sizeof(d.task_code));
+            std::strncpy(d.task_code, code, sizeof(d.task_code) - 1);
+            d.picked = uint16_t(picked);
+            d.placed = uint16_t(placed);
+            uint8_t payload[DISPLAY_PAYLOAD_LEN];
+            packDisplay(d, payload);
+            uint8_t frame[FRAME_MAX];
+            size_t n = buildFrame(TYPE_DISPLAY, uint16_t(stats_.encodedFrames.load() + 1),
+                                 payload, DISPLAY_PAYLOAD_LEN, frame);
+            if (n > 0) {
+                lastFrame_.assign(frame, frame + n);
+                stats_.encodedFrames.fetch_add(1);
+                std::printf("[motion] 已编码 DISPLAY 帧 %zu B（不发送）\n", n);
+            }
             return;
         }
         stats_.badLines.fetch_add(1);

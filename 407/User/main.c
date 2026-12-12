@@ -477,6 +477,55 @@ static void can_service(PD42Sched *s, Safety *safety) {
 }
 #endif
 
+#if BOARD_LCD_ENABLE
+/* u16 → 十进制字符串（写回 p，返回写后指针）。picked/placed 最大 65535（5 位）。 */
+static char *lcd_put_u16(char *p, uint16_t v) {
+    char t[5];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    while (n)
+        *p++ = t[--n];
+    return p;
+}
+/* 收到 DISPLAY 帧（task_code[16] + picked u16 + placed u16），拼淘晶驰指令发屏。
+ * 屏侧布局（上位机工程需对齐，见接口契约 DISPLAY 15h）：
+ *   t0 = 文本控件，显示任务码原文（如 "452+321+254+312"）
+ *   n0 = 数字控件，显示正确抓取数
+ *   n1 = 数字控件，显示正确放置数
+ * 中文标签（"正确抓取数："等）由屏侧工程写死，F407 只发数字与任务码（ASCII），
+ * 避免 F407 侧 GB2312 编码耦合。 */
+static void lcd_show_display(const WireFrame *f) {
+    char cmd[40];
+    char *p;
+    unsigned i;
+    uint16_t picked = wire_u16(f->data + 16);
+    uint16_t placed = wire_u16(f->data + 18);
+    /* 1. 任务码：t0.txt="<task_code>" */
+    memcpy(cmd, "t0.txt=\"", 8u);
+    p = cmd + 8;
+    for (i = 0; i < 16u && f->data[i]; i++)
+        *p++ = (char)f->data[i];
+    *p++ = '"';
+    *p = 0;
+    board_lcd_send_cmd(cmd);
+    /* 2. 正确抓取数：n0.val=<picked> */
+    memcpy(cmd, "n0.val=", 7u);
+    p = cmd + 7;
+    p = lcd_put_u16(p, picked);
+    *p = 0;
+    board_lcd_send_cmd(cmd);
+    /* 3. 正确放置数：n1.val=<placed> */
+    memcpy(cmd, "n1.val=", 7u);
+    p = cmd + 7;
+    p = lcd_put_u16(p, placed);
+    *p = 0;
+    board_lcd_send_cmd(cmd);
+}
+#endif /* BOARD_LCD_ENABLE */
+
 int main(void) {
     Safety safety;
     WireParser parser;
@@ -504,6 +553,9 @@ int main(void) {
     board_encoder_init();
     encoder_init(&enc1, board_encoder_raw(0), board_encoder_mask(0));
     encoder_init(&enc2, board_encoder_raw(1), board_encoder_mask(1));
+#if BOARD_LCD_ENABLE
+    board_lcd_init(); /* 屏幕 UART4（PC10/PC11，9600），纯输出 */
+#endif
 #if BOARD_BT_ENABLE
     /* 蓝牙（USART2 PA2/PA3 + PC0=EN）：接口已就绪留给上层急停/遥控协议。
      * 当前主循环不读 board_bt_rx_byte()；模块空闲自发不发送，接收环不会积压。
@@ -550,8 +602,14 @@ int main(void) {
         }
         for (budget = 0; budget < 128u && board_rx_byte(&byte); budget++) {
             last_rx = board_micros();
-            if (wire_feed(&parser, byte, &in))
-                safety_receive(&safety, &in, board_micros(), board_live_faults());
+            if (wire_feed(&parser, byte, &in)) {
+#if BOARD_LCD_ENABLE
+                if (in.type == MSG_DISPLAY && in.len == 20u)
+                    lcd_show_display(&in);
+                else
+#endif
+                    safety_receive(&safety, &in, board_micros(), board_live_faults());
+            }
         }
 #if BOARD_CAN_SCHED_ENABLE
         /* 只读轮询在故障后停止，避免持续重发把总线拖进 bus-off。 */

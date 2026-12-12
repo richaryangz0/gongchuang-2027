@@ -1,10 +1,15 @@
 // test_motion_cmd.cpp —— motion_main 实机入口回环测试（纯 localhost，无硬件）
 //
-// 覆盖（Issue #35 片 1 判据）：
+// 覆盖（Issue #35 片 1 判据 + DISPLAY 链路 #56 断言）：
 //   1. 指令行解析：决策层 fmt_cmd 五种格式 + 坏行拒绝
-//   2. nav 闭环：三段式控制器在完美底盘模型下收敛，到位边沿回发 arrived 1
-//   3. v2 编码路径：nav 触发 SESSION_CMD mode=1 帧编码（不发送），帧结构逐字节校验
-//   4. 状态行回发：连接后 f407 DISARMED、nav 后 arrived 0（重置）→ arrived 1（到位）
+//   2. DISPLAY 帧：show_stats 编码 task_code/picked/placed（Idle 相位下无竞态校验）
+//   3. nav 闭环：三段式控制器在完美底盘模型下收敛，到位边沿回发 arrived 1
+//   4. v2 编码路径：nav 触发 SESSION_CMD mode=1 帧编码（不发送），50Hz 持续，逐字节校验
+//   5. 状态行回发：连接后 f407 DISARMED、nav 后 arrived 0（重置）→ arrived 1（到位）
+//
+// 竞态说明：nav 启动后 50Hz tick 持续覆盖 lastFrame，所以 DISPLAY 帧必须在任何
+// nav 之前校验（Idle 相位 controlTick 不编码）；nav 之后再校验 lastFrame 时它必为
+// 最新一拍 SESSION_CMD。这是 #47（nav 闭环）与 #56（DISPLAY 链路）合并后的联合语义。
 #include <motion/cmd_server.h>
 #include <motion/protocol.h>
 
@@ -87,11 +92,35 @@ int main() {
         std::string out = s + "\n";
         ::send(fd, out.data(), out.size(), 0);
     };
-    send("nav 1.0 1.5 2.5 0.7");       // 远目标：全程闭环跑，不等到位
+
+    // 2a. show_stats 先行（nav 未启动，tick 处于 Idle 不编码，DISPLAY 帧无竞态）
+    send("show_stats 5.0 452+321+254+312 5 4");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+    // 2b. DISPLAY 帧（不发送）：逐字节校验（#56 断言）
+    {
+        const auto& f = app.lastFrame();
+        check(app.stats().encodedFrames.load() == 1, "show_stats 编码 1 帧");
+        check(f.size() == 2 + 1 + 1 + 2 + motion::DISPLAY_PAYLOAD_LEN + 2,
+              "DISPLAY 帧总长", std::to_string(f.size()));
+        check(f[0] == motion::FRAME_HEAD0 && f[1] == motion::FRAME_HEAD1, "帧头 AA 55");
+        check(f[2] == motion::TYPE_DISPLAY, "TYPE=0x15");
+        check(f[3] == motion::DISPLAY_PAYLOAD_LEN, "LEN=20");
+        uint16_t crc = motion::crc16_ccitt(&f[2], 1 + 1 + 2 + motion::DISPLAY_PAYLOAD_LEN);
+        uint16_t crcIn = uint16_t(f[f.size() - 2] | (f[f.size() - 1] << 8));
+        check(crc == crcIn, "DISPLAY CRC16 自洽");
+        const uint8_t* p = &f[6];           // 跳过 AA 55 TYPE LEN SEQ
+        check(std::string(reinterpret_cast<const char*>(p), 15) == "452+321+254+312",
+              "task_code 正确");
+        check(motion::getU16(p + 16) == 5, "picked=5");
+        check(motion::getU16(p + 18) == 4, "placed=4");
+    }
+
+    // 2c. nav 远目标（全程闭环跑，10s 内到不了）+ 其余指令 + 坏行
+    send("nav 1.0 1.5 2.5 0.7");
     send("align 2.0 -3.0 4.0");
     send("pick 3.0 4");
     send("place 4.0 rough 2");
-    send("show_stats 5.0 452+321+254+312 5 4");
     send("bogus line here");
 
     // 3. nav 后收到 arrived 0（重置语义）
@@ -115,8 +144,11 @@ int main() {
           app.stats().navTheta.load() == 0.7, "nav 目标值正确");
 
     // 5. v2 帧编码（不发送）：50Hz 闭环持续编码，帧结构逐字节校验
+    //    （encodedFrames 含前面 DISPLAY 的 1 帧，此处只要求闭环已持续编码多帧；
+    //      lastFrame 被 tick 持续覆盖，此刻必为最新一拍 SESSION_CMD）
     const int frames = app.stats().encodedFrames.load();
-    check(frames >= 5, "闭环 50Hz 持续编码（300ms ≥ 5 帧）", std::to_string(frames));
+    check(frames >= 6, "闭环 50Hz 持续编码（300ms ≥ 5 帧 + DISPLAY 1 帧）",
+          std::to_string(frames));
     const auto& f = app.lastFrame();
     check(f.size() == 2 + 1 + 1 + 2 + motion::SESSION_CMD_PAYLOAD_LEN + 2,
           "帧总长 28B", std::to_string(f.size()));
