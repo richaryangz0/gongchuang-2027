@@ -14,12 +14,22 @@
 STL 清单：sw模型/仿真模型/ 下，加载时按 role 给 transform（见 MESHES）。
 """
 
+import os
+
+# STL 根目录（单点，可用环境变量 SIM_STL_DIR 覆盖，挪 WSL/Pi 时只改这里）
+STL_DIR = os.environ.get("SIM_STL_DIR", r"D:\gongchuang\sw模型\仿真模型")
+
+
+def _stl(name):
+    return os.path.join(STL_DIR, name)
+
+
 # ---- 地面与基准 ----
 GROUND_Y = -17.7            # [推导] OPS9 轮：轴 11.3 - 半径 29
 TOP_PLATE_Y = (0.0, 3.0)    # [实测] 底板底/顶面（底板 STL y 0..3）
 
 # ---- 底盘（静态本体，来自 总装配.STL，装配坐标系原样加载）----
-CHASSIS_STL = r"D:\gongchuang\sw模型\仿真模型\总装配.STL"
+CHASSIS_STL = _stl("总装配.STL")
 
 # ---- 麦轮 ×4（80mm，动力轮）----
 MECANUM_WHEEL_STL = r"D:\gongchuang\sw模型\仿真模型\麦轮.STL"
