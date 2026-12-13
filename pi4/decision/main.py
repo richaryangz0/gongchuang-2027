@@ -60,11 +60,12 @@ class DecisionMain:
     """
 
     def __init__(self, params=None, obs_port=6002,
-                 cmd_host="127.0.0.1", cmd_port=7000, hz=20.0):
+                 cmd_host="127.0.0.1", cmd_port=7000, hz=20.0, obs_host="0.0.0.0"):
         self.engine = DecisionEngine(params=params or match_params.load())
         self.cmd_host, self.cmd_port = cmd_host, cmd_port
         self.period = 1.0 / max(hz, 0.1)
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
+        self.grasp_received = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -72,7 +73,7 @@ class DecisionMain:
         # 观测监听：bind 时就定端口（port=0 时由系统分配，测试用）
         self.obs_listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.obs_listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.obs_listen.bind(("0.0.0.0", obs_port))
+        self.obs_listen.bind((obs_host, obs_port))
         self.obs_listen.listen(1)
         self.obs_port_actual = self.obs_listen.getsockname()[1]
         self.obs_conn = None
@@ -88,6 +89,13 @@ class DecisionMain:
         """观测行 → latest 表（按 kind 存最新值）。坏行静默丢弃。"""
         kind, t, fields = observations.parse_obs_line(line)
         if kind is not None:
+            if kind == "grasp_ok":
+                last = self.latest.get(kind)
+                if last and t <= last[0]:
+                    return
+                if fields["conf"] <= 0:
+                    return
+                self.grasp_received = time.monotonic()
             self.latest[kind] = (t, fields)
 
     def handle_status_line(self, line):
@@ -126,6 +134,8 @@ class DecisionMain:
         gok = self.latest.get("grasp_ok")
         if gok:
             s.grasp_ok = bool(gok[1]["ok"])
+            s.grasp_stamp = gok[0]
+            s.grasp_received = self.grasp_received
         s.pose_arrived = self.status["arrived"]
         s.f407_state = self.status["f407"]
         s.start_signal = self.status["start"]
@@ -201,6 +211,8 @@ class DecisionMain:
                     pass
             self.obs_conn = conn
             self.obs_buf = b""
+            self.latest.pop("grasp_ok", None)
+            self.grasp_received = None
             print("[decision] 观测链路已连接 %r" % (addr,), file=sys.stderr)
         except (OSError, BlockingIOError):
             pass
@@ -311,7 +323,7 @@ DEMO_OBS_SCRIPT = [
 class FakeVision(threading.Thread):
     """假视觉：按脚本时序把观测行发到 main 的观测端口。
 
-    loop_lines 非空时：脚本播完后按 1s 间隔**交替**循环发送这些行（电平语义 +
+    loop_lines 非空时：脚本播完后按 0.14s 间隔交替循环发送新观测（电平语义 +
     决策层同色去重，幂等）。用途：时长驱动后流程节奏变慢（Issue #62），batch2
     的抓取观测不能靠一次性脚本定时，改由循环供给直到流程推进到它。
     """
@@ -336,11 +348,15 @@ class FakeVision(threading.Thread):
                 time.sleep(wait)
             s.sendall((line + "\n").encode("utf-8"))
         i = 0
-        while self.loop_lines:
-            time.sleep(1.0)
-            s.sendall((self.loop_lines[i % len(self.loop_lines)] + "\n")
-                      .encode("utf-8"))
-            i += 1
+        with s:
+            while self.loop_lines:
+                time.sleep(.14)
+                kind, _, fields = self.loop_lines[i % len(self.loop_lines)].split(maxsplit=2)
+                try:
+                    s.sendall(f"{kind} {time.monotonic():.6f} {fields}\n".encode("utf-8"))
+                except OSError:
+                    break
+                i += 1
 
 
 class FakeMotion(threading.Thread):
@@ -429,6 +445,8 @@ def main():
     ap = argparse.ArgumentParser(description="决策层进程入口（薄壳）")
     ap.add_argument("--obs-port", type=int, default=6002,
                     help="观测监听端口（视觉连这里）")
+    ap.add_argument("--obs-host", default="0.0.0.0", help="观测监听地址")
+    ap.add_argument("--params", default=match_params.DEFAULT_YAML, help="比赛参数文件")
     ap.add_argument("--cmd-host", default="127.0.0.1", help="运动解算地址")
     ap.add_argument("--cmd-port", type=int, default=7000, help="运动解算指令端口")
     ap.add_argument("--hz", type=float, default=20.0, help="tick 频率")
@@ -441,8 +459,11 @@ def main():
     if args.demo:
         run_demo(args.seconds or 12.0)
         return 0
-    dm = DecisionMain(obs_port=args.obs_port, cmd_host=args.cmd_host,
-                      cmd_port=args.cmd_port, hz=args.hz)
+    dm = DecisionMain(params=match_params.load(args.params), obs_port=args.obs_port,
+                      cmd_host=args.cmd_host, cmd_port=args.cmd_port, hz=args.hz,
+                      obs_host=args.obs_host)
+    if args.obs_port == 0:
+        print(dm.obs_port_actual, flush=True)
     print("[decision] obs 监听 %d，cmd -> %s:%d"
           % (dm.obs_port_actual, args.cmd_host, args.cmd_port), file=sys.stderr)
     dm.run(args.seconds)

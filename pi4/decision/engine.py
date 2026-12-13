@@ -41,6 +41,8 @@ class Snapshot:
     grasp_found: bool = None              # 去推算位置后视觉是否确认目标物块在（占位）
     grasp_ok: bool = None                 # grasp_ok 行：抓取校验结论（True=抓到；
                                           # None=窗口内未报告；连续 W 帧才采信）
+    grasp_stamp: float = None             # 来源帧的时间戳，用于去重
+    grasp_received: float = None          # 决策进程收到该帧的单调秒
     ring_idx: int = None                  # ring 行：当前对准环号（放置用，占位）
 
     # ---- 运动解算 ----
@@ -106,6 +108,8 @@ class GraspAction:
         self.last = None                       # 窗口内最近一次 grasp_ok
         self.count = 0                         # 连续一致帧数
         self.deadline = None                   # VERIFY 超时（秒，Snapshot.now 口径）
+        self.verify_start = None
+        self.last_stamp = None
 
     def drive(self, now, snap, params):
         """推进一格。返回 (done, passed, cmd)；done=False 时 cmd 为 None。
@@ -122,21 +126,26 @@ class GraspAction:
             if now < self.until:
                 return False, None, None
             self.phase = self.VERIFY
+            self.verify_start = now
             self.deadline = now + params.duration("verify_timeout_s", 2.5)
             self.last = None
             self.count = 0
             return False, None, None
         # VERIFY
+        if now >= self.deadline:
+            return True, False, None
         v = snap.grasp_ok
-        if v is not None:
+        stamp = snap.grasp_stamp if snap.grasp_stamp is not None else snap.now
+        received = snap.grasp_received if snap.grasp_received is not None else snap.now
+        if (v is not None and self.verify_start <= received <= now and
+                (self.last_stamp is None or stamp > self.last_stamp)):
+            self.last_stamp = stamp
             if v == self.last:
                 self.count += 1
             else:
                 self.last, self.count = v, 1
             if self.count >= self.verify_frames:
                 return True, bool(v), None
-        if now >= self.deadline:
-            return True, False, None   # 超时未结论 → 保守判失败（重抓安全）
         return False, None, None
 
 
@@ -178,7 +187,7 @@ class DecisionEngine:
     def _on_init(self, snap):
         """INIT 上电自检：等一键启动 + 407 握手就绪，然后去原料区读码。"""
         cmds = []
-        if snap.start_signal and snap.f407_state == "READY":
+        if snap.start_signal and snap.f407_state in ("READY", "ARMED"):
             self.state = State.NAV_READ
             a = self.params.anchor("raw")
             cmds.append(C.nav(a.x, a.y, a.theta))
@@ -190,8 +199,12 @@ class DecisionEngine:
         # 远程读码：解析 qr 原文（同一时刻只解析一次）
         if snap.qr_text and self.task is None:
             parsed, _ = task_code.try_parse_task_code(snap.qr_text)
-            if parsed:
+            if (parsed and len(set(parsed["batch1_colors"])) == 3
+                    and set(parsed["batch1_colors"]) == set(parsed["batch2_colors"])
+                    and all(set(parsed[f"batch{batch}_pos"]) == {1, 2, 3}
+                            for batch in (1, 2))):
                 self.task = parsed
+                cmds.append(C.show_stats(parsed["raw"], 0, 0))
         if snap.pose_arrived and self.task is not None:
             self.state = State.PICK
             self.pick = PickMachine(self._batch_colors())
@@ -212,6 +225,7 @@ class DecisionEngine:
                 return cmds
             self.grasp_action = None
             if passed:
+                self.stats["picked_correct"] += 1
                 if pm.phase == PickPhase.DIR_UNKNOWN:
                     pm.confirm_pick()                    # 阶段一：出队
                 else:
@@ -271,15 +285,14 @@ class DecisionEngine:
         cmds = []
         if self._place_pacer.busy(snap.now):
             return cmds
-        if snap.ring_idx is not None and snap.pose_arrived:
-            # 占位：视觉伺服对准 2 号环，逐块放下
-            cmds.append(C.place("rough", snap.ring_idx))
-            self.placed += 1
-            self._place_pacer.start(snap.now)
         if self.placed >= 3:
             self.state = State.PICK_ROUGH
             self.picked_back = 0
             self._place_pacer.reset()
+        elif snap.ring_idx is not None and snap.pose_arrived:
+            cmds.append(C.place("rough", self._rough_positions()[self.placed]))
+            self.placed += 1
+            self._place_pacer.start(snap.now)
         return cmds
 
     def _on_pick_rough(self, snap):
@@ -291,11 +304,11 @@ class DecisionEngine:
         cmds = []
         if self._pick_pacer.busy(snap.now):
             return cmds
-        if snap.grasp_found:
+        if self.picked_back < 3 and snap.grasp_found:
             cmds.append(C.pick(self.picked_back))   # 占位：抓第 picked_back 块
             self.picked_back += 1
             self._pick_pacer.start(snap.now)
-        if self.picked_back >= 3:
+        elif self.picked_back >= 3:
             self.state = State.NAV_TEMP
             a = self.params.anchor("temp")
             cmds.append(C.nav(a.x, a.y, a.theta))
@@ -317,22 +330,22 @@ class DecisionEngine:
         cmds = []
         if self._place_pacer.busy(snap.now):
             return cmds
-        if snap.ring_idx is not None and snap.pose_arrived:
-            # 占位：batch=1 对准 2 号环平面放；batch=2 换成同色块顶面码垛
-            cmds.append(C.place("temp", snap.ring_idx))
-            self.placed += 1
-            self._place_pacer.start(snap.now)
         if self.placed >= 3:
+            self.stats["placed_correct"] += self.placed
             self._place_pacer.reset()
             if self.batch == 1:
-                # 第一批放完 → 第二批，回原料区重新抓
                 self.batch = 2
-                self.state = State.PICK
-                self.pick = PickMachine(self._batch_colors())
+                self.state = State.NAV_READ
+                a = self.params.anchor("raw")
+                cmds.append(C.nav(a.x, a.y, a.theta))
             else:
                 self.state = State.RETURN_HOME
                 a = self.params.anchor("home")
                 cmds.append(C.nav(a.x, a.y, a.theta))
+        elif snap.ring_idx is not None and snap.pose_arrived:
+            cmds.append(C.place("temp", self._storage_position(self.placed)))
+            self.placed += 1
+            self._place_pacer.start(snap.now)
         return cmds
 
     def _on_return_home(self, snap):
@@ -361,3 +374,14 @@ class DecisionEngine:
             return []
         key = "batch%d_colors" % self.batch
         return list(self.task.get(key, []))
+
+    def _rough_positions(self):
+        return (self.task or {}).get("batch%d_pos" % self.batch, (1, 2, 3))
+
+    def _storage_position(self, slot):
+        task = self.task or {}
+        first = task.get("batch1_pos", (1, 2, 3))
+        if self.batch == 1 or not task:
+            return first[slot]
+        color = task["batch2_colors"][slot]
+        return first[task["batch1_colors"].index(color)]

@@ -134,7 +134,10 @@ def test_e2e_demo():
     check("收到 pick", "pick" in kinds)
     check("收到 place", "place" in kinds)
     check("收到 show_stats", "show_stats" in kinds)
-    check("两批 nav 总数正确（6 次）", kinds.count("nav") == 6,
+    displays = [ln.split()[2:] for ln in cmds if ln.startswith("show_stats ")]
+    check("读码立即显示，回场显示计数",
+          displays == [["452+321+254+312", "0", "0"], ["452+321+254+312", "6", "6"]])
+    check("两批 nav 总数正确（7 次）", kinds.count("nav") == 7,
           "nav=%d" % kinds.count("nav"))
     if FAIL:
         print("  指令序列: %s" % cmds[:40])
