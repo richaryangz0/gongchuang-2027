@@ -83,6 +83,47 @@ def _doc_by_path(swApp, path):
     return None
 
 
+def _confirm_stl_prompt(timeout_s=10):
+    """SW 导出 STL 会弹"保存 xxx.STL？"确认框：枚举 SW 弹窗找"是(Y)"按钮，
+    PostMessage BM_CLICK 确认（鼠标注入会被 DPI/焦点问题丢弃，消息直发最稳）。"""
+    import time as _t
+    import win32gui
+    end = _t.time() + timeout_s
+    while _t.time() < end:
+        hits = _find_button_hwnd_by_title("是(Y)")
+        if hits:
+            win32gui.PostMessage(hits[0], 0x00F5, 0, 0)   # BM_CLICK
+            return True
+        _t.sleep(0.3)
+    return False
+
+
+def _find_button_hwnd_by_title(text):
+    """枚举所有可见窗口的子按钮，按文本找（STL 确认框挂在 SW 主窗口下）。"""
+    import win32gui
+    hits = []
+
+    def child_cb(h, _):
+        try:
+            t = win32gui.GetWindowText(h)
+        except Exception:
+            return True
+        if text in t:
+            hits.append(h)
+        return True
+
+    def top_cb(h, _):
+        try:
+            if win32gui.IsWindowVisible(h):
+                win32gui.EnumChildWindows(h, child_cb, None)
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(top_cb, None)
+    return hits
+
+
 def export_component(swApp, comp, out_path):
     doc = None
     path = _get(comp, "GetPathName") or ""
@@ -98,9 +139,30 @@ def export_component(swApp, comp, out_path):
     if doc is None:
         return "无法加载组件文档（OpenDoc6 err=%s）path=%s" % (err.value, path)
 
-    # 本机 SW 类型库 dispatch 不暴露 Extension，用 ModelDoc2::SaveAs3
-    err, warn = _variant_i4(), _variant_i4()
-    ok = _get(doc, "SaveAs3", out_path, 0, OPT_SILENT_COPY, err, warn)
+    # SW 的 SaveAs3 仅对激活文档可靠（底盘导出实证）：激活后直接用 ActiveDoc
+    try:
+        adoc = swApp.ActiveDoc
+        apath = _get(adoc, "GetPathName") if adoc is not None else ""
+        if apath and os.path.normpath(apath).lower() \
+                != os.path.normpath(path).lower():
+            aerr = _variant_i4()
+            _get(swApp, "ActivateDoc3", path, True, 0, aerr)
+            adoc = swApp.ActiveDoc
+            apath2 = _get(adoc, "GetPathName") if adoc is not None else ""
+            if apath2 and os.path.normpath(apath2).lower() \
+                    == os.path.normpath(path).lower():
+                doc = adoc
+    except Exception:
+        pass
+
+    # 本机 SW 类型库 dispatch 不暴露 Extension；SaveAs3 五参签名不可用
+    # （DISP_E_BADPARAMCOUNT），三参 SaveAs3(Name, Version, Options) 可行，
+    # 但 STL 导出确认框会阻塞调用 → 起后台线程轮询并 BM_CLICK"是(Y)"。
+    import threading
+    confirmer = threading.Thread(target=_confirm_stl_prompt, daemon=True)
+    confirmer.start()
+    ok = _get(doc, "SaveAs3", out_path, 0, OPT_SILENT_COPY)
+    confirmer.join(3.0)
 
     if opened:
         _get(swApp, "CloseDoc", path)
@@ -119,14 +181,28 @@ def main():
     args = ap.parse_args()
 
     swApp = win32com.client.Dispatch("SldWorks.Application")
-    asm = swApp.ActiveDoc
-    if asm is None:
-        sys.exit("[sw_export] SW 没有打开的文档")
-    dtype = asm.GetType
-    if callable(dtype):
-        dtype = dtype()
-    if dtype != 2:
-        sys.exit("[sw_export] 活动文档不是装配体")
+    asm = None
+    dtype = 0
+    try:
+        asm = swApp.ActiveDoc
+        dtype = _get(asm, "GetType") if asm is not None else 0
+    except Exception:
+        asm = None
+    if asm is None or dtype != 2:
+        # 活动文档不是装配体：在打开文档里找回总装配（名字含"总装"的 SLDASM）
+        try:
+            for d in (_get(swApp, "GetDocuments") or ()):
+                p = _get(d, "GetPathName") or ""
+                if p.lower().endswith(".sldasm") and "总装" in os.path.basename(p):
+                    aerr = _variant_i4()
+                    _get(swApp, "ActivateDoc3", p, True, 0, aerr)
+                    asm = swApp.ActiveDoc
+                    dtype = _get(asm, "GetType")
+                    break
+        except Exception:
+            pass
+    if asm is None or dtype != 2:
+        sys.exit("[sw_export] 找不到已打开的总装配文档")
 
     if args.list:
         for c in (_get(asm, "GetComponents", False) or ()):

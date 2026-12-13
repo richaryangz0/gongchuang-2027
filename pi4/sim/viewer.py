@@ -281,15 +281,11 @@ class Scene:
         axis.translate((0, 0, gz))
         self.geoms.append(axis)
 
-        # ---- 静态件（组件根系变换直渲染）----
+        # ---- 静态车体（根系坐标直渲染，含全部机构本体）----
         chassis = Dyn(_load_stl(G.CHASSIS_STL), color=(0.75, 0.78, 0.82))
         self.car_static.append(chassis)
 
-        disc = Dyn(_load_stl(G.TURNTABLE_STL),
-                   base_T=P.get(T, G.TURNTABLE_COMP),
-                   color=(0.45, 0.5, 0.42))
-        self.car_static.append(disc)
-
+        # ---- 物块 ×4（顶层组件变换可靠，独立渲染）----
         blk = _load_stl(G.BLOCK_STL)
         self.blocks = []
         for comp in G.BLOCK_COMPS:
@@ -297,29 +293,6 @@ class Scene:
                     color=(0.85, 0.25, 0.25))
             self.blocks.append(b)
             self.car_static.append(b)
-
-        ops9 = Dyn(_load_stl(G.OPS9_STL),
-                   base_T=P.get(T, G.OPS9_COMP),
-                   color=(0.3, 0.3, 0.35))
-        self.car_static.append(ops9)
-
-        sample = Dyn(_load_stl(G.SAMPLE_STL),
-                     base_T=P.get(T, G.SAMPLE_COMP),
-                     color=(0.6, 0.65, 0.55))
-        self.car_static.append(sample)
-
-        # ---- 麦轮 ×4（轮体居中后放联轴器组件变换下，绕轮轴自转）----
-        wm = _load_stl(G.MECANUM_WHEEL_STL)
-        for comp in G.MECANUM_HUB_COMPS:
-            d = Dyn(wm, base_T=_center_T(wm), color=(0.2, 0.2, 0.25))
-            d.hub_T = P.get(T, comp)
-            self.wheels.append(d)
-
-        # ---- OPS9 从动轮 ×2（组件根系变换；轮心径向=零件原点）----
-        pm = _load_stl(G.OMNI_WHEEL_STL)
-        for comp in G.OMNI_WHEEL_COMPS:
-            d = Dyn(pm, base_T=P.get(T, comp), color=(0.35, 0.35, 0.4))
-            self.pods.append(d)
 
         # ---- 云台组（动件 STL 存原始顶点，每帧 pose @ 动画 @ 组件T 单次变换）----
         self.gimbal_T = P.get(T, G.GIMBAL_COMP)

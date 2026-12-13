@@ -34,9 +34,10 @@ def _stl(name):
 GROUND_Z = -82.0            # [SW] 麦轮轮底（联轴器 z=-42 - 半径 40）
 
 # ---- 组件名 → STL 映射（名字与 sw_assembly_world.json 一致）----
-# 静态/半静态件：直接按组件根系变换渲染
-CHASSIS_STL = _stl("底盘1005.STL")            # [SW] 底盘子装配（含电机轴系）
-CHASSIS_COMP = "底盘1005-1"                    # 变换为单位阵，STL 即根系坐标
+# 静态车体：总装文档 SaveAs STL（隐藏动件后导出，坐标系=总装根系，
+# 全部机构本体——底盘/麦轮/OPS9/圆盘/升降伸缩滑轨滑台/塔——都在这一个文件里）
+CHASSIS_STL = _stl("车体静态1005.STL")          # [SW] sw_full_static.py 导出
+CHASSIS_COMP = None                             # 根系坐标直渲染
 GIMBAL_STL = _stl("云台旋转底盘1005.STL")
 GIMBAL_COMP = "底盘1005-1/云台旋转底盘1005-1"   # [SW] 根系位置 (0, 85, 4)
 TURNTABLE_STL = _stl("物块放置圆盘1005.STL")

@@ -44,27 +44,10 @@ def run():
     # ---- 初始位（demo t=0：全零位）----
     sc.update(V.demo_state(0.0))
 
-    mn, mx = bbox(sc.car_static[0])       # 底盘：根系坐标直渲染
-    check("底盘贴地(z底=-82.1)", abs(mn[2] - (-82.1)) < 1.0,
-          "z底=%.1f 地面=%.1f" % (mn[2], G.GROUND_Z))
-    check("底盘尺寸 287.6×280", abs((mx[0] - mn[0]) - 287.6) < 1.0
-          and abs((mx[1] - mn[1]) - 280.0) < 1.0)
-
-    wmn, wmx = bbox(sc.wheels[0])
-    check("麦轮贴地(z底=-82)", abs(wmn[2] - G.GROUND_Z) < 1.5,
-          "轮底 z=%.1f" % wmn[2])
-    for d in sc.wheels:
-        mn2, _ = bbox(d)
-        check("麦轮四轮同贴地", abs(mn2[2] - G.GROUND_Z) < 1.5,
-              "z=%.1f" % mn2[2])
-
-    dmn, dmx = bbox(sc.car_static[1])     # 圆盘：组件 (0,-80,21.5) + STL z[0,24]
-    import sw_pose as P
-    disc_T = P.get(P.load(G.SW_WORLD_JSON), G.TURNTABLE_COMP)
-    cx, cy = disc_T[0, 3], disc_T[1, 3]
-    check("圆盘位置 (0,-80)", abs(cx) < 0.5 and abs(cy - (-80.0)) < 0.5,
-          "(%.1f, %.1f)" % (cx, cy))
-    check("圆盘顶 z=45.5", abs(dmx[2] - 45.5) < 1.0, "顶 z=%.1f" % dmx[2])
+    mn, mx = bbox(sc.car_static[0])       # 静态车体：根系坐标直渲染
+    check("车体含 OPS9 弹簧轮(z底=-87.7)", abs(mn[2] - (-87.7)) < 1.0,
+          "z底=%.1f (麦轮地面=%.1f，OPS9 压紧低 5.7)" % (mn[2], G.GROUND_Z))
+    check("车体含塔(顶 z>300)", mx[2] > 300.0, "顶 z=%.1f" % mx[2])
 
     bmn, bmx = bbox(sc.blocks[0])
     # [SW 实况] 物块组件带 90° 旋转，60 维度（含凸台）变竖直——待用户确认是否有意
