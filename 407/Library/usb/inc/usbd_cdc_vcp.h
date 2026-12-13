@@ -68,6 +68,8 @@ void EVAL_COM_IRQHandler(void);
 
 /* 本移植新增的应用侧桥接（非 ST 原版）：USB CDC 与 board/main 之间的字节通道。 */
 int  vcp_rx_byte(uint8_t *b);                              /* 1=取到字节，0=空 */
+int  vcp_rx_overrun_pending(void);
+int  vcp_take_rx_overrun(void);                            /* 清溢出标志并丢弃残帧 */
 int  vcp_tx_push(const uint8_t *buf, uint32_t len);        /* 写 IN 环，返回写入字节数 */
 void vcp_tx_str(const char *s);                            /* 测试模式文本应答 */
 extern volatile uint32_t vcp_rx_bytes, vcp_tx_bytes;       /* 诊断计数 */

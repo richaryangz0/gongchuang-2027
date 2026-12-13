@@ -15,9 +15,13 @@ USB_OTG_CORE_HANDLE USB_OTG_dev; /* OTG_FS_IRQHandler 也要访问 */
 #define RX_SIZE 512u
 #define MOTOR_CAN CAN1
 #define MOTOR_CAN_FILTER_BANK 0u
+#if !BOARD_USB_ENABLE
 static volatile uint16_t rx_head, rx_tail, rx_fault;
-static uint8_t rx_buffer[RX_SIZE], tx_buffer[WIRE_MAX_FRAME];
-static uint32_t boot_id, tx_started_us;
+static uint8_t rx_buffer[RX_SIZE];
+static uint32_t tx_started_us;
+#endif
+static uint8_t tx_buffer[WIRE_MAX_FRAME];
+static uint32_t boot_id;
 static uint8_t tx_failed;
 static volatile uint32_t us_high; /* TIM6 溢出次数（高 16 位），扩展成 32 位微秒 */
 /* 时基：TIM6 基本定时器 1MHz。16 位 CNT 每 65.5ms 溢出一次，由溢出中断把
@@ -383,12 +387,17 @@ void board_init(void) {
         RNG_GetFlagStatus(RNG_FLAG_SECS) == RESET)
         boot_id = RNG_GetRandomNumber();
     RNG_Cmd(DISABLE);
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_DMA2, ENABLE);
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1, ENABLE);
     gpio_af(GPIOA, GPIO_Pin_9 | GPIO_Pin_10, GPIO_AF_USART1, 9, 10);
     USART_StructInit(&u);
     u.USART_BaudRate = 921600;
+#if BOARD_USB_ENABLE
+    u.USART_Mode = USART_Mode_Tx; /* USB 配置下 USART1 只保留文本诊断 TX。 */
+#endif
     USART_Init(USART1, &u);
+#if !BOARD_USB_ENABLE
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2, ENABLE);
     n.NVIC_IRQChannel = USART1_IRQn;
     n.NVIC_IRQChannelPreemptionPriority = 1;
     n.NVIC_IRQChannelSubPriority = 0;
@@ -396,8 +405,9 @@ void board_init(void) {
     NVIC_Init(&n);
     USART_ITConfig(USART1, USART_IT_RXNE, ENABLE);
     USART_ITConfig(USART1, USART_IT_ERR, ENABLE);
-    USART_Cmd(USART1, ENABLE);
     USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
+#endif
+    USART_Cmd(USART1, ENABLE);
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
     IWDG_SetPrescaler(IWDG_Prescaler_32);
     IWDG_SetReload(99);
@@ -405,6 +415,7 @@ void board_init(void) {
     IWDG_Enable();
 }
 uint32_t board_boot_id(void) { return boot_id; }
+#if !BOARD_USB_ENABLE
 void USART1_IRQHandler(void) {
     uint32_t sr = USART1->SR;
     uint8_t byte;
@@ -425,21 +436,23 @@ void USART1_IRQHandler(void) {
         rx_head = next;
     }
 }
+#endif
 int board_rx_byte(uint8_t *byte) {
 #if BOARD_USB_ENABLE
-    /* 主链路：USB CDC。未枚举时（无 Pi / 台架只接串口）退回 USART1 环，
-     * 保证 tools/f407_link.py 等台架工具在纯串口接线时仍可用。 */
-    if (board_usb_configured())
-        return vcp_rx_byte(byte);
-#endif
+    return board_usb_configured() ? vcp_rx_byte(byte) : 0;
+#else
     if (rx_tail == rx_head)
         return 0;
     *byte = rx_buffer[rx_tail];
     __DMB();
     rx_tail = (uint16_t)((rx_tail + 1u) & (RX_SIZE - 1u));
     return 1;
+#endif
 }
 uint16_t board_take_rx_fault(void) {
+#if BOARD_USB_ENABLE
+    return vcp_take_rx_overrun() ? FAULT_RX : 0u;
+#else
     uint16_t f;
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
@@ -449,28 +462,33 @@ uint16_t board_take_rx_fault(void) {
         rx_tail = rx_head;
     __set_PRIMASK(mask);
     return f;
+#endif
 }
 uint16_t board_live_faults(void) {
-    /* A peripheral that has not been recovered cannot be cleared by a packet.
-     * This bench profile requires reset after a platform/TX failure. */
-    return (uint16_t)((!boot_id || tx_failed ? FAULT_PLATFORM : 0u) | rx_fault);
+    uint16_t fault = (!boot_id || tx_failed) ? FAULT_PLATFORM : 0u;
+#if BOARD_USB_ENABLE
+    if (vcp_rx_overrun_pending())
+        fault |= FAULT_RX;
+#else
+    fault |= rx_fault;
+#endif
+    return fault;
 }
 int board_tx(const WireFrame *f) {
-    DMA_InitTypeDef d;
     size_t len;
 #if BOARD_USB_ENABLE
-    /* 主链路：USB CDC。枚举完成后不再往 USART1 写二进制帧（该口定位为日志）。
-     * CDC IN 环由 core 的 SOF 回调按 64B/5ms 清空，容量余量约 8 倍。 */
-    if (board_usb_configured()) {
-        len = wire_encode(tx_buffer, f);
-        if (!len) {
-            tx_failed = 1;
-            return -1;
-        }
-        vcp_tx_push(tx_buffer, (uint32_t)len);
-        return 1;
+    /* 等待 USB 枚举不构成平台故障，也不启动 USART1 备用链路。 */
+    if (!board_usb_configured())
+        return 0;
+    len = wire_encode(tx_buffer, f);
+    if (!len) {
+        tx_failed = 1;
+        return -1;
     }
-#endif
+    vcp_tx_push(tx_buffer, (uint32_t)len);
+    return 1;
+#else
+    DMA_InitTypeDef d;
     if (DMA_GetCmdStatus(DMA2_Stream7) != DISABLE) {
         if ((uint32_t)(board_micros() - tx_started_us) < 2000u)
             return 0;
@@ -502,6 +520,7 @@ int board_tx(const WireFrame *f) {
     tx_started_us = board_micros();
     DMA_Cmd(DMA2_Stream7, ENABLE);
     return 1;
+#endif
 }
 void board_watchdog_feed(void) { IWDG_ReloadCounter(); }
 #if BOARD_USB_ENABLE

@@ -41,13 +41,29 @@ volatile uint32_t vcp_rx_bytes, vcp_tx_bytes;
 #define VCP_APP_RX_SIZE 128u
 static volatile uint8_t vcp_app_rx[VCP_APP_RX_SIZE];
 static volatile uint32_t vcp_app_rx_head, vcp_app_rx_tail;
+static volatile uint8_t vcp_app_rx_overrun;
 int vcp_rx_byte(uint8_t *b) {
     uint32_t tail = vcp_app_rx_tail;
-    if (vcp_app_rx_head == tail)
+    if (vcp_app_rx_overrun || vcp_app_rx_head == tail)
         return 0;
     *b = vcp_app_rx[tail];
     vcp_app_rx_tail = (tail + 1u) % VCP_APP_RX_SIZE;
     return 1;
+}
+int vcp_rx_overrun_pending(void) {
+    return vcp_app_rx_overrun != 0u;
+}
+int vcp_take_rx_overrun(void) {
+    uint32_t mask = __get_PRIMASK();
+    int overrun;
+    __disable_irq();
+    overrun = vcp_app_rx_overrun;
+    if (overrun) {
+        vcp_app_rx_tail = vcp_app_rx_head;
+        vcp_app_rx_overrun = 0u;
+    }
+    __set_PRIMASK(mask);
+    return overrun;
 }
 /* 应答/状态写回 IN 缓冲。注意：CDC core 的 IN 环没有回压接口，
  * 环满时新字节会覆盖尚未发出的数据（帧层有 CRC + 重同步，丢一帧状态可接受）。
@@ -170,7 +186,10 @@ static uint16_t VCP_DataRx (uint8_t* Buf, uint32_t Len)
   {
     uint32_t next = (vcp_app_rx_head + 1u) % VCP_APP_RX_SIZE;
     if (next == vcp_app_rx_tail)
-      break; /* 满：丢弃本包剩余字节（测试阶段可接受） */
+    {
+      vcp_app_rx_overrun = 1u;
+      break;
+    }
     vcp_app_rx[vcp_app_rx_head] = Buf[i];
     vcp_app_rx_head = next;
   }

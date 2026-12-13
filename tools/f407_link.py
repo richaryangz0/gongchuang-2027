@@ -6,13 +6,14 @@ This tool NEVER sends nonzero wheel or servo commands.
 import argparse
 import binascii
 import json
+import math
 import os
 import select
 import struct
 import subprocess
 import time
 
-CONTROL, STATUS, SESSION_CMD = 0x10, 0x11, 0x12
+CONTROL, STATUS, SESSION_CMD, IMU, ENCODER, DISPLAY = range(0x10, 0x16)
 
 
 def encode(kind, payload, seq=0):
@@ -126,9 +127,11 @@ class Client:
     def zero(self, token):
         return self.send(SESSION_CMD, struct.pack('<IBB4h3H', token, 1, 0, 0, 0, 0, 0, 0, 0, 0))
 
-    def poll(self):
+    def poll(self, on_frame=None):
         out = []
-        for kind, _, data in self.decoder.feed(self.transport.read()):
+        for kind, seq, data in self.decoder.feed(self.transport.read()):
+            if on_frame is not None:
+                on_frame(kind, seq, data)
             if kind == STATUS:
                 self.latest = status(data)
                 out.append(self.latest)
@@ -208,19 +211,103 @@ def bench_test(c):
                           final=s), ensure_ascii=False))
 
 
+def match_inputs(c, seconds):
+    """PC acts as Pi for the input-only match profile. Never send ARM or SESSION_CMD."""
+    c.expect(lambda _: True)
+    initial = c.latest
+    if (initial['capabilities'] & 5 != 1 or initial['state'] not in (0, 3) or
+            initial['token'] or any(initial['wheel'])):
+        raise RuntimeError('Expected idle bench firmware without CAP_MOTION')
+    boot_id = initial['boot_id']
+    counts = {'status': 0, 'encoder': 0, 'imu': 0}
+    first, last = {}, {}
+    gaps = {'encoder': 0, 'imu': 0}
+    imu_valid = False
+    faults = set()
+
+    def observe(kind, _seq, payload):
+        nonlocal imu_valid
+        if kind == STATUS:
+            s = status(payload)
+            if s['boot_id'] != boot_id:
+                raise RuntimeError('407 restarted during the test')
+            if s['state'] == 2 or any(s['wheel']):
+                raise RuntimeError('Unexpected active actuator session')
+            faults.add(s['faults'])
+            imu_valid |= bool(s['capabilities'] & 2)
+            counts['status'] += 1
+        elif kind in (ENCODER, IMU):
+            if kind == ENCODER:
+                name = 'encoder'
+                ts, tot1, tot2, z1, z2, seq, reserved = struct.unpack('<IiiIIHH', payload)
+                if reserved:
+                    raise RuntimeError('Incorrect ENCODER reserved field')
+                sample = dict(ts_us=ts, tot=(tot1, tot2), z=(z1, z2), seq=seq)
+            else:
+                name = 'imu'
+                ts, ax, ay, az, gx, gy, gz, temp, seq = struct.unpack('<I7hH', payload)
+                sample = dict(ts_us=ts, accel=(ax, ay, az), gyro=(gx, gy, gz),
+                              temperature_raw=temp, seq=seq)
+            if name in last:
+                advance = (seq - last[name]['seq']) & 0xffff
+                if 1 < advance < 0x8000:
+                    gaps[name] += advance - 1
+            first.setdefault(name, sample)
+            last[name] = sample
+            counts[name] += 1
+
+    def capture(duration):
+        until = time.monotonic() + duration
+        while time.monotonic() < until:
+            c.poll(observe)
+
+    # If an existing platform fault prevents READY, still test display and inputs.
+    ready = False
+    if initial['faults'] == 0 and initial['state'] == 0:
+        c.control(1)
+        capture(.2)
+        ready = c.latest['state'] == 1 and not c.latest['faults'] and bool(c.latest['token'])
+        if c.latest['state'] == 1:
+            c.control(3)
+            capture(.2)
+        ready = ready and c.latest['state'] == 0 and c.latest['token'] == 0
+    task = b'156+123+516+231'
+    for picked, placed in ((0, 0), (8, 5)):
+        c.send(DISPLAY, struct.pack('<16sHH', task, picked, placed))
+        print(f'DISPLAY task={task.decode()} picked={picked} placed={placed}', flush=True)
+        capture(seconds)
+    result = (ready and not any(faults) and counts['encoder'] >= 2 and
+              counts['imu'] >= 2 and imu_valid)
+    print(json.dumps(dict(result='PASS' if result else 'INCOMPLETE',
+                          hello_and_disarm=ready, imu_valid=imu_valid, counts=counts,
+                          faults=sorted(faults), first=first, last=last, sample_gaps=gaps,
+                          display='sent; check physical screen', final=c.latest),
+                     ensure_ascii=False), flush=True)
+    return result
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument('--port', help='real serial port, e.g. COM3')
     group.add_argument('--peer', help='Linux bench_peer executable (software test)')
-    ap.add_argument('--bench-test', action='store_true', help='logical arm with zero commands, CAP_BENCH firmware only')
-    ap.add_argument('--seconds', type=float, default=5.0)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--bench-test', action='store_true', help='logical arm with zero commands, CAP_BENCH firmware only')
+    mode.add_argument('--match-inputs', action='store_true', help='test HELLO/DISARM, encoders, IMU and display, without ARM')
+    ap.add_argument('--seconds', type=float, default=5.0, help='monitor duration or display hold per page')
     args = ap.parse_args()
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        ap.error('--seconds must be positive and finite')
+    if args.match_inputs and not args.port:
+        ap.error('--match-inputs requires a real port')
     transport = Peer(args.peer) if args.peer else SerialPort(args.port)
     try:
         c = Client(transport)
         if args.bench_test:
             bench_test(c)
+        elif args.match_inputs:
+            if not match_inputs(c, args.seconds):
+                raise SystemExit(1)
         else:
             end = time.monotonic() + args.seconds
             while time.monotonic() < end:
