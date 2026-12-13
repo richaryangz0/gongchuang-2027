@@ -1,168 +1,178 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""test_f407sim.py -- 仿真 407 冒烟测试：会话握手 + 遥测 + 编码器积分（纯逻辑）"""
-import os
+"""虚拟 v2 端点，使用同一人工单调时基，不依赖机器运行速度。"""
+import binascii
+import math
+from pathlib import Path
+import struct
 import sys
+import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from f407sim import (SimF407, build_frame, crc16_ccitt_false,
-                     TYPE_CONTROL, TYPE_SESSION_CMD, TYPE_STATUS,
-                     TYPE_ENCODER, TYPE_IMU, STATE_READY, STATE_ARMED,
-                     STATE_DISARMED, STATE_FAULT)
-
-FAIL = []
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from f407sim import (SimF407, build_frame, crc16_ccitt_false, TYPE_CONTROL,
+                     TYPE_SESSION_CMD, TYPE_STATUS, TYPE_ENCODER, TYPE_IMU,
+                     STATE_READY, STATE_ARMED, STATE_DISARMED, STATE_FAULT)
 
 
-def check(name, cond, extra=""):
-    print("[%s] %s %s" % ("PASS" if cond else "FAIL", name, extra))
-    if not cond:
-        FAIL.append(name)
+def control(op, token=0, reserved=0):
+    return build_frame(TYPE_CONTROL, 1, struct.pack("<BBHI", op, 2, reserved, token))
 
 
-def frames_of(rx):
-    """把回发字节流切成帧列表。"""
-    out = []
-    buf = rx
-    while True:
-        i = buf.find(bytes([0xAA, 0x55]))
-        if i < 0 or len(buf) < i + 6:
-            break
-        n = buf[i + 3]
-        total = 6 + n + 2
-        if len(buf) < i + total:
-            break
-        frame = buf[i:i + total]
-        crc = crc16_ccitt_false(frame[2:6 + n])
-        crc_in = frame[6 + n] | (frame[7 + n] << 8)
-        if crc == crc_in:
-            out.append(frame)
-        buf = buf[i + total:]
-    return out
-
-
-def session_cmd(token, mode, wheels, seq=1):
-    payload = struct.pack("<I B B 4h 3H", token, mode, 0, *wheels, 0, 0, 0)
+def command(token, seq, wheels=(0, 0, 0, 0), mode=1, flags=0, servo=0):
+    payload = struct.pack("<IBB4h3H", token, mode, flags, *wheels, 0, 0, servo)
     return build_frame(TYPE_SESSION_CMD, seq, payload)
 
 
-import math
-import struct
-import time
+class SimTests(unittest.TestCase):
+    def setUp(self):
+        self.sim = SimF407(boot_id=12345)
+        self.sim.tick(0, 0)
+        self.sim.feed(control(1), 0)
+        self.token = self.sim.token
+        self.assertNotEqual(self.token, 0)
+        self.assertEqual(self.sim.state, STATE_READY)
 
-def main():
-    sim = SimF407(boot_id=12345)
+    def arm(self, seq=0):
+        self.sim.feed(command(self.token, seq) + control(2, self.token), 0)
+        self.assertEqual(self.sim.state, STATE_ARMED)
 
-    # 1. HELLO（token=0）→ READY + 返回帧里带 token
-    sim.feed(build_frame(TYPE_CONTROL, 1,
-                         struct.pack("<B B H I", 1, 2, 0, 0)))
-    rx = b""
-    for i in range(10):                        # 多 tick：STATUS 50Hz 每 20ms 一帧
-        rx += b"".join(sim.tick(1.0 + i * 0.005, 0.005))
-    fr = frames_of(rx)
-    st = [f for f in fr if f[2] == TYPE_STATUS]
-    check("HELLO → 回 STATUS", len(st) >= 1)
-    check("状态 READY", st[-1][7] == STATE_READY if st else False)
-    check("STATUS 帧长 40B", all(f[3] == 40 for f in st))
-    check("ENCODER 帧长 24B", all(f[3] == 24 for f in fr if f[2] == TYPE_ENCODER))
-    check("IMU 帧长 20B", all(f[3] == 20 for f in fr if f[2] == TYPE_IMU))
-    token = sim.token
-    check("HELLO 分配 token", token != 0)
+    def test_zero_and_arm_window(self):
+        s = self.sim
+        s.feed(control(2, self.token), 0)
+        s.feed(command(self.token, 1, [1]*4), 0)
+        self.assertEqual(s.reject_count, 2)
+        s.feed(command(self.token, 2), 0)
+        s.feed(control(2, self.token), .100001)
+        self.assertEqual(s.state, STATE_READY)
+        s.feed(command(self.token, 3), .2)
+        s.feed(control(2, self.token), .3)
+        self.assertEqual(s.state, STATE_ARMED)
 
-    # 2. ARM → ARMED
-    sim.feed(build_frame(TYPE_CONTROL, 2, struct.pack("<B B H I", 2, 2, 0, token)))
-    sim.tick(1.1, 0.005)
-    check("ARM → ARMED", sim.state == STATE_ARMED)
+    def test_disarm_restart_and_legacy_stop(self):
+        self.arm()
+        s = self.sim
+        s.feed(command(self.token, 1, [1]*4), 0)
+        s.feed(control(1), .01)
+        self.assertEqual(s.targets, [0]*4)
+        self.assertNotEqual(self.token, s.token)
+        self.assertIsNone(s.last_session_seq)
+        s.feed(command(self.token, 1, mode=0), .02)  # 旧 token 也能撤销
+        self.assertEqual((s.state, s.token), (STATE_DISARMED, 0))
+        s.feed(control(1) + build_frame(1, 0, bytes(16)), .03)
+        self.assertEqual(s.state, STATE_DISARMED)
 
-    # 3. SESSION_CMD：四轮同速 1000 步/s → 前进（vx>0）
-    sim.feed(session_cmd(token, 1, [1000, 1000, 1000, 1000]))
-    check("接受目标", sim.targets == [1000, 1000, 1000, 1000])
-    t0 = 1.2
-    rx = b""
-    for i in range(200):                       # 200×5ms = 1s
-        rx += b"".join(sim.tick(t0 + i * 0.005, 0.005))
-    fr = frames_of(rx)
-    check("持续遥测有帧", len(fr) > 100, "n=%d" % len(fr))
-    # 理想执行元件：轮速立即=目标
-    check("轮速跟随目标", sim.wheel_steps == [1000, 1000, 1000, 1000])
-    # 车体前进：vx = r × w_avg，w = 1000/3200/30 × 2π
-    check("车体前进 vx>0", sim.body_v[0] > 0, "%.4f m/s" % sim.body_v[0])
-    check("速度符合契约口径(~0.1m/s @1000步)",
-          0.05 < sim.body_v[0] < 0.2, "%.4f" % sim.body_v[0])
-    # OPS9 编码器积分：1s 正向位移 → pod1 tot 增长
-    check("pod1 编码器累计>0", sim.pod_disp[0] > 0, "%.1f mm" % sim.pod_disp[0])
+    def test_seq_wrap_reject_duplicates_and_expire(self):
+        self.arm(65535)
+        s = self.sim
+        s.feed(command(self.token, 0, [4000]*4), 0)
+        self.assertEqual(s.targets, [4000]*4)
+        for seq in (0, 65535, 32768):
+            s.feed(command(self.token, seq), .19)
+        s.feed(command(self.token ^ 1, 1), .199999)
+        self.assertEqual(s.reject_count, 4)
+        self.assertEqual(s.state, STATE_ARMED)
+        s.feed(command(self.token, 1), .2)  # 收包前已超时
+        self.assertEqual((s.state, s.faults, s.token), (STATE_FAULT, 1, 0))
+        self.assertEqual(s.targets, [0]*4)
+        s.feed(control(1) + control(3), .21)
+        self.assertEqual(s.state, STATE_FAULT)
+        s.feed(control(4), .22)
+        self.assertEqual(s.state, STATE_DISARMED)
 
-    # 4. ENCODER 帧里的 tot 解出来对得上
-    enc = [f for f in fr if f[2] == TYPE_ENCODER]
-    if enc:
-        last = enc[-1]
-        tot1 = struct.unpack_from("<i", last, 6 + 4)[0]
-        check("ENCODER tot1=位移/count", abs(
-            tot1 - int(round(sim.pod_disp[0] / (3.14159 * 58 / 4096)))) <= 2,
-            "tot1=%d disp=%.1fmm" % (tot1, sim.pod_disp[0]))
+    def test_invalid_fields_do_not_feed_watchdog(self):
+        self.arm()
+        s = self.sim
+        s.feed(control(3, reserved=1) + command(self.token, 1, flags=1) +
+               command(self.token, 1, servo=1, mode=0) +
+               command(self.token, 1, [-4001]*4) +
+               build_frame(TYPE_SESSION_CMD, 1, bytes(19)), .19)
+        self.assertEqual(s.reject_count, 5)
+        s.tick(.2, .01)
+        self.assertEqual(s.state, STATE_FAULT)
 
-    # 4.5 位姿积分：直线前进 θ=0 车头=+y、横向 0、y=里程
-    check("直线前进 pose.y>0", 0.05 < sim.pose[1] < 0.2,
-          "%.4f m" % sim.pose[1])
-    check("直线前进 pose.x=0", abs(sim.pose[0]) < 1e-9)
-    check("直线前进 θ=0", abs(sim.pose[2]) < 1e-9)
-    check("轮行程累计≈目标×时长", abs(sim.wheel_travel[0] - 1000.0) < 1.0,
-          "%.1f 步" % sim.wheel_travel[0])
-    snap = sim.snapshot()
-    check("snapshot 字段齐", all(k in snap for k in
-          ("pose", "wheel_deg", "pod_deg"))
-          and len(snap["wheel_deg"]) == 4 and len(snap["pod_deg"]) == 2)
-    check("snapshot 轮角=行程/3200×360",
-          abs(snap["wheel_deg"][0] - 1000.0 / 3200.0 * 360.0) < 0.5,
-          "%.1f°" % snap["wheel_deg"][0])
+    def test_stream_recovers_from_noise_and_split_frames(self):
+        s = self.sim
+        self.assertEqual(crc16_ccitt_false(b"123456789"), 0x29b1)
+        with self.assertRaises(ValueError):
+            build_frame(1, 2, bytes(65))
+        s.feed(b"x"*4096 + b"\xaa", 0)
+        self.assertEqual(s.rx_buf, b"\xaa")
+        s.feed(b"\x55\x10\x41" + control(1)[:-1] + b"\x00" + control(3)[:3], .001)
+        s.feed(control(3)[3:], .002)
+        self.assertEqual(s.bad_frame_count, 2)
+        self.assertEqual(s.state, STATE_DISARMED)
+        s.feed(control(1)[:6], .003)
+        s.tick(.008, .005)
+        self.assertEqual(s.bad_frame_count, 3)
+        self.assertFalse(s.rx_buf)
 
-    # 5. 停止指令 mode=0 → 目标清零
-    sim.feed(session_cmd(token, 0, [0, 0, 0, 0], seq=2))
-    check("mode=0 撤销", sim.targets == [0, 0, 0, 0])
+    def test_telemetry_rates_layout_and_age(self):
+        self.arm()
+        frames = []
+        for ms in range(2, 1001, 2):
+            if ms % 10 == 0:
+                self.sim.feed(command(self.token, ms//10), ms/1000)
+            frames.extend(self.sim.tick(ms/1000, .002))
+        sizes = {TYPE_STATUS: 40, TYPE_IMU: 20, TYPE_ENCODER: 24}
+        for f in frames:
+            self.assertEqual(f[:2], b"\xaa\x55")
+            self.assertEqual(len(f), sizes[f[2]]+8)
+            self.assertEqual(f[3], sizes[f[2]])
+            self.assertEqual(binascii.crc_hqx(f[2:-2], 0xffff), int.from_bytes(f[-2:], "little"))
+        for kind, n in ((TYPE_STATUS, 50), (TYPE_ENCODER, 200), (TYPE_IMU, 200)):
+            self.assertEqual(sum(f[2] == kind for f in frames), n)
+        last = frames[-1][6:-2]
+        self.assertEqual(struct.unpack_from("<BBHIIIHBB", last),
+                         (2, STATE_ARMED, 0, self.token, 12345, 0, 100, 3, 0))
+        self.assertEqual(struct.unpack_from("<4h", last, 32), (0,)*4)
 
-    # 5.5 位姿积分旋转语义（新实例干净测）：原地旋转 → 位移 0、θ 变；
-    #     转后直线前进 → 位移沿车头方向 (-sinθ, cosθ)
-    sim2 = SimF407(boot_id=99)
-    sim2.feed(build_frame(TYPE_CONTROL, 1, struct.pack("<B B H I", 1, 2, 0, 0)))
-    sim2.tick(1.0, 0.005)
-    tok2 = sim2.token
-    sim2.feed(build_frame(TYPE_CONTROL, 2, struct.pack("<B B H I", 2, 2, 0, tok2)))
-    sim2.tick(1.1, 0.005)
-    sim2.feed(session_cmd(tok2, 1, [1000, -1000, 1000, -1000]))
-    for i in range(200):                       # 1s 原地旋转
-        sim2.tick(1.2 + i * 0.005, 0.005)
-    check("原地旋转位移≈0", abs(sim2.pose[0]) < 1e-6 and abs(sim2.pose[1]) < 1e-6)
-    check("原地旋转 θ≠0", abs(sim2.pose[2]) > 0.1,
-          "θ=%.3f rad" % sim2.pose[2])
-    th = sim2.pose[2]
-    sim2.feed(session_cmd(tok2, 1, [500, 500, 500, 500], seq=3))
-    for i in range(200):                       # 再直线前进 1s
-        sim2.tick(1.5 + i * 0.005, 0.005)
-    dx, dy = sim2.pose[0], sim2.pose[1]
-    L = math.hypot(dx, dy)
-    check("转后前进沿车头方向", L > 0.01
-          and abs(dx - (-L * math.sin(th))) < 1e-4
-          and abs(dy - (L * math.cos(th))) < 1e-4,
-          "方向偏差 x=%.2e y=%.2e" % (abs(dx - (-L * math.sin(th))),
-                                     abs(dy - (L * math.cos(th)))) if L > 0 else "")
+    def drive(self, wheels, start=0):
+        for i in range(1, 201):
+            t = start + i*.005
+            if i % 2:
+                self.sim.feed(command(self.token, round(start*100) + (i+1)//2, wheels), t-.005)
+            frames = self.sim.tick(t, .005)
+        return {f[2]: f[6:-2] for f in frames}
 
-    # 6. 会话看门狗：ARMED 下停喂 → FAULT
-    sim.state = STATE_ARMED
-    sim._last_rx_t = 1.9                       # 仿真时基：最后字节 1.9s
-    sim.tick(3.0, 0.005)                       # now=3.0 → 1.1s 无字节 > 200ms
-    check("看门狗超时 → FAULT", sim.state == STATE_FAULT and (sim.faults & 1) == 1)
+    def test_straight_and_snapshot(self):
+        self.arm()
+        frames = self.drive([1000]*4)
+        s = self.sim
+        self.assertEqual(s.wheel_steps, [1000]*4)
+        self.assertAlmostEqual(s.body_v[0], math.pi/40)
+        self.assertAlmostEqual(s.pose[1], math.pi/40)
+        self.assertEqual((s.pose[0], s.pose[2]), (0, 0))
+        self.assertEqual(struct.unpack("<IiiIIHH", frames[TYPE_ENCODER]),
+                         (1_000_000, 1766, 0, 0, 0, 199, 0))
+        snap = s.snapshot()
+        self.assertAlmostEqual(snap["pose"][1], 25*math.pi)
+        self.assertEqual(snap["wheel_deg"], [112.5]*4)
+        self.assertAlmostEqual(snap["pod_deg"][0], 4500/29)
+        self.assertEqual(snap["pod_deg"][1], 0)
 
-    # 7. CLEAR → 回 DISARMED
-    sim.feed(build_frame(TYPE_CONTROL, 3, struct.pack("<B B H I", 4, 2, 0, 0)))
-    check("CLEAR → DISARMED", sim.state == STATE_DISARMED)
+    def test_turn_then_strafe(self):
+        self.arm()
+        frames = self.drive([-1000, 1000, -1000, 1000])
+        s = self.sim
+        self.assertEqual(s.pose[:2], [0, 0])
+        self.assertAlmostEqual(s.body_v[2], 0.324866877646)
+        self.assertAlmostEqual(s.pose[2], -0.324866877646)
+        self.assertEqual(struct.unpack("<I7hH", frames[TYPE_IMU]),
+                         (1_000_000, 0, 0, 8192, 0, 0, 1219, -3920, 199))
+        frames = self.drive([-1000, 1000, 1000, -1000], 1)
+        self.assertAlmostEqual(s.pose[0], math.pi/40 * math.cos(s.pose[2]))
+        self.assertAlmostEqual(s.pose[1], math.pi/40 * math.sin(s.pose[2]))
+        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (0, 1766))
+        self.drive([1000]*4, 2)
+        self.assertAlmostEqual(s.pose[0], math.pi/40 * (math.cos(s.pose[2])-math.sin(s.pose[2])))
+        self.assertAlmostEqual(s.pose[1], math.pi/40 * (math.cos(s.pose[2])+math.sin(s.pose[2])))
 
-    print("")
-    if FAIL:
-        print("=== 失败 %d 项: %s ===" % (len(FAIL), ", ".join(FAIL)))
-        return 1
-    print("=== 全通过 ===")
-    return 0
+    def test_counter_and_clock_wrap(self):
+        s = self.sim
+        s.pod_disp = [n * 58 * math.pi / 4096 for n in (2**31, -2**31-1)]
+        frames = s.tick((2**32 + 123) / 1e6, 0)
+        self.assertEqual(struct.unpack_from("<Iii", frames[0], 6),
+                         (123, -2**31, 2**31-1))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)
