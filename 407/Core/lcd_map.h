@@ -21,8 +21,8 @@
  * 实测 page0 上出现任务码即此因——切页要放最后）。 */
 #define LCD_PAGE_START "start"        /* 任务码页（屏端页名） */
 #define LCD_PAGE_COUNT "page0"        /* 计数页（屏端页名） */
-#define LCD_START_T0 "start.t0"       /* start 页：任务码行 1 */
-#define LCD_START_T2 "start.t2"       /* start 页：任务码行 2 */
+#define LCD_START_T0 "start.t4"       /* start 页：任务码行 1（上行，原 t0 与 page0 重名） */
+#define LCD_START_T2 "start.t5"       /* start 页：任务码行 2（下行） */
 #define LCD_COUNT_GRAB "page0.t3"     /* page0 页：正确抓取数 */
 #define LCD_COUNT_PLACE "page0.t1"    /* page0 页：正确放置数 */
 #define LCD_TASK_SPLIT 8u             /* 任务码两行拆分下标 */

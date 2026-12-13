@@ -552,13 +552,13 @@ static void test_lcd_map(void) {
     uint8_t frame[20];
     char cmds[LCD_CMD_N][LCD_CMD_MAX];
     int n, i;
-    /* 开始时机：计数 0/0 → 跨页填任务码（start.t0/t2）→ 最后切 start 页 */
+    /* 开始时机：计数 0/0 → 跨页填任务码（start.t4/t5）→ 最后切 start 页 */
     memset(frame, 0, sizeof(frame));
     memcpy(frame, "452+321+254+312", 15u);
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "start.t0.txt=\"452+321+\"") == 0);
-    CHECK(strcmp(cmds[1], "start.t2.txt=\"254+312\"") == 0);
+    CHECK(strcmp(cmds[0], "start.t4.txt=\"452+321+\"") == 0);
+    CHECK(strcmp(cmds[1], "start.t5.txt=\"254+312\"") == 0);
     CHECK(strcmp(cmds[2], "page start") == 0);
     /* 结束时机：picked=3 placed=2 → 跨页填计数（page0.t3/t1）→ 最后切 page0 */
     memset(frame, 0, sizeof(frame));
@@ -586,8 +586,8 @@ static void test_lcd_map(void) {
     memset(frame, 0, sizeof(frame));
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "start.t0.txt=\"\"") == 0);
-    CHECK(strcmp(cmds[1], "start.t2.txt=\"\"") == 0);
+    CHECK(strcmp(cmds[0], "start.t4.txt=\"\"") == 0);
+    CHECK(strcmp(cmds[1], "start.t5.txt=\"\"") == 0);
     CHECK(strcmp(cmds[2], "page start") == 0);
     /* 每条指令都不超缓冲（含 null），遍历防越界写 */
     memset(frame, 0, sizeof(frame));
