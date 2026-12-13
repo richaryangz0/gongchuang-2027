@@ -552,24 +552,24 @@ static void test_lcd_map(void) {
     uint8_t frame[20];
     char cmds[LCD_CMD_N][LCD_CMD_MAX];
     int n, i;
-    /* 开始时机：计数 0/0 → 切 start 页显任务码（"452+321+254+312"） */
+    /* 开始时机：计数 0/0 → 跨页填任务码（start.t0/t2）→ 最后切 start 页 */
     memset(frame, 0, sizeof(frame));
     memcpy(frame, "452+321+254+312", 15u);
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "page start") == 0);
-    CHECK(strcmp(cmds[1], "t0.txt=\"452+321+\"") == 0);
-    CHECK(strcmp(cmds[2], "t2.txt=\"254+312\"") == 0);
-    /* 结束时机：picked=3 placed=2 → 切 page0 页，t3=抓取 t1=放置 */
+    CHECK(strcmp(cmds[0], "start.t0.txt=\"452+321+\"") == 0);
+    CHECK(strcmp(cmds[1], "start.t2.txt=\"254+312\"") == 0);
+    CHECK(strcmp(cmds[2], "page start") == 0);
+    /* 结束时机：picked=3 placed=2 → 跨页填计数（page0.t3/t1）→ 最后切 page0 */
     memset(frame, 0, sizeof(frame));
     memcpy(frame, "452+321+254+312", 15u);
     frame[16] = 3;
     frame[18] = 2;
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "page page0") == 0);
-    CHECK(strcmp(cmds[1], "t3.txt=\"3\"") == 0);
-    CHECK(strcmp(cmds[2], "t1.txt=\"2\"") == 0);
+    CHECK(strcmp(cmds[0], "page0.t3.txt=\"3\"") == 0);
+    CHECK(strcmp(cmds[1], "page0.t1.txt=\"2\"") == 0);
+    CHECK(strcmp(cmds[2], "page page0") == 0);
     /* 满 16 字符任务码 + 计数上限（小端解包） */
     memset(frame, 0, sizeof(frame));
     memcpy(frame, "0123456789abcdef", 16u);
@@ -579,15 +579,16 @@ static void test_lcd_map(void) {
     frame[19] = 0x27; /* placed = 10000 */
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[1], "t3.txt=\"65535\"") == 0);
-    CHECK(strcmp(cmds[2], "t1.txt=\"10000\"") == 0);
+    CHECK(strcmp(cmds[0], "page0.t3.txt=\"65535\"") == 0);
+    CHECK(strcmp(cmds[1], "page0.t1.txt=\"10000\"") == 0);
+    CHECK(strcmp(cmds[2], "page page0") == 0);
     /* 空任务码 + 计数 0：开始时机 */
     memset(frame, 0, sizeof(frame));
     n = lcd_build_display(frame, cmds);
     CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "page start") == 0);
-    CHECK(strcmp(cmds[1], "t0.txt=\"\"") == 0);
-    CHECK(strcmp(cmds[2], "t2.txt=\"\"") == 0);
+    CHECK(strcmp(cmds[0], "start.t0.txt=\"\"") == 0);
+    CHECK(strcmp(cmds[1], "start.t2.txt=\"\"") == 0);
+    CHECK(strcmp(cmds[2], "page start") == 0);
     /* 每条指令都不超缓冲（含 null），遍历防越界写 */
     memset(frame, 0, sizeof(frame));
     memcpy(frame, "999+999+999+999", 15u);
@@ -595,7 +596,7 @@ static void test_lcd_map(void) {
     n = lcd_build_display(frame, cmds);
     for (i = 0; i < n; i++)
         CHECK(strlen(cmds[i]) + 1u <= LCD_CMD_MAX);
-    CHECK(strcmp(cmds[1], "t3.txt=\"11\"") == 0);
+    CHECK(strcmp(cmds[0], "page0.t3.txt=\"11\"") == 0);
     ++checks;
 }
 int main(void) {
