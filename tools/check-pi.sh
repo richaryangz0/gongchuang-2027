@@ -62,6 +62,8 @@ run_py "$VISION/tests/test_placement_geom.py"
 run_py "$VISION/tests/test_obs_lines.py"
 run_py "$VISION/tests/test_stop_detect.py"
 run_py "$VISION/tests/test_turntable.py"
+# 抓取校验（grasp_ok）：抬升窗口物块面积一致性判定（Issue #62）
+run_py "$VISION/tests/test_verify_grasp_synthetic.py"
 # 检测器合成回归：盘/环/二维码/场地坐标换算
 # （2026-12-09 补：这 6 套此前不在 CI 里，和 test_calib_intr 一样属于"红了没人知道"的风险面）
 run_py "$VISION/tests/test_disk_synthetic.py"

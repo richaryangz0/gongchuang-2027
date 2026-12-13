@@ -59,10 +59,10 @@ import camera  # noqa: E402
 COLOR_NAMES = {1: "red", 2: "yellow", 3: "blue", 4: "green", 5: "black", 6: "lblue"}
 
 # 角色默认检测器（2026-11-13 用户确认的分工；--source 显式给值时以命令行为准）
-#    top   6000：转盘/盘心、物料、圆环
+#    top   6000：转盘/盘心、物料、圆环、抓取校验
 #    rear  6001：二维码；障碍物扫描与起点判定随后接入（见 records/pi5-dual-camera-*.md）
 ROLE_SOURCES = {
-    "top": ("disk", "ring", "block", "turntable"),
+    "top": ("disk", "ring", "block", "turntable", "grasp_ok"),
     "rear": ("qr",),
 }
 
@@ -125,6 +125,29 @@ def fmt_turntable(t, rot, direction, conf):
     if not math.isfinite(c) or not (0.0 <= c <= 1.0):
         raise ValueError("conf 必须在 [0,1]")
     return "turntable %.3f %d %s %.3f" % (t, r, d, c)
+
+
+def fmt_grasp_ok(t, ok, conf):
+    """抓取校验行：ok 1=抓到 0=没抓到，conf 0..1（Issue #62）。
+
+    语义（见 docs/接口契约.md）：
+        * **流式发送**：校验窗口内每帧一条；单帧不可信，决策层要连续
+          verify_frames 帧一致才采信
+        * conf=0 等价于"本帧不产出行"（调用方已按 conf>0 过滤，与 turntable 一致）
+        * 只在 Python 侧实现（决策层消费）；C++ obs_node 不解析本行，
+          故不进跨语言 fixture
+
+    非法组合直接抛 ValueError，别把坏行发进控制环。
+    """
+    t = float(t)
+    if not math.isfinite(t) or t < 0.0:
+        raise ValueError("t 必须是非负有限数")
+    if ok not in (0, 1, True, False):
+        raise ValueError("ok 只能是 0 或 1")
+    c = float(conf)
+    if not math.isfinite(c) or not (0.0 <= c <= 1.0):
+        raise ValueError("conf 必须在 [0,1]")
+    return "grasp_ok %.3f %d %.3f" % (t, int(bool(ok)), c)
 
 
 # ---------------------------------------------------------------- 连接
@@ -215,6 +238,11 @@ def demo_lines(t0):
         out.append(fmt_landmark(t, 3, 0.0, 0.0, 0.99))
     if n % 400 < 33:
         out.append(fmt_turntable(t, 1, "cw" if (n // 400) % 2 else "ccw", 0.85))
+    # 抓取校验：每 400 帧给一段"抓到"、下一段给"没抓到"（链路自检用，非真实检测）
+    if n % 800 < 200:
+        out.append(fmt_grasp_ok(t, 1, 0.90))
+    elif n % 800 < 233:
+        out.append(fmt_grasp_ok(t, 0, 0.75))
     if 2000 <= n < 2100:
         out.append(fmt_qr(t, "452+321+254+312"))
     if n % 1000 < 33:
@@ -283,6 +311,7 @@ def live_loop(args, sender):
     import detect_qr
     import detect_turntable
     import grasp_geom
+    import verify_grasp
 
     meta = geo.load_homography(args.h)
     print("homography: %s" % args.h, file=sys.stderr)
@@ -344,6 +373,10 @@ def live_loop(args, sender):
     # 转盘转/停 + 方向：跨帧状态机，静止时保留最近方向（见 detect_turntable.py）
     tracker = detect_turntable.TurntableTracker(
         dir_sign=args.turntable_dir_sign, free_sign=args.turntable_free_sign)
+    # 抓取校验：抬升窗口内物块像素面积一致性（见 verify_grasp.py，Issue #62）
+    verifier = verify_grasp.VerifyGraspTracker(
+        base_frames=args.verify_base_frames, shrink_ratio=args.verify_shrink,
+        track_px=args.verify_track_px, miss_tol=args.verify_miss_tol)
     last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp", "turntable")}
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
@@ -385,7 +418,7 @@ def live_loop(args, sender):
                     sender.send(fmt_disk(t, x, y, disk_now.conf))
                     last_seen["disk"] = t
 
-                if any(k in sources for k in ("block", "grasp", "turntable")):
+                if any(k in sources for k in ("block", "grasp", "turntable", "grasp_ok")):
                     blocks_now = [b for b in detect_block.detect_blocks(frame, meta)
                                   if b.conf >= args.conf_min]
 
@@ -423,6 +456,17 @@ def live_loop(args, sender):
                         if tconf > 0.0:
                             sender.send(fmt_turntable(t, rot, tdir, tconf))
                             last_seen["turntable"] = t
+
+                if "grasp_ok" in sources:
+                    # 抓取校验：抬升窗口内物块像素面积一致性（Issue #62）。
+                    # 流式发送，每帧一条；决策层连续 verify_frames 帧一致才采信。
+                    # 不进 last_seen：这是"校验结论"不是被跟踪的对象，不发 lost。
+                    res_w = meta["resolution"][0] if meta.get("resolution") else 1280
+                    res_h = meta["resolution"][1] if meta.get("resolution") else 720
+                    gok, gconf = verifier.update(
+                        t, blocks_now or [], focus=(res_w / 2.0, res_h / 2.0))
+                    if gconf > 0.0:
+                        sender.send(fmt_grasp_ok(t, gok, gconf))
 
                 if "ring" in sources:
                     # 环号按标称外径表定号（漏检不串号）；idx=0 = 对不上表 -> 不发
@@ -501,8 +545,10 @@ def main():
     ap.add_argument("--demo", action="store_true", help="发假数据（自检链路）")
 
     ap.add_argument("--source", default=None,
-                    choices=["disk", "ring", "block", "qr", "grasp", "turntable", "all"],
-                    help="跑哪个检测器；不给则用角色的默认组合（top: disk/ring/block/turntable，rear: qr）")
+                    choices=["disk", "ring", "block", "qr", "grasp", "turntable",
+                             "grasp_ok", "all"],
+                    help="跑哪个检测器；不给则用角色的默认组合"
+                         "（top: disk/ring/block/turntable/grasp_ok，rear: qr）")
     ap.add_argument("--image", default=None, help="单张图片（跑一次就退出）")
     ap.add_argument("--video", default=None, help="录像文件")
     ap.add_argument("--index", type=int, default=1, help="相机索引（Windows 本机常为 1）")
@@ -536,6 +582,14 @@ def main():
     ap.add_argument("--turntable-free-sign", type=int, default=1, choices=[1, -1],
                     help="盘心不可用时的降级方向符号：+1=块心向 +u 移动即 cw；"
                          "按实车标定（前提：判向期间车停稳）")
+    ap.add_argument("--verify-base-frames", type=int, default=5,
+                    help="grasp_ok：建立面积基线的帧数（默认 5，约 0.17s）")
+    ap.add_argument("--verify-shrink", type=float, default=0.6,
+                    help="grasp_ok：当前/基线 半径比低于它就判没抓到（默认 0.6，待实测）")
+    ap.add_argument("--verify-track-px", type=float, default=40.0,
+                    help="grasp_ok：同一物块两帧间允许的位置跳变像素（超了算换块）")
+    ap.add_argument("--verify-miss-tol", type=int, default=2,
+                    help="grasp_ok：连续丢帧容限，容限内不产出行（防单帧漏检翻结论）")
     ap.add_argument("--ring-diameters", default="53,58,65,75,85,95",
                     help="标称环外径 mm（逗号分隔，序=环号 1..N）；off=按检出顺序排名")
     ap.add_argument("--diameters-tol", type=float, default=2.5,
