@@ -140,7 +140,7 @@ def main():
 
     # ---- 5. 角色默认检测器覆盖 --source 的可选值
     import obs_client
-    sources_ok = {"disk", "ring", "block", "qr", "grasp", "turntable", "all"}
+    sources_ok = {"disk", "ring", "block", "qr", "grasp", "turntable", "grasp_ok", "all"}
     check("role_sources_subset",
           set(obs_client.ROLE_SOURCES) == {"top", "rear"}
           and all(set(v) <= sources_ok for v in obs_client.ROLE_SOURCES.values()),
