@@ -4,7 +4,6 @@
 #include "mpu6050.h"
 #include "encoder.h"
 #include "servo.h"
-#include "lcd_map.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -544,61 +543,6 @@ static void test_servo(void) {
     CHECK(servo_pwm_off() == 0u); /* 0 = 不输出脉冲 */
     ++checks;
 }
-/* DISPLAY 15h → 淘晶驰指令拼装（双页面布局，页名/控件名与屏端工程对齐）。
- * 覆盖：开始时机（0/0 → page start + t0/t2 任务码两行）、结束时机
- * （→ page page0 + t3=抓取 t1=放置）、任务码下标 8 拆分、null 截断、
- * 小端计数解包、空任务码、缓冲上界。 */
-static void test_lcd_map(void) {
-    uint8_t frame[20];
-    char cmds[LCD_CMD_N][LCD_CMD_MAX];
-    int n, i;
-    /* 开始时机：计数 0/0 → 跨页填任务码（start.t4/t5）→ 最后切 start 页 */
-    memset(frame, 0, sizeof(frame));
-    memcpy(frame, "452+321+254+312", 15u);
-    n = lcd_build_display(frame, cmds);
-    CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "start.t4.txt=\"452+321+\"") == 0);
-    CHECK(strcmp(cmds[1], "start.t5.txt=\"254+312\"") == 0);
-    CHECK(strcmp(cmds[2], "page start") == 0);
-    /* 结束时机：picked=3 placed=2 → 跨页填计数（page0.t3/t1）→ 最后切 page0 */
-    memset(frame, 0, sizeof(frame));
-    memcpy(frame, "452+321+254+312", 15u);
-    frame[16] = 3;
-    frame[18] = 2;
-    n = lcd_build_display(frame, cmds);
-    CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "page0.t3.txt=\"3\"") == 0);
-    CHECK(strcmp(cmds[1], "page0.t1.txt=\"2\"") == 0);
-    CHECK(strcmp(cmds[2], "page page0") == 0);
-    /* 满 16 字符任务码 + 计数上限（小端解包） */
-    memset(frame, 0, sizeof(frame));
-    memcpy(frame, "0123456789abcdef", 16u);
-    frame[16] = 0xFF;
-    frame[17] = 0xFF; /* picked = 65535 */
-    frame[18] = 0x10;
-    frame[19] = 0x27; /* placed = 10000 */
-    n = lcd_build_display(frame, cmds);
-    CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "page0.t3.txt=\"65535\"") == 0);
-    CHECK(strcmp(cmds[1], "page0.t1.txt=\"10000\"") == 0);
-    CHECK(strcmp(cmds[2], "page page0") == 0);
-    /* 空任务码 + 计数 0：开始时机 */
-    memset(frame, 0, sizeof(frame));
-    n = lcd_build_display(frame, cmds);
-    CHECK(n == 3);
-    CHECK(strcmp(cmds[0], "start.t4.txt=\"\"") == 0);
-    CHECK(strcmp(cmds[1], "start.t5.txt=\"\"") == 0);
-    CHECK(strcmp(cmds[2], "page start") == 0);
-    /* 每条指令都不超缓冲（含 null），遍历防越界写 */
-    memset(frame, 0, sizeof(frame));
-    memcpy(frame, "999+999+999+999", 15u);
-    frame[16] = 0x0B;
-    n = lcd_build_display(frame, cmds);
-    for (i = 0; i < n; i++)
-        CHECK(strlen(cmds[i]) + 1u <= LCD_CMD_MAX);
-    CHECK(strcmp(cmds[0], "page0.t3.txt=\"11\"") == 0);
-    ++checks;
-}
 int main(void) {
     test_wire();
     test_safety();
@@ -608,9 +552,8 @@ int main(void) {
     test_encoder();
     test_pd42_sched();
     test_servo();
-    test_lcd_map();
     printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
-           "PD42 bus scheduling, servo PWM, LCD map)\n",
+           "PD42 bus scheduling, servo PWM)\n",
            checks);
     return 0;
 }

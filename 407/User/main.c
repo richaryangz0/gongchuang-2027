@@ -478,20 +478,8 @@ static void can_service(PD42Sched *s, Safety *safety) {
 #endif
 
 #if BOARD_LCD_ENABLE
-#include "lcd_map.h"
-/* 收到 DISPLAY 帧：拼淘晶驰指令发屏（拼装逻辑在 Core/lcd_map.h，可测）。
- * 双页面布局（页名/控件名与屏端工程 gongchuang3.zi 对齐）：
- *   开始时机（picked=0 且 placed=0）→ 切 start 页显任务码两行（t0/t2）；
- *   结束时机 → 切 page0 页显计数（t3=抓取、t1=放置）。
- * 时机判据与指令内容见 lcd_map.h 与接口契约 DISPLAY 15h。 */
-static void lcd_show_display(const WireFrame *f) {
-    char cmds[LCD_CMD_N][LCD_CMD_MAX];
-    int n = lcd_build_display(f->data, cmds);
-    int i;
-    for (i = 0; i < n; i++)
-        board_lcd_send_cmd(cmds[i]);
-}
-#endif /* BOARD_LCD_ENABLE */
+#include "lcd_display.h"
+#endif
 
 int main(void) {
     Safety safety;
@@ -504,6 +492,9 @@ int main(void) {
     uint8_t byte, caps;
     unsigned budget, i;
     int tx;
+#if BOARD_LCD_ENABLE
+    static LcdDisplay lcd;
+#endif
 #if BOARD_CAN_SCHED_ENABLE
     PD42Sched sched;
 #endif
@@ -571,8 +562,8 @@ int main(void) {
             last_rx = board_micros();
             if (wire_feed(&parser, byte, &in)) {
 #if BOARD_LCD_ENABLE
-                if (in.type == MSG_DISPLAY && in.len == 20u)
-                    lcd_show_display(&in);
+                if (in.type == MSG_DISPLAY && in.len == LCD_DISPLAY_LEN)
+                    lcd_display_submit(&lcd, in.data);
                 else
 #endif
                     safety_receive(&safety, &in, board_micros(), board_live_faults());
@@ -650,6 +641,9 @@ int main(void) {
         (void)i;
 #endif
         now = board_micros();
+#if BOARD_LCD_ENABLE
+        lcd_display_tick(&lcd, now, board_lcd_try_write, board_lcd_tx_idle);
+#endif
         safety_tick(&safety, now);
         if ((uint32_t)(now - loop_start) < 10000u)
             board_watchdog_feed();
