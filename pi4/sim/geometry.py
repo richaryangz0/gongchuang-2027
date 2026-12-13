@@ -22,7 +22,8 @@ import os
 
 # ---- 文件路径 ----
 _HERE = os.path.dirname(os.path.abspath(__file__))
-STL_DIR = os.environ.get("SIM_STL_DIR", r"D:\gongchuang\sw模型\仿真模型")
+STL_DIR = os.environ.get("SIM_STL_DIR", os.path.abspath(
+    os.path.join(_HERE, "..", "..", "sw模型", "仿真模型")))
 SW_WORLD_JSON = os.environ.get(
     "SIM_SW_WORLD", os.path.join(_HERE, "sw_assembly_world.json"))
 
@@ -38,7 +39,12 @@ GROUND_Z = -82.0            # [SW] 麦轮轮底（联轴器 z=-42 - 半径 40）
 # 三角面即根系坐标真值，动画在 root 坐标上叠加平移/旋转。
 # 背景差分：嵌套子装配的 Transform2 级联与导出 STL 对不上（多次实证），
 # 故动件几何一律用差分提取，不手推摆位。
-CHASSIS_STL = _stl("diff_body.stl")             # [SW] 静态车体（含塔/轮/盘全部）
+CHASSIS_STL = _stl("diff_body.STL") if os.path.isfile(_stl("diff_body.STL")) else _stl("diff_body.stl")
+# 1005 版 diff_body 中的车外孤立网格，包围盒向外取整到 mm，仅供实时显示去除。
+DETACHED_MESHES = (
+    ((-150, 210, -83), (150, 510, 59), 1020),  # 示例1005-2 (0,360,-82)
+    ((241, -205, 296), (262, -172, 330), 1368),  # 游离齿轮
+)
 GIMBAL_STL = _stl("gimbal_root.STL")            # [SW差分] 根系 z[-30,36]，中心 (0,85)
 LIFT_STL = _stl("lift_root.STL")                # [SW差分] 升降组 z[180,254]
 EXTEND_STL = _stl("extend_root.STL")            # [SW差分] 伸缩组 z[226,246]

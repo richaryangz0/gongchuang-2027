@@ -4,8 +4,8 @@
 
 用法：
     python viewer.py --demo            # 无 TCP：脚本化动作循环，肉眼核对几何
-    python viewer.py --tcp             # 联动模式：收 sim_main UDP 状态实时渲染
-        （sim_main 侧：python sim_main.py --tcp 9000 --viewer）
+    python viewer.py --drive           # 一键构建并启动 WSL 闭环，UDP 状态驱动整车
+    python viewer.py --tcp             # 已有 sim_main 时只收 UDP 状态实时渲染
 
 分层纪律（用户 2026-12-13 定）：
     电机模型管"轴"（f407sim），传动层管"轴→末端"换算，本文件只管"末端→画面"。
@@ -24,8 +24,10 @@ import argparse
 import json
 import math
 import os
+from pathlib import Path
 import shutil
 import socket
+import subprocess
 import tempfile
 import time
 
@@ -97,6 +99,29 @@ def _center_T(mesh):
     return _mat(np.eye(3), (-c[0], -c[1], -c[2]))
 
 
+def _live_body(mesh):
+    """总装 1005 中还有场地示例盘和一个游离齿轮，不应随车走。
+
+    只移除与该版导出包围盒和面数均吻合的两组孤立面，避免裁切后续装配。
+    """
+    v = np.asarray(mesh.vertices)
+    tri = np.asarray(mesh.triangles)
+    remove = np.zeros(len(tri), dtype=bool)
+    for lo, hi, n in G.DETACHED_MESHES:
+        inside = ((v >= lo) & (v <= hi)).all(axis=1)
+        mask = inside[tri]
+        whole = mask.all(axis=1)
+        if whole.sum() == n and np.array_equal(whole, mask.any(axis=1)):
+            remove |= whole
+    if remove.any():
+        mesh.remove_triangles_by_mask(remove)
+        mesh.remove_unreferenced_vertices()
+    # 只对实时显示网格聚类，几何核对模式与原 STL 保持原分辨率。
+    body = mesh.simplify_vertex_clustering(voxel_size=1.5)
+    body.compute_vertex_normals()
+    return body
+
+
 class Dyn:
     """动态网格实例：每帧 base 顶点经 T 重算（R 变换 + 平移）。
 
@@ -119,8 +144,10 @@ class Dyn:
 
     def set_T(self, T):
         R, t = T[:3, :3], T[:3, 3]
-        self.mesh.vertices = o3d.utility.Vector3dVector(self.base_v @ R.T + t)
-        self.mesh.vertex_normals = o3d.utility.Vector3dVector(self.base_n @ R.T)
+        v = np.asarray(self.mesh.vertices)
+        np.matmul(self.base_v, R.T, out=v)
+        v += t
+        np.matmul(self.base_n, R.T, out=np.asarray(self.mesh.vertex_normals))
 
 
 # ---------------------------------------------------------------- 状态与 demo 脚本
@@ -193,7 +220,7 @@ def demo_state(t):
         st.lift_dz = G.LIFT_TRAVEL_MM[1]
         st.extend_dd = G.EXTEND_TRAVEL_MM[1]
         u = seg - 13.0
-        st.grip_gap = 0.0 if u < 1.0 else G.GRIP_GAP_MAX_MM * min(1.0, u - 2.0)
+        st.grip_gap = G.GRIP_GAP_MAX_MM * max(0.0, min(1.0, u - 2.0))
     elif seg < 20.0:                                # 倒车回位
         d = v * 4.0 * (1.0 - (seg - 16.0) / 4.0)
         st.y = d
@@ -207,7 +234,7 @@ def demo_state(t):
 # ---------------------------------------------------------------- 联动模式
 
 class UdpState:
-    """收 sim_main --viewer 的 UDP 状态包（JSON，30Hz），持有最新一帧。
+    """收 sim_main 的 UDP 状态包（JSON，30Hz），持有最新一帧。
 
     无连接、非阻塞：包没来就保持上一帧（车静止），断了不崩。
     """
@@ -230,8 +257,9 @@ class UdpState:
 
 def state_from_snapshot(snap):
     """f407sim.snapshot() 字典 → SimState。sim 的平面位姿 (x, y, θ)
-    直接映射装配系 x/y/绕z；末端机构随 v1 CMD 舵机帧解析接入后补。"""
+    直接映射装配系 x/y/绕z；v2 只驱动底盘，机构保持装配位。"""
     s = SimState()
+    s.grip_gap = 0.0
     s.x, s.y, s.heading = snap["pose"]
     s.wheel_deg = list(snap["wheel_deg"])
     s.pod_deg = list(snap["pod_deg"])
@@ -247,7 +275,10 @@ class Scene:
     动件（云台/压板/夹爪）在组件变换上叠动画偏移。
     """
 
-    def __init__(self):
+    def __init__(self, live=False):
+        self.live = live
+        self.track = []
+        self.trail = None
         self.geoms = []
         self.car_static = []     # 随整车位姿
         self.wheels = []
@@ -285,7 +316,10 @@ class Scene:
         self._build_field(gz)
 
         # ---- 静态车体（差分导出，根系坐标直渲染，含全部机构本体）----
-        chassis = Dyn(_load_stl(G.CHASSIS_STL), color=(0.75, 0.78, 0.82))
+        body = _load_stl(G.CHASSIS_STL)
+        if self.live:
+            body = _live_body(body)
+        chassis = Dyn(body, color=(0.75, 0.78, 0.82))
         self.car_static.append(chassis)
 
         # ---- 物块 ×4（顶层组件变换可靠，独立渲染）----
@@ -401,65 +435,139 @@ class Scene:
 
     # ---- 运行 ----
 
+    def draw_track(self, vis, st):
+        # 车中心真值投影到地面，增量过小不采点。最多保留 1200 段。
+        if self.track and math.hypot(st.x-self.track[-1][0], st.y-self.track[-1][1]) < 4:
+            return
+        self.track.append((st.x, st.y))
+        self.track = self.track[-1201:]
+        if len(self.track) < 2:
+            return
+        xy = np.asarray(self.track)
+        diff = np.diff(xy, axis=0)
+        normal = diff[:, ::-1] * [-1, 1] * (6 / np.linalg.norm(diff, axis=1))[:, None]
+        # 每段 12mm 宽，比 OpenGL 线宽在不同显卡上的效果稳定。
+        v = np.stack((xy[:-1]+normal, xy[:-1]-normal, xy[1:]+normal, xy[1:]-normal), axis=1)
+        v = np.column_stack((v.reshape(-1, 2), np.full(len(diff)*4, G.GROUND_Z+3)))
+        f = np.arange(len(diff))[:, None]*4 + [0, 1, 2, 2, 1, 3]
+        new = self.trail is None
+        if new:
+            self.trail = o3d.geometry.TriangleMesh()
+        self.trail.vertices = o3d.utility.Vector3dVector(v)
+        self.trail.triangles = o3d.utility.Vector3iVector(f.reshape(-1, 3))
+        self.trail.paint_uniform_color((0.0, 0.84, 0.76))
+        self.trail.compute_vertex_normals()
+        if new:
+            vis.add_geometry(self.trail, reset_bounding_box=False)
+        else:
+            vis.update_geometry(self.trail)
+
     def run(self, state_fn, hz=30.0):
         vis = o3d.visualization.Visualizer()
-        vis.create_window("gongchuang 仿真器 3D", 1280, 800)
+        if not vis.create_window("gongchuang 仿真器 3D", 1280, 800):
+            raise RuntimeError("Open3D 窗口创建失败")
         for g in self.geoms:
             vis.add_geometry(g)
         ro = vis.get_render_option()
         ro.mesh_show_back_face = True
-        # 初始视点：俯瞰全场（场地 2400）
+        # 俯视保留车顶和两段闭环轨迹，滚轮可缩放查看场地。
         vc = vis.get_view_control()
-        vc.set_front((0.0, -1.0, 0.5))
+        vc.set_front((0.35, -1.0, 1.5))
         vc.set_up((0, 0, 1))
-        vc.set_lookat((0, 0, 0))
-        vc.set_zoom(0.12)
+        vc.set_lookat((-110, 140, 60) if self.live else (0, 120, 100))
+        vc.set_zoom(0.24 if self.live else 0.21)
         t0 = time.monotonic()
+        last = None
         try:
             while True:
                 if not vis.poll_events():
                     break
-                vis.update_renderer()
                 now = time.monotonic()
-                self.update(state_fn(now - t0))
-                for d in (self.car_static + self.wheels + self.pods
-                          + [self.gimbal, self.lift, self.extend]
-                          + self.claws):
-                    vis.update_geometry(d.mesh)
+                st = state_fn(now - t0)
+                key = (st.x, st.y, st.heading)
+                if not self.live or key != last:
+                    self.update(st)
+                    for d in (self.car_static + self.wheels + self.pods
+                              + [self.gimbal, self.lift, self.extend]
+                              + self.claws):
+                        vis.update_geometry(d.mesh)
+                    if self.live:
+                        self.draw_track(vis, st)
+                    last = key
+                    vis.update_renderer()
                 time.sleep(max(0.0, 1.0 / hz - (time.monotonic() - now)))
         except KeyboardInterrupt:
             pass
-        vis.destroy_window()
+        finally:
+            vis.destroy_window()
+
+
+def drive_command(port):
+    """Windows 负责 Open3D，构建和运行闭环都在 Ubuntu 中进行。"""
+    root = Path(__file__).resolve().parents[2]
+    prefix = (["wsl.exe", "-d", "Ubuntu-24.04", "--cd", str(root), "--exec"]
+              if os.name == "nt" else [])
+    subprocess.run(prefix + ["cmake", "-S", "pi4/motion", "-B", "pi4/motion/build",
+                             "-DCMAKE_BUILD_TYPE=Release"], cwd=root, check=True)
+    subprocess.run(prefix + ["cmake", "--build", "pi4/motion/build", "--target",
+                             "sim_nav_v2", "--parallel", "2"], cwd=root, check=True)
+    return prefix + ["python3", "pi4/sim/sim_main.py", "--demo",
+                     "--viewer-port", str(port), "--seconds", "60"]
 
 
 def main():
     ap = argparse.ArgumentParser(description="比赛仿真器 3D 可视化")
-    ap.add_argument("--demo", action="store_true", help="脚本化动作循环（无 TCP）")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true", help="脚本化动作循环（无 TCP）")
+    mode.add_argument("--drive", action="store_true", help="启动 C++ + 虚拟 407 底盘闭环")
+    mode.add_argument("--tcp", action="store_true", help="只监听已有 sim_main 的 UDP 状态")
     ap.add_argument("--speed", type=float, default=1.0, help="demo 时间倍速")
-    ap.add_argument("--tcp", action="store_true",
-                    help="联动模式：监听 sim_main UDP 状态实时渲染")
-    ap.add_argument("--state-port", type=int, default=9100,
-                    help="UDP 状态监听口（默认 9100，与 sim_main --viewer-port 一致）")
+    ap.add_argument("--state-port", type=int, help="UDP 状态口（--tcp 默认 9100，--drive 自动分配）")
     ap.add_argument("--hz", type=float, default=30.0)
     args = ap.parse_args()
+    if not math.isfinite(args.hz) or args.hz <= 0:
+        ap.error("--hz 必须为正数")
+    for path in (G.CHASSIS_STL, G.BLOCK_STL, G.GIMBAL_STL, G.LIFT_STL,
+                 G.EXTEND_STL, G.GRIPPER_STL):
+        if not os.path.isfile(path):
+            ap.error("缺少 %s，请用 SIM_STL_DIR 指定本地模型目录" % path)
+    if not (args.tcp or args.drive):
+        Scene().run(lambda t: demo_state(t * args.speed), hz=args.hz)
+        return
 
-    scene = Scene()
-    if args.tcp:
-        rx = UdpState(args.state_port)
+    rx = UdpState(args.state_port if args.state_port is not None else (0 if args.drive else 9100))
+    proc = None
+    try:
+        port = rx.sock.getsockname()[1]
+        command = drive_command(port) if args.drive else None
+        scene = Scene(live=True)
         last = SimState()
+        last.grip_gap = 0.0
+        finished = False
 
         def state_fn(_t):
-            nonlocal last
+            nonlocal last, proc, finished
+            if command and proc is None:  # 窗口加载后才起跑
+                proc = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[2])
             snap = rx.poll()
             if snap:
                 last = state_from_snapshot(snap)
+            if proc and not finished and proc.poll() is not None:
+                finished = True
+                if proc.returncode:
+                    raise SystemExit(proc.returncode)
+                if not snap:
+                    raise RuntimeError("没有收到仿真状态，请检查 WSL 与 Windows 的本机 UDP 通路")
+                print("[viewer] 闭环结束，保留末帧。按 Esc 关闭。", flush=True)
             return last
 
-        print("[viewer] 联动模式：UDP 127.0.0.1:%d 等待 sim_main --viewer ..."
-              % args.state_port)
+        print("[viewer] UDP 127.0.0.1:%d" % port, flush=True)
         scene.run(state_fn, hz=args.hz)
-    else:
-        scene.run(lambda t: demo_state(t * args.speed), hz=args.hz)
+    finally:
+        rx.sock.close()
+        if proc and proc.poll() is None:
+            proc.terminate()
+            proc.wait()
 
 
 if __name__ == "__main__":

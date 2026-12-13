@@ -70,7 +70,6 @@ def run():
     sc.update(V.SimState())
     emn0, emx0 = bbox(sc.extend)
     dvec = np.array(G.EXTEND_DIR, float)
-    dd = (emn - emn0).mean(axis=0) if False else None
     # 伸缩组沿 EXTEND_DIR 平移：bbox 位移向量应 ≈ dir×200
     disp = (emn + emx) / 2.0 - (emn0 + emx0) / 2.0
     want = dvec * G.EXTEND_TRAVEL_MM[1]
@@ -103,6 +102,19 @@ def run():
     sc.update(V.demo_state(8.5))
     b = np.asarray(sc.lift.mesh.vertices)
     check("动态顶点更新", not np.allclose(a, b))
+
+    live = V.Scene(live=True)
+    live.update(V.SimState())
+    mn, mx = bbox(live.car_static[0])
+    check("车体排除游离件且保留底盘和塔",
+          140 < mx[0] < 160 and 140 < mx[1] < 160 and 300 < mx[2] < 310)
+    state = V.state_from_snapshot({"pose": [-315, 320, 90],
+                                   "wheel_deg": [0]*4, "pod_deg": [0]*2})
+    live.update(state)
+    mn1, mx1 = bbox(live.car_static[0])
+    check("UDP 位姿绕车中心转 90° 后平移，单位 mm",
+          np.allclose(mn1, [-315-mx[1], 320+mn[0], mn[2]]) and
+          np.allclose(mx1, [-315-mn[1], 320+mx[0], mx[2]]))
 
 
 def main():
