@@ -281,7 +281,10 @@ class Scene:
         axis.translate((0, 0, gz))
         self.geoms.append(axis)
 
-        # ---- 静态车体（根系坐标直渲染，含全部机构本体）----
+        # ---- 比赛场地（命题 PDF 图1；随机项取中值，待现场校准）----
+        self._build_field(gz)
+
+        # ---- 静态车体（差分导出，根系坐标直渲染，含全部机构本体）----
         chassis = Dyn(_load_stl(G.CHASSIS_STL), color=(0.75, 0.78, 0.82))
         self.car_static.append(chassis)
 
@@ -294,30 +297,86 @@ class Scene:
             self.blocks.append(b)
             self.car_static.append(b)
 
-        # ---- 云台组（动件 STL 存原始顶点，每帧 pose @ 动画 @ 组件T 单次变换）----
-        self.gimbal_T = P.get(T, G.GIMBAL_COMP)
-        self.lift_T = P.get(T, G.LIFT_PLATE_COMP)
-        self.extend_T = P.get(T, G.EXTEND_PLATE_COMP)
-        self.extend_dir = P.get(T, G.SLIDE_TOWER_COMP)[:3, 0]  # [Guess] 立柱局部 x（滑台方向）
-        self.grip_T = P.get(T, G.GRIPPER_COMP)
+        # ---- 动件（差分提取，root 坐标 baked；动画在 root 上叠加）----
         self.gimbal = Dyn(_load_stl(G.GIMBAL_STL),
                           color=(0.5, 0.55, 0.6))
-        self.lift = Dyn(_load_stl(G.LIFT_PLATE_STL),
+        self.lift = Dyn(_load_stl(G.LIFT_STL),
                         color=(0.85, 0.6, 0.2))
-        self.extend = Dyn(_load_stl(G.EXTEND_PLATE_STL),
+        self.extend = Dyn(_load_stl(G.EXTEND_STL),
                           color=(0.2, 0.75, 0.5))
         gm = _load_stl(G.GRIPPER_STL)
-        # 夹爪镜像：沿零件 y 中面翻转（STL y[-46,8] → 中线 y=-19）
-        mirror_T = tr(0, 2.0 * -19.0, 0) @ _mat(np.diag([1.0, -1.0, 1.0]))
         for side in (1, -1):
             d = Dyn(gm, color=(0.7, 0.3, 0.3))
             d.side = side
-            d.mirror = mirror_T if side < 0 else np.eye(4)
             self.claws.append(d)
 
-        for d in (self.car_static + self.wheels + self.pods
+        for d in (self.car_static + self.pods
                   + [self.gimbal, self.lift, self.extend] + self.claws):
             self.geoms.append(d.mesh)
+
+    # ---- 比赛场地 ----
+
+    def _box(self, sx, sy, sz, color, x=0.0, y=0.0, z=0.0):
+        m = o3d.geometry.TriangleMesh.create_box(sx, sy, sz)
+        m.translate((x - sx / 2, y - sy / 2, z))
+        m.paint_uniform_color(color)
+        m.compute_vertex_normals()
+        return m
+
+    def _cyl(self, r, h, color, x=0.0, y=0.0, z=0.0):
+        m = o3d.geometry.TriangleMesh.create_cylinder(radius=r, height=h)
+        m.translate((x, y, z + h / 2))
+        m.paint_uniform_color(color)
+        m.compute_vertex_normals()
+        return m
+
+    def _build_field(self, gz):
+        G_ = G
+        # 底板（白）
+        s = G_.FIELD_SIZE
+        self.geoms.append(self._box(s, s, 5, (0.92, 0.92, 0.92), 0, 0, gz - 5))
+        # 十字灰车道（横竖 400 宽，叠 1mm）
+        w = G_.FIELD_LANE_W
+        self.geoms.append(self._box(s, w, 1, (0.62, 0.62, 0.62), 0, 0, gz))
+        self.geoms.append(self._box(w, s, 1, (0.62, 0.62, 0.62), 0, 0, gz))
+        # 四个淡黄区
+        c = G_.FIELD_PAD_CENTER
+        p = G_.FIELD_PAD_SIZE
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                self.geoms.append(self._box(p, p, 1, (0.95, 0.93, 0.78),
+                                            sx * c, sy * c, gz))
+        # 启停区 ×2（蓝）
+        for cx, cy in (G_.FIELD_START1_CENTER, G_.FIELD_START2_CENTER):
+            self.geoms.append(self._box(G_.FIELD_START_SIZE, G_.FIELD_START_SIZE,
+                                        1.5, (0.25, 0.35, 0.85), cx, cy, gz))
+        # 暂存区（左侧竖放）+ 3 圆环
+        sw, sl = G_.FIELD_STORAGE_SIZE
+        scx, scy = G_.FIELD_STORAGE_CENTER
+        self.geoms.append(self._box(sw, sl, 1.5, (0.85, 0.88, 0.85), scx, scy, gz))
+        for k in (-1, 0, 1):
+            self.geoms.append(self._cyl(40.0, 0.5, (0.3, 0.3, 0.3),
+                                        scx, scy + k * G_.FIELD_RING_PITCH, gz + 1.5))
+        # 粗加工区（底边横放）+ 3 圆环
+        rw, rl = G_.FIELD_ROUGH_SIZE
+        rcx, rcy = G_.FIELD_ROUGH_CENTER
+        self.geoms.append(self._box(rw, rl, 1.5, (0.85, 0.88, 0.85), rcx, rcy, gz))
+        for k in (-1, 0, 1):
+            self.geoms.append(self._cyl(40.0, 0.5, (0.3, 0.3, 0.3),
+                                        rcx + k * G_.FIELD_RING_PITCH, rcy, gz + 1.5))
+        # 原料区转盘（φ300 圆柱）
+        self.geoms.append(self._cyl(G_.FIELD_TURNOUT_DIA / 2, G_.FIELD_TURNOUT_H,
+                                    (0.75, 0.72, 0.65),
+                                    *G_.FIELD_TURNOUT_CENTER, gz))
+        # 二维码板（右缘中部，A4 竖板朝场内）
+        qx, qy = G_.FIELD_QR_POS
+        self.geoms.append(self._box(210.0, 5.0, 297.0, (0.9, 0.9, 0.95),
+                                    qx, qy, gz))
+        # 障碍物 φ50×100
+        for ox, oy in G_.FIELD_OBS_SAMPLES:
+            self.geoms.append(self._cyl(G_.FIELD_OBS_SIZE[0] / 2,
+                                        G_.FIELD_OBS_SIZE[1],
+                                        (0.15, 0.15, 0.15), ox, oy, gz))
 
     # ---- 每帧 ----
 
@@ -325,20 +384,20 @@ class Scene:
         pose = tr(st.x, st.y, 0.0) @ rot_z_at(st.heading, 0.0, 0.0)
         for d in self.car_static:
             d.set_T(pose)
-        for d, ang in zip(self.wheels, st.wheel_deg):
-            d.set_T(pose @ d.hub_T @ rz(ang))
-        for d, ang in zip(self.pods, st.pod_deg):
-            d.set_T(pose)                      # [TODO] 从动轮自转轴待冻结
-        gim = rot_z_at(st.gimbal_deg, *self.gimbal_axis)
-        self.gimbal.set_T(pose @ gim @ self.gimbal_T)
-        self.lift.set_T(pose @ tr(0, 0, st.lift_dz) @ self.lift_T)
+        for d in self.pods:
+            d.set_T(pose)
+        # 云台：绕 (0,85) 竖直轴（root 坐标已 baked，动画直接绕轴转）
+        gim = rot_z_at(st.gimbal_deg, *G.GIMBAL_AXIS)
+        self.gimbal.set_T(pose @ gim)
+        self.lift.set_T(pose @ _mat(np.eye(3),
+                                    np.array(G.LIFT_DIR) * st.lift_dz))
         self.extend.set_T(pose @ _mat(np.eye(3),
-                                      self.extend_dir * st.extend_dd)
-                          @ self.extend_T)
-        # 夹爪开口：grip 零件空间沿 y 反向平移（镜像作用在零件空间）
+                                      np.array(G.EXTEND_DIR) * st.extend_dd))
+        # 夹爪开口：沿 GRIP_DIR 反向平移（单侧差分爪，第二爪动画对称）
+        gd = np.array(G.GRIP_DIR)
         for d in self.claws:
-            d.set_T(pose @ self.grip_T @ tr(0, d.side * st.grip_gap / 2.0, 0.0)
-                    @ d.mirror)
+            off = _mat(np.eye(3), gd * d.side * st.grip_gap / 2.0)
+            d.set_T(pose @ off)
 
     # ---- 运行 ----
 
@@ -349,12 +408,12 @@ class Scene:
             vis.add_geometry(g)
         ro = vis.get_render_option()
         ro.mesh_show_back_face = True
-        # 初始视点：斜俯瞰整车
+        # 初始视点：俯瞰全场（场地 2400）
         vc = vis.get_view_control()
-        vc.set_front((0.0, -1.0, 0.6))
+        vc.set_front((0.0, -1.0, 0.5))
         vc.set_up((0, 0, 1))
         vc.set_lookat((0, 0, 0))
-        vc.set_zoom(0.55)
+        vc.set_zoom(0.12)
         t0 = time.monotonic()
         try:
             while True:

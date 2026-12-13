@@ -67,14 +67,29 @@ def run():
     st_zero.extend_dd = G.EXTEND_TRAVEL_MM[1]
     sc.update(st_zero)
     emn, emx = bbox(sc.extend)
-    import sw_pose as P2
-    dvec = np.asarray(sc.extend_dir, float)
-    E = sc.extend_T
-    raw_center = (sc.extend.base_v.min(axis=0) + sc.extend.base_v.max(axis=0)) / 2
-    want_center = E[:3, 3] + dvec * G.EXTEND_TRAVEL_MM[1] + E[:3, :3] @ raw_center
-    got_center = (emn + emx) / 2.0
-    err = float(np.linalg.norm(got_center - want_center))
-    check("伸缩沿立柱 x 平移 200", err < 2.0, "偏差=%.1f" % err)
+    sc.update(V.SimState())
+    emn0, emx0 = bbox(sc.extend)
+    dvec = np.array(G.EXTEND_DIR, float)
+    dd = (emn - emn0).mean(axis=0) if False else None
+    # 伸缩组沿 EXTEND_DIR 平移：bbox 位移向量应 ≈ dir×200
+    disp = (emn + emx) / 2.0 - (emn0 + emx0) / 2.0
+    want = dvec * G.EXTEND_TRAVEL_MM[1]
+    err = float(np.linalg.norm(disp - want))
+    check("伸缩沿 %s 平移 200" % (G.EXTEND_DIR,), err < 2.0, "偏差=%.1f" % err)
+
+    # 夹爪开口：两侧沿 GRIP_DIR 反向平移 gap/2（基准 gap=0）
+    st0 = V.SimState()
+    st0.grip_gap = 0.0
+    sc.update(st0)
+    cmn0, cmx0 = bbox(sc.claws[0])
+    st_g = V.SimState()
+    st_g.grip_gap = G.GRIP_GAP_MAX_MM
+    sc.update(st_g)
+    cmn, cmx = bbox(sc.claws[0])
+    gd = np.array(G.GRIP_DIR) * G.GRIP_GAP_MAX_MM / 2.0
+    disp = (cmn + cmx) / 2.0 - (cmn0 + cmx0) / 2.0
+    err = float(np.linalg.norm(disp - gd))
+    check("夹爪沿 %s 开合 ±20" % (G.GRIP_DIR,), err < 1.0, "偏差=%.1f" % err)
 
     gmn0, _ = bbox(sc.gimbal)
     sc.update(V.demo_state(6.5))          # 云台 90°
