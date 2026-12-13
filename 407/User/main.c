@@ -478,70 +478,18 @@ static void can_service(PD42Sched *s, Safety *safety) {
 #endif
 
 #if BOARD_LCD_ENABLE
-/* u16 → 十进制字符串（写回 p，返回写后指针）。picked/placed 最大 65535（5 位）。 */
-static char *lcd_put_u16(char *p, uint16_t v) {
-    char t[5];
-    int n = 0;
-    do {
-        t[n++] = (char)('0' + v % 10u);
-        v /= 10u;
-    } while (v);
-    while (n)
-        *p++ = t[--n];
-    return p;
-}
-/* 收到 DISPLAY 帧（task_code[16] + picked u16 + placed u16），拼淘晶驰指令发屏。
- * 屏侧为双页面布局（上位机工程需对齐，见接口契约 DISPLAY 15h）：
- *   page 0 = 任务码页：t0 = 任务码前 8 字符（"452+321+"），t2 = 余下 7 字符（"254+312"）
- *   page 1 = 计数页：静态标签"正确抓取数：/正确放置数："（写死）+ t3 = 抓取数 + t4 = 放置数
- * 时机判据：picked=0 且 placed=0 视为开始（开始时计数占位 0）→ 切 page 0 显任务码；
- * 否则视为结束 → 切 page 1 显计数。两个时机互不残留。
- * 任务码拆两行的原因：≥12mm 字高（96px）下 15 字符单行放不下（15×48px>800），
- * 固定按下标 8 拆分，不依赖屏的自动换行。
- * 屏端全部使用文本控件（.txt 属性）；中文标签由屏侧工程写死，F407 只发 ASCII，
- * 避免 F407 侧 GB2312 编码耦合。 */
+#include "lcd_map.h"
+/* 收到 DISPLAY 帧：拼淘晶驰指令发屏（拼装逻辑在 Core/lcd_map.h，可测）。
+ * 双页面布局（页名/控件名与屏端工程 gongchuang3.zi 对齐）：
+ *   开始时机（picked=0 且 placed=0）→ 切 start 页显任务码两行（t0/t2）；
+ *   结束时机 → 切 page0 页显计数（t3=抓取、t1=放置）。
+ * 时机判据与指令内容见 lcd_map.h 与接口契约 DISPLAY 15h。 */
 static void lcd_show_display(const WireFrame *f) {
-    char cmd[40];
-    char *p;
-    unsigned i;
-    uint16_t picked = wire_u16(f->data + 16);
-    uint16_t placed = wire_u16(f->data + 18);
-    int start = (picked == 0u && placed == 0u);
-    if (start) {
-        /* 开始时机：切任务码页，填两行任务码 */
-        memcpy(cmd, "page 0", 7u);
-        board_lcd_send_cmd(cmd);
-        memcpy(cmd, "t0.txt=\"", 8u);
-        p = cmd + 8;
-        for (i = 0; i < 8u && f->data[i]; i++)
-            *p++ = (char)f->data[i];
-        *p++ = '"';
-        *p = 0;
-        board_lcd_send_cmd(cmd);
-        memcpy(cmd, "t2.txt=\"", 8u);
-        p = cmd + 8;
-        for (i = 8u; i < 16u && f->data[i]; i++)
-            *p++ = (char)f->data[i];
-        *p++ = '"';
-        *p = 0;
-        board_lcd_send_cmd(cmd);
-    } else {
-        /* 结束时机：切计数页，填抓取数/放置数（十进制） */
-        memcpy(cmd, "page 1", 7u);
-        board_lcd_send_cmd(cmd);
-        memcpy(cmd, "t3.txt=\"", 8u);
-        p = cmd + 8;
-        p = lcd_put_u16(p, picked);
-        *p++ = '"';
-        *p = 0;
-        board_lcd_send_cmd(cmd);
-        memcpy(cmd, "t4.txt=\"", 8u);
-        p = cmd + 8;
-        p = lcd_put_u16(p, placed);
-        *p++ = '"';
-        *p = 0;
-        board_lcd_send_cmd(cmd);
-    }
+    char cmds[LCD_CMD_N][LCD_CMD_MAX];
+    int n = lcd_build_display(f->data, cmds);
+    int i;
+    for (i = 0; i < n; i++)
+        board_lcd_send_cmd(cmds[i]);
 }
 #endif /* BOARD_LCD_ENABLE */
 
