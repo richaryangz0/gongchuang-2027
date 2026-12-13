@@ -114,6 +114,11 @@ set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd m
 # 仿真台架与离线工具（不进实车链路；本地/WSL 验证用）
 # ================================================================
 
+# v2 仿真专用，入口为 pi4/sim/sim_main.py --demo
+add_executable(sim_nav_v2 sim/nav_v2.cpp)
+target_link_libraries(sim_nav_v2 PRIVATE motion_core)
+target_compile_options(sim_nav_v2 PRIVATE -Wall -Wextra)
+
 # sim_f407：假 F407 模拟器（PTY 串口，配合 bench_main 或真链路测试）
 add_executable(sim_f407 sim/sim_f407.cpp)
 target_link_libraries(sim_f407 PRIVATE motion_core)

@@ -57,6 +57,15 @@ struct ImuMsg {
     uint16_t sample_seq;  // 成功新样本 +1；TX 忙丢遥测会跳号
 };
 
+// ENCODER 帧(0x14) 原始读数。不在串口层假定实物安装方向或轮径。
+struct EncoderMsg {
+    uint16_t seq;        // 帧头序号
+    uint32_t ts_us;
+    int32_t  tot[2];     // 累计计数（补码回绕）
+    uint32_t z[2];       // Z 相脉冲总数
+    uint16_t enc_seq;    // 采样序号
+};
+
 // STATUS 帧(0x11) 载荷镜像
 struct StatusMsg {
     uint8_t  version;     // =2

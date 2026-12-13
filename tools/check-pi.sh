@@ -9,6 +9,10 @@ ctest --test-dir "$SRC/build" --output-on-failure
 python3 -m unittest discover -s "$ROOT/pi4/tests" -v
 python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
 
+# v2 仿真只使用临时 PTY、本机 UDP 和标准库。3D 网格与 Open3D 留在开发机。
+python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
+python3 "$ROOT/pi4/sim/tests/test_link.py"
+
 # ---------------------------------------------------------------- 视觉测试
 # 脚本级 [SKIP] 记账：脚本 exit 0 只表示"没失败"，整套被跳过（环境能力缺失，例如
 # 22.04 的 OpenCV 没链 QUIRC）时退出码与"通过"无法区分。这里统一收集 [SKIP] 行并

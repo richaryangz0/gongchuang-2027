@@ -1,72 +1,104 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""transport.py -- 虚拟串口桥：TCP server（Pi 侧 socat pty → 本端口）
-
-Pi 侧用法（在 Pi 上执行，把 pty 转发到运行仿真器的 PC）：
-    socat PTY,link=/dev/ttyV407,raw TCP:192.168.x.x:9000
-然后 serial_node_v2 打开 /dev/ttyV407 即可 —— 对它来说这就是 407。
-"""
+"""仿真链路的单线程、非阻塞传输。慢读端可丢遥测，不能拖住模拟时钟。"""
+import os
 import socket
-import threading
+
+
+class PtyLink:
+    """Linux PTY。外部进程可经软链接接入，内置闭环直接继承 master fd。"""
+
+    def __init__(self, name=None):
+        import pty
+        import tty
+        self.master, self.slave = pty.openpty()
+        self.name = None
+        self.pending = b""
+        try:
+            tty.setraw(self.slave)  # 禁用回显，避免把自身遥测当命令
+            os.set_blocking(self.master, False)
+            self.path = os.ttyname(self.slave)
+            if name:
+                os.symlink(self.path, name)  # 已存在的路径（包括断链）一律保留
+                self.name = name
+        except BaseException:
+            self.close()
+            raise
+
+    def recv(self):
+        try:
+            return os.read(self.master, 4096)
+        except BlockingIOError:
+            return b""
+
+    def send(self, data):
+        if not self.pending:
+            self.pending = data
+        if self.pending:
+            try:
+                n = os.write(self.master, self.pending)
+                self.pending = self.pending[n:]
+            except BlockingIOError:
+                pass
+
+    def close(self):
+        os.close(self.master)
+        os.close(self.slave)
+        if self.name and os.path.islink(self.name) and os.readlink(self.name) == self.path:
+            os.unlink(self.name)
 
 
 class TcpServer:
-    """单连接 TCP server：recv → on_rx 回调；send() 广播回发帧。"""
+    """单连接 TCP。与 PTY 共用同一个调度循环，避免并发修改模拟器状态。"""
 
-    def __init__(self, port, on_rx, on_connect=None):
-        self.port = port
-        self.on_rx = on_rx
-        self.on_connect = on_connect
-        self.sock = None
-        self.conn = None
-        self._stop = threading.Event()
-
-    def start(self):
+    def __init__(self, port):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("0.0.0.0", self.port))
+        self.sock.bind(("0.0.0.0", port))
         self.sock.listen(1)
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.sock.setblocking(False)
+        self.port = self.sock.getsockname()[1]
+        self.conn = None
+        self.pending = b""
 
-    def _serve(self):
-        self.sock.settimeout(0.5)
-        while not self._stop.is_set():
+    def _disconnect(self):
+        self.conn.close()
+        self.conn = None
+        self.pending = b""
+
+    def recv(self):
+        if self.conn is None:
             try:
-                conn, addr = self.sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            self.conn = conn
-            if self.on_connect:
-                self.on_connect(addr)
-            conn.settimeout(0.1)
-            while not self._stop.is_set():
-                try:
-                    data = conn.recv(4096)
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                if not data:
-                    break
-                self.on_rx(data)
-            try:
-                conn.close()
-            except OSError:
-                pass
-            self.conn = None
+                self.conn, addr = self.sock.accept()
+            except BlockingIOError:
+                return b""
+            self.conn.setblocking(False)
+            self.conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            print("[sim] Pi 已连接", addr, flush=True)
+        try:
+            data = self.conn.recv(4096)
+            if data:
+                return data
+        except BlockingIOError:
+            return b""
+        except OSError:
+            pass
+        self._disconnect()
+        return b""
 
     def send(self, data):
-        if self.conn is not None:
+        if self.conn is None:
+            return
+        if not self.pending:
+            self.pending = data
+        if self.pending:
             try:
-                self.conn.sendall(data)
-                return len(data)
+                n = self.conn.send(self.pending)
+                self.pending = self.pending[n:]
+            except BlockingIOError:
+                pass
             except OSError:
-                self.conn = None
-        return 0
+                self._disconnect()
 
-    def stop(self):
-        self._stop.set()
-        if self.sock:
-            self.sock.close()
+    def close(self):
+        if self.conn is not None:
+            self._disconnect()
+        self.sock.close()

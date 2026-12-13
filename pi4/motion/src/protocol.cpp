@@ -208,6 +208,18 @@ void unpackImu(const uint8_t* p, ImuMsg& m) {
     m.sample_seq = getU16(&p[18]);
 }
 
+bool unpackEncoder(const uint8_t* p, size_t len, EncoderMsg& m) {
+    if (len != ENCODER_PAYLOAD_LEN || getU16(p + 22) != 0) return false;
+    m.ts_us = getU32(p);
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t raw = getU32(p + 4 + 4 * i);
+        m.tot[i] = raw <= INT32_MAX ? int32_t(raw) : -1 - int32_t(~raw);
+        m.z[i] = getU32(p + 12 + 4 * i);
+    }
+    m.enc_seq = getU16(p + 20);
+    return true;
+}
+
 size_t packDisplay(const DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]) {
     for (int i = 0; i < 16; ++i) out[i] = uint8_t(d.task_code[i]);
     putU16(&out[16], d.picked);
