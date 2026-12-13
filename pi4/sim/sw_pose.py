@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""sw_pose.py -- 读 sw_dump --cascade 导出的 SW 装配根系变换（单点数据源）
+"""sw_pose.py -- 读 sw_dump --cascade 导出的 SW 装配根系变换。
+
+旧的入库 JSON 有重复级联和旋转方向错误，不能用于 1005 配准。请重新导出到本地路径。
 
 sw_assembly_world.json（由 sw_dump.py 在打开的总装配上生成）：
     components[]: {name, path, depth, T(4x4 根系，mm，装配系 z 朝上)}

@@ -75,10 +75,16 @@ class LinkTests(unittest.TestCase):
             self.assertEqual((s.state, s.targets), (STATE_DISARMED, [0]*4))
 
     def test_nav_feedback_and_viewer_truth(self):
+        self.check_route(1)
+
+    def test_zone2_departure(self):
+        self.check_route(2)
+
+    def check_route(self, zone):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             udp.bind(("127.0.0.1", 0))
             udp.settimeout(.1)
-            args = [sys.executable, SIM / "sim_main.py", "--demo", "--seconds", "40",
+            args = [sys.executable, SIM / "sim_main.py", "--demo", "--zone", str(zone), "--seconds", "40",
                     "--viewer-port", str(udp.getsockname()[1])]
             poses = []
             with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as proc:
@@ -101,13 +107,21 @@ class LinkTests(unittest.TestCase):
             self.assertGreater(result[key], 100, key)
         x, y, th = result["truth"]
         # 导航到位阈值为估计车中心 5mm/0.05rad；独立真值另留采样误差余量。
-        self.assertLess(math.hypot(x-1.52, y-1.52), .008)
-        self.assertLess(abs(th+math.pi/2), .06)
+        self.assertLess(math.hypot(x-1.2, y-1.2), .008)
+        self.assertLess(abs(th), .06)
         ex, ey, eth = result["center"]
         self.assertLess(math.hypot(x-ex, y-ey), .003)
         self.assertLess(abs(th-eth), .02)
         self.assertGreater(len(poses), 100)
-        self.assertTrue(any(abs(px) < 10 and py > 300 for px, py, _ in poses))
+        self.assertEqual(poses[0][:2], [1050., 1050. if zone == 1 else -1050.])
+        self.assertTrue(any(abs(px-925) < 10 and abs(py) < 10 for px, py, _ in poses))
+        self.assertTrue(all(abs(px) > 800 or abs(py) < 25 for px, py, _ in poses))
+        # 初始 300 mm 方框随车一起转。检查每个观察样本，防止起步原地转向扫出界。
+        for px, py, heading in poses:
+            a = math.radians(heading-(183. if zone == 1 else 3.))
+            r = 150*(abs(math.cos(a))+abs(math.sin(a)))
+            self.assertLessEqual(max(abs(px), abs(py))+r, 1200.01)
+            self.assertTrue(abs(px)-r >= 650 or abs(py)+r <= 200)
         px, py, deg = poses[-1]
         self.assertAlmostEqual(px, (1.2-x)*1000, delta=1)
         self.assertAlmostEqual(py, (y-1.2)*1000, delta=1)

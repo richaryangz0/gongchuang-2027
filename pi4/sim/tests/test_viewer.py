@@ -1,134 +1,109 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""test_viewer.py -- 3D 场景几何冒烟（无窗口，开发机装 open3d 才跑）
-
-跑法: python3 tests/test_viewer.py
-WSL/Pi 上没装 open3d 时自动 SKIP（viewer 是开发机可视化，不是 Pi 依赖）。
-
-断言锁"SW 装配真值一致性"：
-    底盘/麦轮贴地、组件位置与 sw_assembly_world.json 一致、动画轴生效。
-摆位精修靠肉眼核对，不锁颜色/朝向这类会随核对调整的东西。
-"""
-import math
-import os
+"""Windows 本地 1005 网格与初赛场景检查，不需要打开 SW 或窗口。"""
+import json
+from pathlib import Path
 import sys
+import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import geometry as G
+from sim_main import make_sim
+from sw_joint_export import sw_matrix
 
 try:
-    import numpy as np
-    import open3d as _o3d          # noqa: F401
-    HAS_O3D = True
+    import open3d
 except ImportError:
-    HAS_O3D = False
-
-FAIL = []
+    open3d = None
 
 
-def check(name, cond, extra=""):
-    print("[%s] %s %s" % ("PASS" if cond else "FAIL", name, extra))
-    if not cond:
-        FAIL.append(name)
+class TransformTest(unittest.TestCase):
+    def test_sw_row_vector_metres_to_column_mm(self):
+        m = sw_matrix([0, 1, 0, -1, 0, 0, 0, 0, 1, .09, -.04, .2, 1, 0, 0, 0])
+        np.testing.assert_allclose(m @ [20, 0, 0, 1], [90, -20, 200, 1])
 
 
-def run():
-    import geometry as G
-    import viewer as V
+@unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
+class SceneTest(unittest.TestCase):
+    def test_surface(self):
+        import field
+        mesh = field.surface()
+        v = np.asarray(mesh.vertices)
+        c = np.asarray(mesh.vertex_colors)
+        blue = v[np.all(c == field.BLUE, axis=1), :2]
+        self.assertEqual(len(blue), 16)
+        self.assertEqual(set(blue[:, 0]), {900, 1200})
+        self.assertEqual(set(blue[:, 1]), {-1200, -900, 900, 1200})
+        pads = v[np.all(c == field.YELLOW, axis=1), :2]
+        self.assertEqual(set(np.abs(pads).flatten()), {200, 650})
+        ink = v[np.all(c == field.BLACK, axis=1), :2]
+        for x, y in [(-1125, i) for i in (-150, 0, 150)]+[(i, -1125) for i in (-150, 0, 150)]:
+            r = np.linalg.norm(ink-[x, y], axis=1)
+            np.testing.assert_allclose(r[r < 60].max(), 47.5, atol=.01)
 
-    sc = V.Scene()
-
-    def bbox(d):
-        v = np.asarray(d.mesh.vertices)
-        return v.min(axis=0), v.max(axis=0)
-
-    # ---- 初始位（demo t=0：全零位）----
-    sc.update(V.demo_state(0.0))
-
-    mn, mx = bbox(sc.car_static[0])       # 静态车体：根系坐标直渲染
-    check("车体含 OPS9 弹簧轮(z底=-87.7)", abs(mn[2] - (-87.7)) < 1.0,
-          "z底=%.1f (麦轮地面=%.1f，OPS9 压紧低 5.7)" % (mn[2], G.GROUND_Z))
-    check("车体含塔(顶 z>300)", mx[2] > 300.0, "顶 z=%.1f" % mx[2])
-
-    bmn, bmx = bbox(sc.blocks[0])
-    # [SW 实况] 物块组件带 90° 旋转，60 维度（含凸台）变竖直——待用户确认是否有意
-    check("物块高度 60(SW 姿态)", abs((bmx[2] - bmn[2]) - 60.0) < 1.0,
-          "h=%.1f" % (bmx[2] - bmn[2]))
-
-    # ---- 行程终位（demo t=13.5：lift/extend 满行程、云台 90°）----
-    sc.update(V.demo_state(13.5))
-    lmn, _ = bbox(sc.lift)
-    sc.update(V.demo_state(0.0))
-    lmn0, _ = bbox(sc.lift)
-    dz = lmn[2] - lmn0[2]
-    check("升降 Δz=140", abs(dz - (G.LIFT_TRAVEL_MM[1] - G.LIFT_TRAVEL_MM[0]))
-          < 1.0, "Δz=%.1f" % dz)
-
-    st_zero = V.SimState()
-    st_zero.extend_dd = G.EXTEND_TRAVEL_MM[1]
-    sc.update(st_zero)
-    emn, emx = bbox(sc.extend)
-    sc.update(V.SimState())
-    emn0, emx0 = bbox(sc.extend)
-    dvec = np.array(G.EXTEND_DIR, float)
-    # 伸缩组沿 EXTEND_DIR 平移：bbox 位移向量应 ≈ dir×200
-    disp = (emn + emx) / 2.0 - (emn0 + emx0) / 2.0
-    want = dvec * G.EXTEND_TRAVEL_MM[1]
-    err = float(np.linalg.norm(disp - want))
-    check("伸缩沿 %s 平移 200" % (G.EXTEND_DIR,), err < 2.0, "偏差=%.1f" % err)
-
-    # 夹爪开口：两侧沿 GRIP_DIR 反向平移 gap/2（基准 gap=0）
-    st0 = V.SimState()
-    st0.grip_gap = 0.0
-    sc.update(st0)
-    cmn0, cmx0 = bbox(sc.claws[0])
-    st_g = V.SimState()
-    st_g.grip_gap = G.GRIP_GAP_MAX_MM
-    sc.update(st_g)
-    cmn, cmx = bbox(sc.claws[0])
-    gd = np.array(G.GRIP_DIR) * G.GRIP_GAP_MAX_MM / 2.0
-    disp = (cmn + cmx) / 2.0 - (cmn0 + cmx0) / 2.0
-    err = float(np.linalg.norm(disp - gd))
-    check("夹爪沿 %s 开合 ±20" % (G.GRIP_DIR,), err < 1.0, "偏差=%.1f" % err)
-
-    gmn0, _ = bbox(sc.gimbal)
-    sc.update(V.demo_state(6.5))          # 云台 90°
-    gmn1, _ = bbox(sc.gimbal)
-    # 云台绕过 (0,85) 的竖直轴转 90°：底面中心应绕轴转动、z 不变
-    check("云台旋转 z 不变", abs((gmn1[2] - gmn0[2])) < 1.0)
-
-    # ---- 每帧顶点更新确实生效 ----
-    sc.update(V.demo_state(0.0))
-    a = np.asarray(sc.lift.mesh.vertices).copy()
-    sc.update(V.demo_state(8.5))
-    b = np.asarray(sc.lift.mesh.vertices)
-    check("动态顶点更新", not np.allclose(a, b))
-
-    live = V.Scene(live=True)
-    live.update(V.SimState())
-    mn, mx = bbox(live.car_static[0])
-    check("车体排除游离件且保留底盘和塔",
-          140 < mx[0] < 160 and 140 < mx[1] < 160 and 300 < mx[2] < 310)
-    state = V.state_from_snapshot({"pose": [-315, 320, 90],
-                                   "wheel_deg": [0]*4, "pod_deg": [0]*2})
-    live.update(state)
-    mn1, mx1 = bbox(live.car_static[0])
-    check("UDP 位姿绕车中心转 90° 后平移，单位 mm",
-          np.allclose(mn1, [-315-mx[1], 320+mn[0], mn[2]]) and
-          np.allclose(mx1, [-315-mn[1], 320+mx[0], mx[2]]))
+    def test_raw_and_qr(self):
+        import field
+        raw, qr = field.raw_station(), field.board()
+        self.assertEqual(raw.get_min_bound()[1], 1120)
+        self.assertEqual(raw.get_max_bound()[2]-G.GROUND_Z, 150)
+        np.testing.assert_allclose(qr.get_max_bound()-qr.get_min_bound(), [2.5, 297, 210])
 
 
-def main():
-    if not HAS_O3D:
-        print("SKIP：本机未装 open3d（viewer 为开发机可视化，Pi 侧跳过）")
-        return 0
-    run()
-    print("")
-    if FAIL:
-        print("=== 失败 %d 项: %s ===" % (len(FAIL), ", ".join(FAIL)))
-        return 1
-    print("=== 全通过 ===")
-    return 0
+@unittest.skipUnless(open3d is not None and G.RIG_PATH.is_file(), "需要本地 joints1005.npz 和 Open3D")
+class RigTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import viewer
+        cls.meshes = viewer.load_rig(G.RIG_PATH)
+        with np.load(G.RIG_PATH) as data:
+            cls.members = json.loads(data["members"].item())
+
+    def test_no_duplicate_static_parts(self):
+        self.assertEqual(len(self.meshes), 14)
+        self.assertLess(self.meshes["body"].get_max_bound()[2], 85)
+        self.assertGreater(self.meshes["tower"].get_max_bound()[2], 300)
+        names = [n for group in self.members.values() for n in group]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse(any("比赛物块" in n or "示例" in n for n in names))
+        self.assertTrue(any("MGN9C" in n for n in self.members["lift"]))
+        self.assertTrue(any("滑块)" in n for n in self.members["tool"]))
+
+    def test_axes_and_wheel_order(self):
+        for i, axis in enumerate(G.WHEEL_AXES):
+            mesh = self.meshes[f"wheel{i}"]
+            center = mesh.get_axis_aligned_bounding_box().get_center()
+            self.assertEqual(np.sign(center[0]), np.sign(axis[0]))
+            np.testing.assert_allclose(center[1:], axis[1:], atol=1)
+            self.assertAlmostEqual(mesh.get_min_bound()[2], G.GROUND_Z, delta=1)
+        for i in range(2):
+            mesh = self.meshes[f"pod{i}"]
+            self.assertAlmostEqual(mesh.get_min_bound()[2], -87.7, delta=.3)
+        np.testing.assert_allclose(self.meshes["lift"].get_min_bound()[1], -148.099, atol=.3)
+        np.testing.assert_allclose(self.meshes["jaw0"].get_min_bound(),
+                                   [31.245, -81.088, 111.944], atol=.3)
+
+    def test_fit_both_start_zones(self):
+        import viewer
+        for zone in (1, 2):
+            matrices = viewer.transforms(make_sim(zone).snapshot())
+            self.assertEqual(matrices.keys(), self.meshes.keys())
+            for k, m in matrices.items():
+                v = np.asarray(self.meshes[k].vertices) @ m[:3, :3].T + m[:3, 3]
+                self.assertLessEqual(np.abs(v[:, :2]-G.STARTS[zone]).max(), 150., k)
+                self.assertLessEqual(v[:, 2].max()-G.GROUND_Z, 400., k)
+
+    def test_mirror(self):
+        for i, sign in enumerate((-1, 1)):
+            points = np.asarray(self.meshes[f"jaw{i}"].vertices)
+            fingers = points[points[:, 2] < 120]
+            transverse = (fingers-G.GIMBAL_AXIS) @ G.CROSS_DIR
+            self.assertGreater((sign*transverse).min(), 0)
+            if not i:
+                first = transverse
+            else:
+                np.testing.assert_allclose([transverse.min(), transverse.max()],
+                                           [-first.max(), -first.min()], atol=.5)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)

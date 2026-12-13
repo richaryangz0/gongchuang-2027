@@ -19,6 +19,8 @@ import random
 import struct
 import time
 
+from mechanism import Mechanism
+
 # ---------------------------------------------------------------- 帧常量（契约）
 
 FRAME_HEAD0, FRAME_HEAD1 = 0xAA, 0x55
@@ -102,7 +104,8 @@ class SimF407:
         tx_bytes = b"".join(frames)           # 回发到虚拟串口
     """
 
-    def __init__(self, boot_id=None):
+    def __init__(self, boot_id=None, mechanism=None):
+        self.mechanism = mechanism if mechanism is not None else Mechanism()
         self.boot_id = boot_id if boot_id is not None else random.getrandbits(32)
         self._nonce = self.boot_id
         self.rx_buf = b""
@@ -247,6 +250,7 @@ class SimF407:
 
     def tick(self, now, dt):
         """推进一步（秒）。返回要回发的帧字节列表。"""
+        self.mechanism.tick(dt)
         out = []
 
         now_us = round(now * 1e6)
@@ -362,10 +366,10 @@ class SimF407:
     def snapshot(self):
         """viewer 联动用状态快照（装配系 mm / deg，可直接渲染）。
 
-        pose 为车中心，轮角是累计量。当前整车 STL 含轮，未拆出轮子单独渲染。
-        v2 舵机字段保留，机构动画只在 viewer 的独立 demo 中使用。
+        pose 为车中心，轮角是累计量。joints 仅供仿真观测，v2 保留字段不变。
         """
         return {
+            "joints": self.mechanism.snapshot(),
             "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
                      math.degrees(self.pose[2])],
             "wheel_deg": [t / STEPS_PER_MOTOR_REV * 360.0

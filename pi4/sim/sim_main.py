@@ -11,12 +11,23 @@ import sys
 import time
 
 from f407sim import SimF407
+import geometry as G
+from mechanism import Mechanism
 from transport import PtyLink, TcpServer
 
 VIEWER_STATE_HZ = 30.0
 NAV_BIN = Path(__file__).resolve().parents[1] / "motion" / "build" / "sim_nav_v2"
-# 地图系激光点目标 (m, m, rad)。车中心先上移 320mm、再左移 320mm。
-DEMO = [(1.34, 1.52, 0.0), (1.52, 1.38, -math.pi / 2)]
+# 地图系激光点 (m, m, rad)。先到二维码旁，转向中央横向车道，再驶向场心。
+DEMO = [(0.415, 1.2, 0.), (1.34, 1.2, 0.)]
+
+
+def make_sim(zone):
+    if zone is None:
+        return SimF407()
+    x, y, heading = G.start_pose(zone)
+    sim = SimF407(mechanism=Mechanism(gimbal_deg=G.START_GIMBAL_DEG))
+    sim.pose = [x/1000, y/1000, math.radians(heading)]
+    return sim
 
 
 def parse_goal(text):
@@ -74,11 +85,13 @@ def main():
     mode.add_argument("--nav", type=parse_goal, action="append",
                       help="地图系激光点 x_m,y_m,theta_rad，可重复")
     ap.add_argument("--viewer-port", type=int, default=9100, help="本机 UDP 状态口，0 关闭")
+    ap.add_argument("--zone", type=int, choices=(1, 2), help="启停区，demo 默认 1，其余默认场心")
     ap.add_argument("--seconds", type=float, default=0, help="限时退出（0 不限）")
     args = ap.parse_args()
     if not math.isfinite(args.seconds) or args.seconds < 0 or not 0 <= args.viewer_port <= 65535:
         ap.error("请检查运行时间和 UDP 端口")
     goals = DEMO if args.demo else args.nav
+    sim = make_sim(args.zone or (1 if args.demo else None))
     if goals and not NAV_BIN.is_file():
         ap.error("请先构建 pi4/motion/build/sim_nav_v2，见 pi4/sim/README.md")
     with ExitStack() as stack:
@@ -91,13 +104,15 @@ def main():
             print("[sim] PTY", link.path, flush=True)
             if goals:
                 targets = [",".join(map(str, p)) for p in goals]
-                proc = subprocess.Popen([NAV_BIN, str(link.master), *targets],
+                initial = ",".join(map(str, map_center(sim)))
+                start_mode = "--depart-zone" if args.demo else "--start-center"
+                proc = subprocess.Popen([NAV_BIN, str(link.master), start_mode, initial, *targets],
                                         pass_fds=(link.master,), stdout=subprocess.PIPE, text=True)
         else:
             link = stack.enter_context(closing(TcpServer(9000 if args.tcp is None else args.tcp)))
             print("[sim] TCP 0.0.0.0:%d" % link.port, flush=True)
         try:
-            return run(SimF407(), link, viewer, args, proc)
+            return run(sim, link, viewer, args, proc)
         finally:
             if proc is not None:
                 if proc.poll() is None:

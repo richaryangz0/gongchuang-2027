@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -35,12 +36,22 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<motion::NavPose> goals;
-    for (int i = 2; i < argc; ++i) {
+    sim_v2::Odom odom;
+    bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
+    const bool has_start = departing || std::strcmp(argv[2], "--start-center") == 0;
+    if (has_start && argc < 5) return 2;
+    for (int i = has_start ? 3 : 2; i < argc; ++i) {
         motion::NavPose p{};
         char tail;
         if (std::sscanf(argv[i], "%f,%f,%f%c", &p.x, &p.y, &p.theta, &tail) != 3 ||
             !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.theta)) return 2;
-        goals.push_back(p);
+        if (has_start && i == 3) {
+            odom.x = p.x;
+            odom.y = p.y;
+            odom.theta = p.theta;
+        } else {
+            goals.push_back(p);
+        }
     }
     motion::Mailbox<motion::CmdMsg> cmd;
     motion::Mailbox<motion::EncoderMsg> enc;
@@ -51,8 +62,13 @@ int main(int argc, char** argv) {
     motion::ImuMsg im{};
     motion::EncoderMsg en{};
     uint32_t ss = 0, is = 0, es = 0;
-    sim_v2::Odom odom;
     motion::NavController nav;
+    // 仅供两角出发演示。先按 PlannerNode::TRANSLATE 的车体系投影内收，
+    // 避免 NavController 原地对准目标时车角扫出场地。单位 m、rad。
+    const double exit_x = odom.x + .125;
+    const double exit_y = odom.y + (odom.y > 1.2 ? -.125 : .125);
+    const double start_heading = odom.theta;
+    double exit_speed = 0;
     size_t arrived = 0;
     bool active = false;
     const char* error = nullptr;
@@ -80,6 +96,27 @@ int main(int argc, char** argv) {
         if (now - last_status >= 300ms || now - last_pair >= 300ms) {
             error = "STATUS 或同拍 ENCODER/IMU 断流";
             break;
+        }
+        if (departing) {
+            if (now - start > 12s) { error = "启停区内收未收敛"; break; }
+            if (now - last_control < 20ms) continue;
+            const double dt = std::chrono::duration<double>(now - last_control).count();
+            last_control = now;
+            const double dx = exit_x - odom.x, dy = exit_y - odom.y;
+            const double dist = std::hypot(dx, dy);
+            const auto& lim = nav.limits();
+            if (dist < lim.arrive_m) {
+                cmd.publish(wheelCmd({}));
+                departing = false;
+                continue;
+            }
+            const double c = std::cos(odom.theta), s = std::sin(odom.theta);
+            exit_speed = std::min({double(lim.v_max), dist*lim.kp_xy, exit_speed+lim.acc_lin*dt});
+            const float w = std::clamp(float((start_heading-odom.theta)*lim.kp_th),
+                                       -lim.w_max, lim.w_max);
+            cmd.publish(wheelCmd({float(exit_speed*(dx*c+dy*s)/dist),
+                                  float(exit_speed*(dy*c-dx*s)/dist), w}));
+            continue;
         }
         if (nav.phase() == motion::NavController::Phase::Idle || nav.arrived()) {
             const auto& p = goals[arrived];

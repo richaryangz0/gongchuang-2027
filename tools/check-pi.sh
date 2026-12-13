@@ -9,8 +9,9 @@ ctest --test-dir "$SRC/build" --output-on-failure
 python3 -m unittest discover -s "$ROOT/pi4/tests" -v
 python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
 
-# v2 仿真只使用临时 PTY、本机 UDP 和标准库。3D 网格与 Open3D 留在开发机。
+# v2 链路使用临时 PTY 和本机 UDP。关节正解测试用 NumPy，3D 网格与 Open3D 留在开发机。
 python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
+python3 "$ROOT/pi4/sim/tests/test_mechanism.py"
 python3 "$ROOT/pi4/sim/tests/test_link.py"
 
 # ---------------------------------------------------------------- 视觉测试

@@ -14,9 +14,8 @@
         depth   层级（0=顶层）
         T       相对父的 4x4 行主序变换（平移已 ×1000 转 mm）
 
-只导出"相对父"的原始变换，不在这里累计——级联留给 geometry/viewer，
-避免脚本里再做一次可能猜错的变换约定。旋转矩阵列向量即 SW 组件的
-x/y/z 轴在父装配系下的方向。
+总装上下文的 Transform2 已相对于根。先还原相对父变换，保留旧 JSON
+接口，再由 cascade 输出根系变换。3D 查看器直接使用 sw_joint_export.py 的网格。
 
 这是仿真器配套工具：读的是用户 SW 里的真实装配关系，
 不产生任何写入（不存盘、不改模型）。
@@ -29,11 +28,13 @@ import sys
 import numpy as np
 import win32com.client
 
+from sw_joint_export import sw_matrix
+
 
 def _get(obj, name, *args):
     """pywin32 动态绑定下 SW 的无参方法/属性二义，统一自适应。"""
     v = getattr(obj, name)
-    if callable(v):
+    if callable(v) and not hasattr(v, "_oleobj_"):
         return v(*args)
     return v
 
@@ -60,19 +61,13 @@ def cascade(rows):
     return world
 
 
-def walk(comp, parent_name, rows, depth):
+def walk(comp, parent_name, rows, depth, parent_world=None):
     try:
         name = _get(comp, "Name2")
     except Exception:
         return
-    mt = comp.Transform2
-    a = mt.ArrayData
-    # SW MathTransform.ArrayData 实测（总装1005 验证）：0..8 = 旋转 3x3（行主序），
-    # 9..11 = 平移（米）。z 值合理性交叉验证：物块 48.1 / 屏 44.9 / pi壳 33mm。
-    T = [[a[0], a[1], a[2], a[9] * 1000.0],
-         [a[3], a[4], a[5], a[10] * 1000.0],
-         [a[6], a[7], a[8], a[11] * 1000.0],
-         [0.0, 0.0, 0.0, 1.0]]
+    world = sw_matrix(comp.Transform2.ArrayData)
+    T = (world if parent_world is None else np.linalg.solve(parent_world, world)).tolist()
     try:
         path = _get(comp, "GetPathName") or ""
     except Exception:
@@ -84,7 +79,7 @@ def walk(comp, parent_name, rows, depth):
     except Exception:
         children = ()
     for ch in children:
-        walk(ch, name, rows, depth + 1)
+        walk(ch, name, rows, depth + 1, world)
 
 
 def main():
@@ -96,7 +91,7 @@ def main():
     args = ap.parse_args()
 
     try:
-        swApp = win32com.client.Dispatch("SldWorks.Application")
+        swApp = win32com.client.GetActiveObject("SldWorks.Application")
     except Exception as e:
         sys.exit("[sw_dump] 连不上 SolidWorks COM：%s（确认 SW 已启动）" % e)
 
