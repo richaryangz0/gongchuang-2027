@@ -106,7 +106,8 @@ def main():
                 targets = [",".join(map(str, p)) for p in goals]
                 initial = ",".join(map(str, map_center(sim)))
                 start_mode = "--depart-zone" if args.demo else "--start-center"
-                proc = subprocess.Popen([NAV_BIN, str(link.master), start_mode, initial, *targets],
+                proc = subprocess.Popen([NAV_BIN, str(link.master), start_mode, initial, *targets,
+                                         G.pod_option(G.POD_YAW_MM)],
                                         pass_fds=(link.master,), stdout=subprocess.PIPE, text=True)
         else:
             link = stack.enter_context(closing(TcpServer(9000 if args.tcp is None else args.tcp)))

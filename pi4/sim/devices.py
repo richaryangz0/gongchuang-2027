@@ -48,13 +48,18 @@ def replay_decision(folder):
     return dict(ticks=ticks, commands=actions, final=engine.state.value)
 
 
-def replay_wire(folder, zone, tolerance):
+def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None):
     binary = PI/"motion/build/sim_replay_v2"
     pose = center(G.start_pose(zone)) if zone else (0., 0., 0.)
+    command = [binary, *map(str, pose), str(tolerance)]
+    if trajectory is not None:
+        command.append("--trajectory")
+    command.append(G.pod_option(pod_yaw_mm))
     with (folder/"wire.bin").open("rb") as data:
-        result = subprocess.run([binary, *map(str, pose), str(tolerance)], stdin=data,
-                                stdout=subprocess.PIPE, check=True)
+        result = subprocess.run(command, stdin=data, stdout=subprocess.PIPE, check=True)
     data = json.loads(result.stdout)
+    if trajectory is not None:
+        trajectory.extend(data.pop("trajectory"))
     if data["bad"] or data["crc_errors"]:
         raise ValueError(f"上行帧损坏或采样间隔异常 {data}")
     if data["encoder"] and data["imu"] and not data["pairs"]:
@@ -62,6 +67,43 @@ def replay_wire(folder, zone, tolerance):
     if not data["pairs"]:
         data["center"] = None
     return data
+
+
+class PoseAudit:
+    """仿真同一时钟域的离线核对。按编码器时间插值，不向控制器提供真值。"""
+    def __init__(self, samples):
+        self.samples = iter(samples)
+        self.a = next(self.samples, None)
+        self.b = next(self.samples, None)
+        self.n = self.skipped = 0
+        self.sum_sq = self.peak = self.yaw_peak = self.at = 0.
+
+    def add(self, stamp, scene):
+        # u32 时间差，录制时间单调且相邻观测须短于半个计时器周期。
+        t = round(stamp*1e6)
+        while self.b and 0 < (t-self.b[0]) % 2**32 < 2**31:
+            self.a, self.b = self.b, next(self.samples, None)
+        if self.b:
+            span = (self.b[0]-self.a[0]) % 2**32
+            dt = (t-self.a[0]) % 2**32
+            if dt <= span and 0 < span <= 20000:
+                x, y, th = (u+(v-u)*dt/span for u, v in zip(self.a[1:], self.b[1:]))
+                tx, ty, tt = center(scene["pose"])
+                distance = math.hypot(x-tx, y-ty)*1000.
+                self.n += 1
+                self.sum_sq += distance**2
+                if distance > self.peak:
+                    self.peak, self.at = distance, scene.get("elapsed_s", 0.)
+                self.yaw_peak = max(self.yaw_peak, abs(math.remainder(th-tt, math.tau)))
+                return
+        self.skipped += 1
+
+    def report(self):
+        if not self.n:
+            return dict(samples=0, skipped=self.skipped)
+        return dict(samples=self.n, skipped=self.skipped, peak_mm=round(self.peak, 3),
+                    rms_mm=round(math.sqrt(self.sum_sq/self.n), 3), at_s=round(self.at, 2),
+                    peak_yaw_deg=round(math.degrees(self.yaw_peak), 4))
 
 
 def decode(jpeg):
@@ -125,9 +167,15 @@ def replay(args, monitor):
     tolerance = meta.get("pair_us", 0) if args.pair_us is None else args.pair_us
     if not (100 <= monitor.vision.focal <= 5000 and 0 <= tolerance < 2500):
         raise ValueError("回放焦距或时间窗口越界")
+    audit = None
     if (folder/"wire.bin").stat().st_size:
         report["arrival"] = arrivals(folder)
-        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance)
+        arms = args.pod_yaw_mm if args.pod_yaw_mm is not None else meta.get("pod_yaw_mm", (0., 0.))
+        trace = [] if meta.get("backend") == "sim" and meta.get("zone") else None
+        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace)
+        if trace:
+            audit = PoseAudit(trace)
+        report["odom"]["pod_yaw_mm"] = arms
     if (folder/"decision.jsonl").is_file():
         report["decision"] = replay_decision(folder)
     epoch = origin = None
@@ -141,6 +189,8 @@ def replay(args, monitor):
                 epoch = time.monotonic()-stamp
             if "scene" in info:
                 scene = info["scene"]
+                if audit:
+                    audit.add(stamp, scene)
                 clock.update(scene.get("elapsed_s", stamp-origin), scene)
             if args.viewer_port:
                 time.sleep(max(0., epoch+stamp-time.monotonic()))
@@ -153,6 +203,8 @@ def replay(args, monitor):
             raise ValueError("视觉记录多于已处理的图像")
     if "odom" not in report and "decision" not in report and not monitor.modes:
         raise ValueError("记录没有可回放数据")
+    if audit:
+        report["pose_error"] = audit.report()
     if clock.last:
         report["sampled_timing"] = clock.report()
     report["vision_checked"] = checked if compare else None
@@ -218,7 +270,8 @@ def bench(args, monitor, stack):
     if args.source or not args.record_dir or not (args.serial or args.camera_config):
         raise ValueError("台架需要新建的 --record-dir 和明确的 --serial 或 --camera-config")
     recorder = Recorder(args.record_dir, {"backend": "bench", "top_focal": args.top_focal,
-                                          "pair_us": args.pair_us})
+                                          "pair_us": args.pair_us,
+                                          "pod_yaw_mm": args.pod_yaw_mm or (0., 0.)})
     stack.callback(recorder.close)
     caps = open_cameras(args.camera_config, stack) if args.camera_config else []
     stop = stack.enter_context(passive_wire(args.serial, recorder)) if args.serial else Event()

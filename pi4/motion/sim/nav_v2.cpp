@@ -1,6 +1,6 @@
 // pi4/sim/sim_main.py 启动的 PTY 专用闭环。只接受继承的 PTY master，
 // 由内核给出对应 slave，无硬件设备路径选项。motion_main 的默认行为不变。
-#include "odom_v2.h"
+#include "odom_options.h"
 #include <motion/serial_node_v2.h>
 #include <algorithm>
 #include <cerrno>
@@ -40,7 +40,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<motion::NavPose> goals;
-    sim_v2::Odom odom;
+    motion::odom_v2::Odom odom;
+    if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
+    if (argc < 3) return 2;
     const bool stream = std::strcmp(argv[2], "--stream") == 0;
     bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
     bool wait_stow = stream;

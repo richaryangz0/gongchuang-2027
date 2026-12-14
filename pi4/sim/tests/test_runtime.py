@@ -81,6 +81,7 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)/"session"
         self.args = SimpleNamespace(source=self.path, viewer_port=0, top_focal=None, pair_us=None,
+                                    pod_yaw_mm=None,
                                     record_dir=None, serial=None, camera_config=None)
 
     def replay(self):
@@ -116,6 +117,39 @@ class RuntimeTests(unittest.TestCase):
                 nav.terminate()
             self.assertTrue(released, "未收到收车到位就开始驱动底盘")
             self.assertTrue(moved, "收车完成后仍未起步")
+
+    def test_pose_audit_wrap_gap_and_peak(self):
+        audit = devices.PoseAudit([(2**32-2500, 1.1, 1.2, np.pi/2),
+                                   (2500, 1.3, 1.2, np.pi/2),
+                                   (42500, 1.2, 1.2, np.pi/2)])
+        for delta, x in ((0, 0.), (1000, 0.), (7000, 0.), (50000, 0.)):
+            audit.add((2**32+delta)/1e6, dict(pose=[x, 0., 360.], elapsed_s=delta/1000.))
+        self.assertEqual(audit.report(), dict(samples=2, skipped=2, peak_mm=40., rms_mm=28.284,
+                                              at_s=1., peak_yaw_deg=0.))
+
+    def test_pure_turn_odometry_uses_recorded_pod_geometry(self):
+        # 独立合成 90° 转动。若没有补偿，横向测量轮会让估计中心偏出约 49 mm。
+        frames = []
+        for i in range(201):
+            stamp = 5000*i
+            count = [round(a*1024/29*i/200) for a in (4.208064, 34.591477)]
+            enc = struct.pack("<IiiIIHH", stamp, *count, 0, 0, i, 0)
+            imu = struct.pack("<I7hH", stamp, 0, 0, 8192, 0, 0, 5895, 0, i)
+            frames.extend((build_frame(contract.TYPE_ENCODER, i, enc),
+                           build_frame(contract.TYPE_IMU, i, imu)))
+        with closing(Recorder(self.path, {"backend": "sim", "pod_yaw_mm": G.POD_YAW_MM})) as log:
+            log.wire(0., b"".join(frames))
+            log.complete = True
+        report = self.replay()["odom"]
+        self.assertEqual(report["pairs"], 201)
+        x, y, heading = report["center"]
+        self.assertAlmostEqual(heading, np.pi/2, delta=.00001)
+        self.assertLess(np.hypot(x, y), .0001)
+        self.args.pod_yaw_mm = (0., 0.)
+        old = self.replay()["odom"]
+        self.assertGreater(np.hypot(*old["center"][:2]), .045)
+        with self.assertRaises(ValueError):
+            G.pod_option([0, float("nan")])
 
     def test_passive_capture_skew_wrap_and_no_downlink(self):
         s = Firmware407()
@@ -176,6 +210,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((index.at(-1), index.at(.11), index.at(1.)), (0, 2, 4))
         self.assertEqual(index.frame(4)[2:], (top.jpeg, rear.jpeg))
         self.assertEqual(index.frame(1)[1]["mode"], "")
+        self.assertEqual(index.chapters["远程读码"], 0)
         with self.assertRaises(FileExistsError):
             Recorder(self.path, {})
         truth = self.path/"vision.jsonl"

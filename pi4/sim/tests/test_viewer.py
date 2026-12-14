@@ -100,6 +100,16 @@ class RigTest(unittest.TestCase):
         with np.load(G.RIG_PATH) as data:
             cls.members = json.loads(data["members"].item())
 
+    def test_ops9_tread_center_matches_yaw_arms(self):
+        # 从两排外滚子的顶点核对中面，忽略突出的轮毂轴。
+        with np.load(G.RIG_PATH) as data:
+            for i, sign in enumerate((-1, 1)):
+                v = data[f"pod{i}_v"]
+                radial = np.delete(v-np.asarray(G.POD_AXES[i]), i, axis=1)
+                tread = v[np.linalg.norm(radial, axis=1) > 26., i]
+                center = (tread.min()+tread.max())/2.
+                self.assertAlmostEqual(sign*center, G.POD_YAW_MM[i], delta=.1)
+
     def test_no_duplicate_static_parts(self):
         self.assertEqual(len(self.meshes), 15)
         self.assertEqual(self.members["tray_camera"], ["夹爪相机1005-1"])

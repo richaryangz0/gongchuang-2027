@@ -160,13 +160,25 @@ class SimTests(unittest.TestCase):
         self.assertAlmostEqual(s.pose[2], -0.324866877646)
         self.assertEqual(struct.unpack("<I7hH", frames[TYPE_IMU]),
                          (1_000_000, 0, 0, 8192, 0, 0, 1219, -3920, 199))
+        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (31, 253))
+        for actual, arm in zip(s.snapshot()["pod_deg"], (4.208064, 34.591477)):
+            self.assertAlmostEqual(actual, math.degrees(-s.pose[2])*arm/29.)
         frames = self.drive([-1000, 1000, 1000, -1000], 1)
         self.assertAlmostEqual(s.pose[0], math.pi/40 * math.cos(s.pose[2]))
         self.assertAlmostEqual(s.pose[1], math.pi/40 * math.sin(s.pose[2]))
-        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (0, 1766))
+        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (31, 2018))
         self.drive([1000]*4, 2)
         self.assertAlmostEqual(s.pose[0], math.pi/40 * (math.cos(s.pose[2])-math.sin(s.pose[2])))
         self.assertAlmostEqual(s.pose[1], math.pi/40 * (math.cos(s.pose[2])+math.sin(s.pose[2])))
+
+    def test_turn_and_reverse_rolls_both_pods(self):
+        self.arm()
+        frames = self.drive([1000, -1000, 1000, -1000])
+        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (-31, -253))
+        frames = self.drive([-1000, 1000, -1000, 1000], 1)
+        self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (0, 0))
+        for angle in self.sim.snapshot()["pod_deg"]:
+            self.assertAlmostEqual(angle, 0.)
 
     def test_counter_and_clock_wrap(self):
         s = self.sim

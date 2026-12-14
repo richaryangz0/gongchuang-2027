@@ -41,7 +41,14 @@ def load_rig(path):
                 o3d.utility.Vector3dVector(data[name+"_v"].astype(float)),
                 o3d.utility.Vector3iVector(data[name+"_f"]))
             color = COLORS[name] if name in COLORS else COLORS[name[:-1]]
-            meshes[name] = mesh.paint_uniform_color(color).compute_vertex_normals()
+            mesh.paint_uniform_color(color)
+            if name.startswith("pod"):
+                # 滚子上做一道目视标记，随网格转动，便于观察慢速自转。
+                i = int(name[-1])
+                points = np.asarray(mesh.vertices)-G.POD_AXES[i]
+                stripe = (points[:, 2] < -16.) & (np.abs(points[:, 1-i]) < 4.)
+                np.asarray(mesh.vertex_colors)[stripe] = (1., .76, .14)
+            meshes[name] = mesh.compute_vertex_normals()
     return meshes
 
 
@@ -77,6 +84,7 @@ class Scene:
         for key, mesh in meshes.items():
             self.scene.add_geometry(key, mesh, lit)
         self.track = []
+        self.pod_view = False
         self.update(snap, trace=False)
         self.widget.frame = gui.Rect(0, 0, 960, 900)
         self.widget.setup_camera(50., self.scene.bounding_box, np.zeros(3))
@@ -104,7 +112,10 @@ class Scene:
         return gui.Widget.EventCallbackResult.IGNORED
 
     def update(self, snap, trace):
+        previous = self.matrices["body"] if self.pod_view else None
         self.matrices = transforms(snap)
+        if self.pod_view and not np.array_equal(self.matrices["body"], previous):
+            self.follow_pods()
         for name, matrix in self.matrices.items():
             self.scene.set_geometry_transform(name, matrix)
         if snap.get("task_code", self.task) != self.task:
@@ -116,7 +127,7 @@ class Scene:
             self.blocks.clear()
         if "blocks" in snap:
             self.update_blocks(snap["blocks"])
-        if trace:
+        if trace and not self.pod_view:
             self.draw_track(snap["pose"])
         self.widget.force_redraw()
 
@@ -141,12 +152,28 @@ class Scene:
             self.scene.remove_geometry(name)
         self.blocks = visible
 
+    def follow_pods(self):
+        # 只在底部检查模式跟随车身。位置单位 mm，地板暂时隐藏。
+        body = self.matrices["body"]
+        center = (body @ [-30., 6., -55., 1.])[:3]
+        eye = center + body[:3, :3] @ [125., 102., -209.]
+        self.widget.look_at(center, eye, body[:3, 1])
+        self.widget.center_of_rotation = center
+
     def view(self, kind):
-        # 仅在手动选择视角时定位，刷新数据不会抢走当前鼠标视角。
+        # 仅 OPS9 底部检查视角跟车，其余视角刷新时保留用户的鼠标操作。
         # Open3D 的 look_at 使用上一次的透视视场角。正投影没有这个角度。
         if self.overhead:
             self.overhead = False
             self.projection()
+        self.pod_view = kind == "pods"
+        self.scene.show_geometry("field", not self.pod_view)
+        if self.scene.has_geometry("track"):
+            self.scene.show_geometry("track", not self.pod_view)
+        if self.pod_view:
+            self.follow_pods()
+            self.projection()
+            return
         self.overhead = kind == "field"
         self.zoom = 1.
         if kind == "field":
@@ -268,7 +295,7 @@ class Inspector:
         self.snap = self.sim.snapshot()
         title = "Gongchuang 2027  /  1005"
         if self.record:
-            title += "  /  Replay"
+            title += f"  /  Replay  /  {args.replay.name}"
         if args.match:
             title += f"  /  Dual Camera  /  Zone {self.zone}  /  Axes {args.speed:g}x"
         self.window = gui.Application.instance.create_window(title, 1380, 900)
@@ -276,6 +303,7 @@ class Inspector:
         self.window.add_child(self.model.widget)
         self.make_panel()
         self.window.add_child(self.panel)
+        self.laid_out = False
         self.window.set_on_layout(self.layout)
         self.window.set_on_tick_event(self.tick)
         self.window.set_on_key(self.key)
@@ -293,6 +321,7 @@ class Inspector:
         self.model.widget.frame = gui.Rect(rect.x, rect.y, rect.width-w, rect.height)
         self.model.projection()
         self.panel.frame = gui.Rect(rect.get_right()-w, rect.y, w, rect.height)
+        self.laid_out = True
 
     def key(self, event):
         if event.key == gui.KeyName.ESCAPE:
@@ -318,11 +347,30 @@ class Inspector:
         self.panel.add_child(self.mode)
         buttons([("全场", lambda: self.model.view("field")),
                  ("整车", lambda: self.model.view("robot")),
-                 ("末端", lambda: self.model.view("tool"))])
+                 ("末端", lambda: self.model.view("tool")),
+                 ("OPS9", lambda: self.model.view("pods"))])
         if self.record:
             buttons([("播放 / 暂停", self.toggle_play),
                      ("上一帧", lambda: self.seek(self.index-1)),
                      ("下一帧", lambda: self.seek(self.index+1))])
+            self.loop = gui.Checkbox("循环播放")
+            self.loop.checked = True
+            row = gui.Horiz(.35*em)
+            row.add_child(self.loop)
+            self.rate = gui.Combobox()
+            rates = sorted({.25, .5, 1., 1.5, 2., self.args.speed})
+            for rate in rates:
+                self.rate.add_item(f"回放 {rate:g}x")
+            self.rate.selected_index = rates.index(self.args.speed)
+            self.rate.set_on_selection_changed(lambda _, i: setattr(self.args, "speed", rates[i]))
+            row.add_child(self.rate)
+            self.panel.add_child(row)
+            jumps = [(label, lambda key=key: self.jump(key))
+                     for label, key in (("转向", "原地转向"), ("读码", "远程读码"),
+                                        ("首抓", "夹爪闭合"), ("换槽", "后盘换位"))
+                     if key in self.record.chapters]
+            if jumps:
+                buttons(jumps)
             self.timeline = gui.Slider(gui.Slider.INT)
             self.timeline.set_limits(0, max(1, len(self.record.stamps)-1))
             self.timeline.set_on_value_changed(lambda v: self.seek(int(v)))
@@ -369,6 +417,10 @@ class Inspector:
         self.panel.add_child(gui.Label("角度与速度为仿真假设\n升降 0–145 mm    伸缩 0–190 mm"))
         self.wheels = gui.Label("")
         self.panel.add_child(self.wheels)
+
+    def jump(self, key):
+        self.seek(self.record.chapters[key])
+        self.model.view({"原地转向": "pods", "夹爪闭合": "tool"}.get(key, "robot"))
 
     def toggle_play(self):
         if not self.playing and self.index == len(self.record.stamps)-1:
@@ -465,10 +517,17 @@ class Inspector:
         source = "UDP" if self.args.tcp else (f"启停区 {self.zone}" if self.zone else "场心")
         if self.record:
             title = "回放中" if self.playing else "已暂停"
-            source = "整场录像" if self.record.complete else "中断录像"
+            axes = self.record.settings.get("axis_rate")
+            source = f"机构 {axes:g}x" if axes else "整场录像"
+            if not self.record.complete:
+                source = "中断录像"
         self.mode.text = f"1005   /   {title}   /   {source}"
         x, y, a = snap["pose"]
-        self.pose.text = f"SW   X {x:.1f}   Y {y:.1f} mm\n车头   {a:.1f}°"
+        self.pose.text = f"SW   X {x:.1f}   Y {y:.1f} mm   {a:.1f}°"
+        if self.record:
+            fwd, right = snap["pod_deg"]
+            model = "偏置" if "pod_yaw_mm" in self.record.settings else "旧版"
+            self.pose.text += f"\nOPS9 {model}   前 {fwd:.1f}°   右 {right:.1f}°"
         for name, fb in snap["joints"].items():
             unit = "°" if name.endswith("deg") else " mm"
             state = ("运动" if not fb["reached"] else "上限" if fb["upper"] else
@@ -499,7 +558,7 @@ class Inspector:
         self.window.set_needs_layout()
 
     def tick(self):
-        if self.first_view and self.model.widget.frame.height > 0:
+        if self.first_view and self.laid_out and self.model.widget.frame.height > 0:
             self.model.view(self.first_view)
             self.first_view = None
             return True
@@ -514,7 +573,10 @@ class Inspector:
                     return False
                 self.elapsed += dt*self.args.speed
                 if self.elapsed >= self.record.duration:
-                    self.playing = False
+                    if self.loop.checked and self.record.duration > 0:
+                        self.elapsed %= self.record.duration
+                    else:
+                        self.playing = False
                 return self.seek(self.record.at(self.elapsed), manual=False)
             if self.live:
                 if self.command and not self.proc:

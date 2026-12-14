@@ -1,13 +1,15 @@
 // 只从 stdin 取录制的 407 上行字节。无指令发送、设备名或 PTY。
-#include "odom_v2.h"
+#include "odom_options.h"
 #include <motion/protocol.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
 int main(int argc, char** argv) {
-    if (argc != 5) return 2;
-    sim_v2::Odom odom;
+    motion::odom_v2::Odom odom;
+    if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
+    const bool trace = argc == 6 && std::strcmp(argv[5], "--trajectory") == 0;
+    if (!trace && argc != 5) return 2;
     odom.x = std::atof(argv[1]);
     odom.y = std::atof(argv[2]);
     odom.theta = std::atof(argv[3]);
@@ -21,6 +23,7 @@ int main(int argc, char** argv) {
     motion::ImuMsg imu{};
     bool have_enc = false, have_imu = false;
     unsigned encoders = 0, imus = 0, bad = 0;
+    std::printf(trace ? "{\"trajectory\":[" : "{");
     for (int ch; (ch = std::getchar()) != EOF;) {
         const uint8_t b = uint8_t(ch);
         if (!parser.feed(&b, 1)) continue;
@@ -37,16 +40,22 @@ int main(int argc, char** argv) {
         if (!have_enc || !have_imu) continue;
         // 离线可设置小于半个 200 Hz 周期的容差。按采样时间配对，单帧最多用一次。
         const uint32_t diff = enc.ts_us-imu.ts_us;
-        const uint32_t skew = sim_v2::skewUs(enc.ts_us, imu.ts_us);
+        const uint32_t skew = motion::odom_v2::skewUs(enc.ts_us, imu.ts_us);
         if (skew > tolerance) {
             if (diff <= 0x7fffffff) have_imu = false;
             else have_enc = false;
             continue;
         }
-        if (!odom.update(enc, imu)) ++bad;
+        if (!odom.update(enc, imu)) {
+            ++bad;
+        } else if (trace) {
+            std::printf("%s[%u,%.9f,%.9f,%.9f]", odom.pairs == 1 ? "" : ",",
+                        enc.ts_us, odom.x, odom.y, odom.theta);
+        }
         have_enc = have_imu = false;
     }
-    std::printf("{\"encoder\":%u,\"imu\":%u,\"pairs\":%u,\"max_skew_us\":%u,"
+    if (trace) std::printf("],");
+    std::printf("\"encoder\":%u,\"imu\":%u,\"pairs\":%u,\"max_skew_us\":%u,"
                 "\"bad\":%u,\"crc_errors\":%u,\"center\":[%.9f,%.9f,%.9f]}\n",
                 encoders, imus, odom.pairs, odom.max_skew_us, bad, parser.crcErrors(),
                 odom.x, odom.y, odom.theta);

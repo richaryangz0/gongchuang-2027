@@ -163,16 +163,28 @@ class PairIndex:
     """Windows 按需读取同拍 3D 和双路画面。内存仅随帧数增长，不缓存视频。"""
     def __init__(self, folder):
         self.complete = check_record(folder)
+        self.settings = json.loads((folder/"session.json").read_text(encoding="utf-8"))
+        self.chapters = {}
         self.path = folder/"cameras.bin"
         self.stamps, self.offsets = [], []
         size = self.path.stat().st_size
         with self.path.open("rb") as f:
-            prev = None
+            prev = last_pose = None
             while header := pair_header(f, prev):
-                prev = header[0]
-                self.stamps.append(prev)
+                stamp, meta_len, a, b = header
+                self.stamps.append(stamp)
                 self.offsets.append(f.tell()-PAIR.size)
-                if f.seek(sum(header[1:]), 1) > size:
+                # 只读元数据定位关键帧，不预解码相机图像。转向取首次明显原地转动。
+                scene = json.loads(f.read(meta_len)).get("scene", {})
+                stage, pose = scene.get("stage"), scene.get("pose")
+                index = len(self.stamps)-1
+                if stage in ("远程读码", "夹爪闭合", "后盘换位"):
+                    self.chapters.setdefault(stage, index)
+                if (pose and last_pose and math.dist(pose[:2], last_pose[:2]) < 1. and
+                        abs(math.remainder(pose[2]-last_pose[2], 360.)) > 15.*(stamp-prev)):
+                    self.chapters.setdefault("原地转向", index-1)
+                prev, last_pose = stamp, pose
+                if f.seek(a+b, 1) > size:
                     raise ValueError("双摄图像截断")
         if not self.stamps:
             raise ValueError("该记录没有图像")

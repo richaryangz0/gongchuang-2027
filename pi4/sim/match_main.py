@@ -265,7 +265,7 @@ class Match:
             print(f"[match] 已超出初赛时限 {timing['overrun_s']} s，流程跑通，比赛超时", flush=True)
         print(json.dumps({"zone": self.args.zone, "stations": self.trace, "timing": timing,
                           "firmware": self.args.firmware, "profile": self.args.profile,
-                          "camera": self.vision.stats(),
+                          "pod_yaw_mm": self.args.pod_yaw_mm, "camera": self.vision.stats(),
                           "display": self.result, "stacks": {
                               ring: [b.color for b in stack]
                               for ring, stack in self.world.temp.items()},
@@ -292,6 +292,15 @@ def parse_config(ap):
         else:
             opts.append(f"{name}={value}")
     return ap.parse_args(opts+cli)
+
+
+def pod_calibration(value):
+    try:
+        arms = tuple(map(float, value.split(",")))
+        G.pod_option(arms)
+        return arms
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("OPS9 标定请写为前向,右向两个数，单位 mm/rad") from exc
 
 
 def main():
@@ -328,6 +337,8 @@ def main():
     ap.add_argument("--station", choices=["raw", "rough", "temp"], default="raw")
     ap.add_argument("--imu-offset-us", type=int, default=0, help="模拟 IMU 相对编码器的时间戳偏差")
     ap.add_argument("--pair-us", type=int, help="允许的最大采样时差，默认严格同戳，回放沿用记录")
+    ap.add_argument("--pod-yaw-mm", type=pod_calibration, metavar="FWD,RIGHT",
+                    help="只改里程计的偏航补偿量 (mm/rad)，不改变虚拟测量轮")
     args = parse_config(ap)
     if args.backend != "replay" and args.pair_us is None:
         args.pair_us = 0
@@ -353,6 +364,8 @@ def main():
         ap.error("检查时限、UDP 端口和 sim_nav_v2 构建产物")
 
     validate_scene(args.task_code, args.raw_order)
+    if args.pod_yaw_mm is None:
+        args.pod_yaw_mm = G.POD_YAW_MM
     if args.capture_dir:
         args.capture_dir.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
@@ -373,7 +386,10 @@ def main():
                        "gyro_noise", "camera_drop", "link_delay_ms", "stall_axis", "top_focal",
                        "rear_focal", "clockwise", "fail_first_pick", "task_code", "raw_order",
                        "imu_offset_us", "pair_us")
-            args.recorder = Recorder(args.record_dir, {k: getattr(args, k) for k in options})
+            metadata = {k: getattr(args, k) for k in options}
+            metadata["sensor_pod_yaw_mm"] = G.POD_YAW_MM
+            metadata["pod_yaw_mm"] = args.pod_yaw_mm
+            args.recorder = Recorder(args.record_dir, metadata)
             stack.callback(args.recorder.close)
             (args.record_dir/"params.json").write_bytes(params.read_bytes())
             trace = ["--trace", args.record_dir/"decision.jsonl"]
@@ -398,6 +414,7 @@ def main():
         nav_cmd = [args.nav_bin, str(pty.master), "--stream", start, str(args.pair_us)]
         if args.profile == "braking":
             nav_cmd.append("braking")
+        nav_cmd.append(G.pod_option(args.pod_yaw_mm))
         nav = stack.enter_context(child(
             nav_cmd, pass_fds=(pty.master,),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE))

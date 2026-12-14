@@ -29,6 +29,10 @@ TOOL_CENTER = (87.270292, -49.450589, 115.944431)  # SW 第四块中心线与夹
 WHEEL_AXES = ((-112.7, 94., -42.), (112.7, 94., -42.),
               (-112.7, -94., -42.), (112.7, -94., -42.))
 POD_AXES = ((-17.208064, -20.158523, -58.7), (-58.958064, 21.591477, -58.7))
+# SW 转轴的基准点在轮面内侧。双排滚子宽 26 mm，等载时用两排中面。
+# SW x 向右、y 向前，地图正偏航对应 SW 顺时针。每 rad 导致前轮 -x、右轮 +y mm。
+POD_TREAD_HALF_MM = 13.
+POD_YAW_MM = (-(POD_AXES[0][0]+POD_TREAD_HALF_MM), POD_AXES[1][1]+POD_TREAD_HALF_MM)
 # 自由态测量轮低于麦轮；平场工作姿态按麦轮接地面限位，行程仅用于显示。
 POD_COMPRESSION_MM = GROUND_Z - (POD_AXES[0][2] - POD_WHEEL_RADIUS)
 
@@ -68,3 +72,11 @@ def ring_xyz(station, ring):
     if station == "rough":
         return (-offset, FIELD_ROUGH_CENTER[1], GROUND_Z)
     return (FIELD_STORAGE_CENTER[0], offset, GROUND_Z)
+
+
+def pod_option(arms):
+    """导航与离线解算共享标定参数。历史零杆臂记录不使用新几何。"""
+    if (not isinstance(arms, (tuple, list)) or len(arms) != 2 or
+            not all(type(v) in (int, float) and math.isfinite(v) and abs(v) <= 500 for v in arms)):
+        raise ValueError("OPS9 杆臂须为两个有限的 mm/rad 数值")
+    return "--pod-yaw-mm=" + ",".join(map(str, arms))

@@ -20,6 +20,7 @@ import struct
 import time
 
 from mechanism import Mechanism
+from geometry import POD_YAW_MM
 
 # ---------------------------------------------------------------- 帧常量（契约）
 
@@ -310,8 +311,9 @@ class SimF407:
 
         # OPS9 编码器：位移沿滚动轴积分 → tot（counts）
         if dt > 0:
-            self.pod_disp[0] += self.body_v[0] * dt * 1000.0     # mm
-            self.pod_disp[1] += self.body_v[1] * dt * 1000.0     # 横向 → pod2
+            # 测量轮在各自接地点滚动。原地转动也有行程，取实际车体角速度。
+            self.pod_disp[0] += (vx * 1000.0 + POD_YAW_MM[0] * w) * dt
+            self.pod_disp[1] += (vy * 1000.0 + POD_YAW_MM[1] * w) * dt
 
         # ---- 遥测 ----
         # 绝对节拍防止轮询抖动逐拍累积。错过采样只跳号，不补发重复测量。
