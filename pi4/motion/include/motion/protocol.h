@@ -22,7 +22,8 @@ constexpr uint8_t  TYPE_CONTROL     = 0x10;   // Pi→F407 会话控制
 constexpr uint8_t  TYPE_STATUS      = 0x11;   // F407→Pi 状态，目标 50Hz
 constexpr uint8_t  TYPE_SESSION_CMD = 0x12;   // Pi→F407 会话内指令，100Hz
 constexpr uint8_t  TYPE_IMU         = 0x13;   // F407→Pi 原始 IMU，200Hz
-constexpr uint8_t  TYPE_OBSTACLE    = 0x14;   // 预留（未实现）
+constexpr uint8_t  TYPE_ENCODER     = 0x14;   // F407→Pi 编码器原始采样，200Hz（#50）
+constexpr uint8_t  TYPE_DISPLAY     = 0x15;   // Pi→F407 屏幕显示（task_code+picked+placed）
 
 constexpr uint8_t  CTRL_HELLO   = 1;   // token 必须 0，设备返回新 token
 constexpr uint8_t  CTRL_ARM     = 2;   // token 匹配
@@ -45,6 +46,8 @@ constexpr size_t   CONTROL_PAYLOAD_LEN     = 8;    // op+version+reserved u16+to
 constexpr size_t   SESSION_CMD_PAYLOAD_LEN = 20;   // token u32 + CMD16
 constexpr size_t   STATUS_PAYLOAD_LEN      = 40;
 constexpr size_t   IMU_PAYLOAD_LEN         = 20;   // ts+accel[3]+gyro[3]+temp+sample_seq
+constexpr size_t   ENCODER_PAYLOAD_LEN     = 24;   // ts+tot×2+z×2+enc_seq+rsv
+constexpr size_t   DISPLAY_PAYLOAD_LEN     = 20;   // task_code[16]+picked u16+placed u16
 
 // ---- 字节序助手（显式小端，不依赖平台） ----
 inline void putU16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v & 0xFF); p[1] = uint8_t(v >> 8); }
@@ -107,5 +110,9 @@ void   unpackStatus(const uint8_t* p, struct StatusMsg& s);
 // ---- v2 IMU (0x13)：accel 在 gyro 之前（与 v1 SENSOR 顺序不同）----
 size_t packImu(const struct ImuMsg& m, uint8_t out[IMU_PAYLOAD_LEN]);
 void   unpackImu(const uint8_t* p, struct ImuMsg& m);
+
+// ---- v2 DISPLAY (0x15)：Pi→F407 屏幕显示 ----
+size_t packDisplay(const struct DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]);
+void   unpackDisplay(const uint8_t* p, struct DisplayMsg& d);
 
 } // namespace motion

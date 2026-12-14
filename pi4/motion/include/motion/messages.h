@@ -91,4 +91,11 @@ struct SessionCmd {
     uint16_t servo[3];    // 必须全 0（保留，当前不执行）
 };
 
+// DISPLAY 帧(0x15) 载荷：Pi→F407 屏幕显示（show_stats 指令落地）
+struct DisplayMsg {
+    char     task_code[16];  // 任务码原文 ASCII，null 终止，未用字节填 0
+    uint16_t picked;         // 正确抓取数（Pi 决策层统计，当前占位 0）
+    uint16_t placed;         // 正确放置数
+};
+
 } // namespace motion

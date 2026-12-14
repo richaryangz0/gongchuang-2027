@@ -19,6 +19,10 @@ jobs:
           sudo apt-get install -y -o Acquire::Retries=3 \
             cmake g++ python3-opencv python3-numpy python3-yaml
       - name: Build and test
+        env:
+          # CI 跑在 24.04（有 QUIRC、charuco 也能跑）：除 ALLOWED_SKIPS 里登记过的
+          # 已知跳过外，任何 [SKIP] 都判红，防止"整套静默跳过"变成零覆盖。
+          CI_STRICT_NO_SKIP: "1"
         run: bash tools/check-pi.sh
   firmware-core:
     runs-on: ubuntu-24.04

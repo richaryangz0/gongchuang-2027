@@ -208,4 +208,17 @@ void unpackImu(const uint8_t* p, ImuMsg& m) {
     m.sample_seq = getU16(&p[18]);
 }
 
+size_t packDisplay(const DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]) {
+    for (int i = 0; i < 16; ++i) out[i] = uint8_t(d.task_code[i]);
+    putU16(&out[16], d.picked);
+    putU16(&out[18], d.placed);
+    return DISPLAY_PAYLOAD_LEN;
+}
+
+void unpackDisplay(const uint8_t* p, DisplayMsg& d) {
+    for (int i = 0; i < 16; ++i) d.task_code[i] = char(p[i]);
+    d.picked = getU16(&p[16]);
+    d.placed = getU16(&p[18]);
+}
+
 } // namespace motion
