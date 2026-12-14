@@ -66,6 +66,8 @@ class DecisionMain:
         self.period = 1.0 / max(hz, 0.1)
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
         self.grasp_received = None
+        self.motion_feedback = False
+        self.pending_action = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -89,6 +91,9 @@ class DecisionMain:
         """观测行 → latest 表（按 kind 存最新值）。坏行静默丢弃。"""
         kind, t, fields = observations.parse_obs_line(line)
         if kind is not None:
+            if kind == "lost":
+                self.latest.pop(fields["what"], None)
+                return
             if kind == "grasp_ok":
                 last = self.latest.get(kind)
                 if last and t <= last[0]:
@@ -112,11 +117,17 @@ class DecisionMain:
             self.status["start"] = True
         elif head == "grasp_found" and len(parts) == 2:
             self.status["grasp_found"] = parts[1] == "1"
+        elif parts == ["motion_feedback", "1"]:
+            self.motion_feedback = True
+        elif head == "action_done" and len(parts) == 2 and parts[1] == self.pending_action:
+            self.pending_action = None
         # 未知状态行忽略（不进控制环）
 
     def build_snapshot(self, now):
         """latest + status → Snapshot（引擎唯一输入）。"""
         s = Snapshot(now=now)
+        s.motion_busy = self.pending_action is not None
+        s.motion_feedback = self.motion_feedback
         qr = self.latest.get("qr")
         if qr:
             s.qr_text = qr[1]["text"]
@@ -151,6 +162,9 @@ class DecisionMain:
             lines.append(line)
             print("[decision] send: %s" % line, file=sys.stderr)
             self._send_cmd(line)
+            if self.motion_feedback and c.kind in (C.KIND_PICK, C.KIND_PLACE):
+                self.pending_action = line.split()[1]
+                self.latest.pop("block", None)
             if on_command:
                 on_command(line)
         # 薄壳层语义（占位，冻结时与运动解算对齐）：
@@ -158,6 +172,9 @@ class DecisionMain:
         #   grasp_found 是事件量，消费后清空，避免一个事件被重复消费。
         if any(c.kind == C.KIND_NAV for c in cmds):
             self.status["arrived"] = False
+            if self.motion_feedback:
+                for name in ("block", "ring", "turntable", "grasp_ok"):
+                    self.latest.pop(name, None)
         self.status["grasp_found"] = None
         return lines
 

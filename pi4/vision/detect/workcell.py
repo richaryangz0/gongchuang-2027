@@ -1,0 +1,138 @@
+"""双路相机的工位检测。仅消费 read() 的 BGR 帧和当前工作平面。"""
+from dataclasses import dataclass
+import math
+import time
+
+import cv2
+import numpy as np
+
+from detect_block import detect_blocks
+from detect_qr import QrVoter, decode_qr
+from detect_ring import detect_rings
+from detect_turntable import TurntableTracker
+from verify_grasp import VerifyGraspTracker
+import obs_client
+
+
+@dataclass
+class Observation:
+    stamp: float
+    mode: str
+    lines: list
+    measure: object = None
+    color: int = 0
+    radius: float = 0.
+    preview: bytes = b""
+
+
+class WorkcellVision:
+    """top / rear 可以直接接 camera.open_cap 的返回值。去畸变后按焦距换算。"""
+
+    def __init__(self, top, rear, focal, preview=False):
+        self.top, self.rear = top, rear
+        self.focal = focal
+        self.preview = preview
+        self.voter = QrVoter()
+        self.tracker = TurntableTracker(window_s=.55, min_frames=3, jump_px=105., free_sign=-1)
+        self.last_mode = ""
+        # 抬升后若留在原料盘，半径约为原来的 83/137。阈值取两种情况的中间值。
+        self.grip = VerifyGraspTracker(shrink_ratio=.8)
+        self.grip_color = None
+
+    def read(self, mode, station, stamp=None):
+        stamp = time.monotonic() if stamp is None else stamp
+        result = Observation(stamp, mode, [])
+        if mode != self.last_mode:
+            self.tracker.reset()
+            self.voter.reset()
+            if mode == "baseline":
+                self.grip.reset()
+                self.grip_color = None
+            self.last_mode = mode
+        ok, top = self.top.read()
+        rear_ok, rear = self.rear.read()
+        if not ok or not rear_ok:
+            raise RuntimeError("双相机取帧失败")
+        if mode == "qr":
+            text, corners, _, _ = decode_qr(rear)
+            voted = self.voter.push(text)
+            if voted:
+                result.lines.append(obs_client.fmt_qr(stamp, voted))
+                result.measure = voted
+            if corners is not None:
+                cv2.polylines(rear, [corners.astype(np.int32)], True, (45, 210, 48), 3)
+        elif mode.partition(":")[0] == "ring":
+            self.ring(top, station, result)
+        elif mode:
+            self.block(top, station, result)
+        if self.preview:
+            # 画面取自检测器的同一帧。叠加在检测之后进行。
+            views = [cv2.resize(im, (416, 234), interpolation=cv2.INTER_AREA) for im in (rear, top)]
+            _, data = cv2.imencode(".jpg", np.vstack(views), [cv2.IMWRITE_JPEG_QUALITY, 82])
+            result.preview = data.tobytes()
+        return result
+
+    def calibration(self, frame, distance):
+        h, w = frame.shape[:2]
+        scale = distance/self.focal
+        return dict(H=np.array([[scale, 0., -w*.5*scale],
+                                [0., scale, -h*.5*scale], [0., 0., 1.]]))
+
+    def ring(self, frame, station, result):
+        meta = self.calibration(frame, 257.)
+        rings = detect_rings(frame, meta, method="radial")
+        if not rings:
+            return
+        r = min(rings, key=lambda r: math.hypot(r.cx_mm, r.cy_mm))
+        if math.hypot(r.cx_mm, r.cy_mm) > 30.:
+            return
+        result.measure = (r.cx_mm, r.cy_mm)
+        tag = "c" if station == "rough" else "s"
+        # 环号来自当前观察位。径向检测只估计圆心，不具备数字 OCR 能力。
+        idx = int(result.mode.partition(":")[2] or "2")
+        result.lines.append(obs_client.fmt_ring(result.stamp, tag, idx, r.cx_mm, r.cy_mm, r.conf))
+        cv2.circle(frame, (round(r.u), round(r.v)), round(r.r_px), (26, 164, 47), 3)
+
+    def block(self, frame, station, result):
+        mode, _, color = result.mode.partition(":")
+        # 轮廓取外径 50 mm 的台肩平面。夹持后相机到台肩的距离固定约 83 mm。
+        distance = 137. if station == "raw" else 227.
+        if mode == "stack":
+            distance = 167.
+        if mode in ("verify", "baseline"):
+            distance = 83.
+        meta = self.calibration(frame, distance)
+        blocks = detect_blocks(frame, meta)
+        candidates = [b for b in blocks if not color or b.cid == int(color)]
+        t = result.stamp
+        if mode in ("baseline", "verify"):
+            focus = (frame.shape[1]/2., frame.shape[0]/2.)
+            ok, confidence = self.grip.update(t, candidates, focus=focus)
+            if mode == "baseline" and self.grip.baseline is not None:
+                result.measure = self.grip.baseline
+            if mode == "verify" and ok is not None:
+                result.measure = bool(ok)
+                result.lines.append(obs_client.fmt_grasp_ok(t, ok, confidence))
+        if not candidates:
+            self.tracker.lost()
+            result.lines.append(obs_client.fmt_lost(t, "block"))
+            return
+        b = min(candidates, key=lambda b: math.hypot(b.cx_mm, b.cy_mm))
+        if math.hypot(b.cx_mm, b.cy_mm) > 60.:
+            return
+        result.color, result.radius = b.cid, b.r_px
+        cv2.circle(frame, (round(b.u), round(b.v)), round(b.r_px), (15, 222, 38), 3)
+        if mode == "baseline":
+            self.grip_color = b.cid
+            return
+        if mode == "verify":
+            return
+        if station == "raw":
+            rot, direction, conf = self.tracker.update_no_center(t, b.u, b.v, color=b.cid)
+            if conf:
+                result.lines.append(obs_client.fmt_turntable(t, rot, direction, conf))
+            if rot or self.tracker.samples < 3:
+                return
+        if math.hypot(b.cx_mm, b.cy_mm) <= 30.:
+            result.measure = (b.cx_mm, b.cy_mm)
+            result.lines.append(obs_client.fmt_block(t, b.cid, b.cx_mm, b.cy_mm, b.conf))

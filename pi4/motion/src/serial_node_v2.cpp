@@ -19,9 +19,10 @@ static constexpr int  RX_TIMEOUT_MS = 5;
 
 SerialNodeV2::SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                            Mailbox<ImuMsg>& imu_out, std::string device,
-                           EventLog* evlog, Mailbox<EncoderMsg>* encoder_out)
+                           EventLog* evlog, Mailbox<EncoderMsg>* encoder_out,
+                           Mailbox<DisplayMsg>* display_in)
     : mb_cmd_(cmd_in), mb_status_(status_out), mb_imu_(imu_out), mb_encoder_(encoder_out),
-      dev_(std::move(device)), evlog_(evlog) {
+      mb_display_(display_in), dev_(std::move(device)), evlog_(evlog) {
     last_cmd_time_ = clock_::now();
     next_tx_   = last_cmd_time_ + TX_PERIOD;
     next_ctrl_ = last_cmd_time_;
@@ -268,6 +269,16 @@ void SerialNodeV2::step() {
             next_tx_ += TX_PERIOD;
             if (next_tx_ < now) next_tx_ = now + TX_PERIOD;
             sendSessionCmdTick();
+            // 仅接入显示邮箱时发送。串口线程独占 fd，轮速优先。
+            DisplayMsg msg{};
+            if (fd_ >= 0 && mb_display_ &&
+                mb_display_->consume(msg, display_seq_, std::chrono::milliseconds(0))) {
+                uint8_t payload[DISPLAY_PAYLOAD_LEN], frame[DISPLAY_PAYLOAD_LEN + 8];
+                packDisplay(msg, payload);
+                const size_t len = buildFrame(TYPE_DISPLAY, uint16_t(st_.tx_display),
+                                              payload, sizeof payload, frame);
+                if (writeAll(frame, len)) ++st_.tx_display;
+            }
         }
         break;
     case Hs::FAULT:

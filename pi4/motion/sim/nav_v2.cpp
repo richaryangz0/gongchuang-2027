@@ -3,11 +3,15 @@
 #include "odom_v2.h"
 #include <motion/serial_node_v2.h>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -37,9 +41,11 @@ int main(int argc, char** argv) {
     }
     std::vector<motion::NavPose> goals;
     sim_v2::Odom odom;
-    bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
+    const bool stream = std::strcmp(argv[2], "--stream") == 0;
+    bool departing = stream || std::strcmp(argv[2], "--depart-zone") == 0;
     const bool has_start = departing || std::strcmp(argv[2], "--start-center") == 0;
-    if (has_start && argc < 5) return 2;
+    if ((has_start && argc < 4) || (!stream && has_start && argc < 5) ||
+        (stream && (argc != 4 || fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0))) return 2;
     for (int i = has_start ? 3 : 2; i < argc; ++i) {
         motion::NavPose p{};
         char tail;
@@ -57,7 +63,8 @@ int main(int argc, char** argv) {
     motion::Mailbox<motion::EncoderMsg> enc;
     motion::Mailbox<motion::ImuMsg> imu;
     motion::Mailbox<motion::StatusMsg> status;
-    motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc);
+    motion::Mailbox<motion::DisplayMsg> display;
+    motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc, stream ? &display : nullptr);
     motion::StatusMsg st{};
     motion::ImuMsg im{};
     motion::EncoderMsg en{};
@@ -69,13 +76,16 @@ int main(int argc, char** argv) {
     const double exit_y = odom.y + (odom.y > 1.2 ? -.125 : .125);
     const double start_heading = odom.theta;
     double exit_speed = 0;
+    double park_x = 0, park_y = 0, park_heading = 0;
+    bool parking = false;
+    std::string input;
     size_t arrived = 0;
     bool active = false;
     const char* error = nullptr;
     const auto start = Clock::now();
     auto last_pair = start, last_status = start, last_control = start, leg = start;
     link.start();
-    while (arrived < goals.size()) {
+    while (stream || arrived < goals.size()) {
         const bool got_imu = imu.consume(im, is, 5ms);
         const auto now = Clock::now();
         if (status.consume(st, ss, 0ms)) last_status = now;
@@ -92,31 +102,98 @@ int main(int argc, char** argv) {
             if (st.state != motion::STATE_ARMED || !odom.pairs) continue;
             active = true;
             last_control = now;
+            if (stream) {
+                std::puts("ready");
+                std::fflush(stdout);
+            }
         }
         if (now - last_status >= 300ms || now - last_pair >= 300ms) {
             error = "STATUS 或同拍 ENCODER/IMU 断流";
             break;
         }
-        if (departing) {
-            if (now - start > 12s) { error = "启停区内收未收敛"; break; }
+        if (departing || parking) {
+            if (now - (departing ? start : leg) > 12s) {
+                error = "启停区平移未收敛";
+                break;
+            }
             if (now - last_control < 20ms) continue;
             const double dt = std::chrono::duration<double>(now - last_control).count();
             last_control = now;
-            const double dx = exit_x - odom.x, dy = exit_y - odom.y;
+            const double dx = (parking ? park_x : exit_x) - odom.x;
+            const double dy = (parking ? park_y : exit_y) - odom.y;
             const double dist = std::hypot(dx, dy);
             const auto& lim = nav.limits();
             if (dist < lim.arrive_m) {
                 cmd.publish(wheelCmd({}));
                 departing = false;
+                if (parking) {
+                    parking = false;
+                    ++arrived;
+                    std::puts("arrived");
+                    std::fflush(stdout);
+                }
                 continue;
             }
             const double c = std::cos(odom.theta), s = std::sin(odom.theta);
             exit_speed = std::min({double(lim.v_max), dist*lim.kp_xy, exit_speed+lim.acc_lin*dt});
-            const float w = std::clamp(float((start_heading-odom.theta)*lim.kp_th),
+            const double heading = parking ? park_heading : start_heading;
+            const float w = std::clamp(motion::angleWrap(float(heading-odom.theta))*lim.kp_th,
                                        -lim.w_max, lim.w_max);
             cmd.publish(wheelCmd({float(exit_speed*(dx*c+dy*s)/dist),
                                   float(exit_speed*(dy*c-dx*s)/dist), w}));
             continue;
+        }
+        if (stream && arrived == goals.size()) {
+            char buf[128];
+            const auto n = read(STDIN_FILENO, buf, sizeof buf);
+            if (n == 0) break;
+            if (n < 0 && errno != EAGAIN && errno != EINTR) {
+                error = "读取导航指令失败";
+                break;
+            }
+            if (n > 0) input.append(buf, n);
+            const auto end = input.find('\n');
+            if (end == std::string::npos) {
+                if (input.size() >= sizeof buf) { error = "导航指令过长"; break; }
+                cmd.publish(wheelCmd({}));
+                continue;
+            }
+            const auto line = input.substr(0, end);
+            input.erase(0, end + 1);
+            if (line == "quit") break;
+            if (line.rfind("display ", 0) == 0) {
+                motion::DisplayMsg msg{};
+                unsigned picked, placed;
+                char extra;
+                if (std::sscanf(line.c_str(), "display %15[0-9+] %u %u%c", msg.task_code,
+                                &picked, &placed, &extra) != 3 || picked > 65535 || placed > 65535) {
+                    error = "无效显示指令";
+                    break;
+                }
+                msg.picked = uint16_t(picked);
+                msg.placed = uint16_t(placed);
+                display.publish(msg);
+                continue;
+            }
+            motion::NavPose p{};
+            char mode[16], tail;
+            if (std::sscanf(line.c_str(), "%15s %f %f %f %c", mode, &p.x, &p.y,
+                            &p.theta, &tail) != 4 || !std::isfinite(p.x) ||
+                !std::isfinite(p.y) || !std::isfinite(p.theta)) {
+                error = "无效导航指令";
+                break;
+            }
+            goals.push_back(p);
+            if (std::strcmp(mode, "park") == 0 || std::strcmp(mode, "translate") == 0) {
+                park_x = p.x;
+                park_y = p.y;
+                park_heading = std::strcmp(mode, "park") == 0 ? p.theta : odom.theta;
+                parking = true;
+                leg = now;
+                exit_speed = 0;
+                continue;
+            }
+            if (std::strcmp(mode, "goal") != 0) { error = "未知导航指令"; break; }
         }
         if (nav.phase() == motion::NavController::Phase::Idle || nav.arrived()) {
             const auto& p = goals[arrived];
@@ -135,6 +212,10 @@ int main(int argc, char** argv) {
             ++arrived;
             std::fprintf(stderr, "[nav] 到位 %zu 估计车中心 (%.5f, %.5f, %.5f)\n",
                          arrived, odom.x, odom.y, odom.theta);
+            if (stream) {
+                std::puts("arrived");
+                std::fflush(stdout);
+            }
         }
     }
     // 停止也走真实编码链路。等 STATUS 确认撤销再关闭串口线程。
@@ -152,10 +233,10 @@ int main(int argc, char** argv) {
     const auto& stats = link.stats();
     std::printf("{\"center\":[%.9f,%.9f,%.9f],\"arrived\":%zu,\"pairs\":%u,"
                 "\"encoder\":%u,\"imu\":%u,\"status\":%u,\"commands\":%u,"
-                "\"crc_errors\":%u,\"bad_encoder\":%u,\"disarmed\":%s}\n",
+                "\"display_frames\":%u,\"crc_errors\":%u,\"bad_encoder\":%u,\"disarmed\":%s}\n",
                 odom.x, odom.y, odom.theta, arrived, odom.pairs,
                 stats.rx_encoder, stats.rx_imu, stats.rx_status, stats.tx_session,
-                stats.crc_errors, stats.bad_encoder, stopped ? "true" : "false");
+                stats.tx_display, stats.crc_errors, stats.bad_encoder, stopped ? "true" : "false");
     if (error) std::fprintf(stderr, "[nav] %s\n", error);
     return error || !stopped || stats.crc_errors || stats.bad_encoder ? 1 : 0;
 }

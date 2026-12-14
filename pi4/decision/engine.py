@@ -47,6 +47,8 @@ class Snapshot:
 
     # ---- 运动解算 ----
     pose_arrived: bool = False            # 是否已到达当前导航目标位姿
+    motion_feedback: bool = False         # 运动层已声明支持动作完成消息
+    motion_busy: bool = False
 
     # ---- 407 ----
     f407_state: str = "DISARMED"          # DISARMED/READY/ARMED/FAULT
@@ -132,8 +134,10 @@ class GraspAction:
             self.count = 0
             return False, None, None
         # VERIFY
+        if self.count >= self.verify_frames:
+            return not snap.motion_busy, bool(self.last), None
         if now >= self.deadline:
-            return True, False, None
+            return not snap.motion_busy, False, None
         v = snap.grasp_ok
         stamp = snap.grasp_stamp if snap.grasp_stamp is not None else snap.now
         received = snap.grasp_received if snap.grasp_received is not None else snap.now
@@ -145,7 +149,7 @@ class GraspAction:
             else:
                 self.last, self.count = v, 1
             if self.count >= self.verify_frames:
-                return True, bool(v), None
+                return not snap.motion_busy, bool(v), None
         return False, None, None
 
 
@@ -179,6 +183,8 @@ class DecisionEngine:
 
     def tick(self, snap):
         """喂一次快照，返回本轮要下发的 Command 列表（可能为空）。"""
+        if snap.motion_busy and self.grasp_action is None:
+            return []
         handler = getattr(self, "_on_" + self.state.value)
         return handler(snap) or []
 
@@ -253,18 +259,22 @@ class DecisionEngine:
                     pm.on_turntable(snap.turntable_direction)
                 if pm.phase == PickPhase.DIR_UNKNOWN and snap.near_block_color is not None:
                     d = pm.on_near_block(snap.near_block_color)
-                    if d == "pick":
+                    # 方向未锁定时，新帧确认近点已经是目标，也可直接抓取。
+                    near_confirmed = (snap.motion_feedback and snap.grasp_found
+                                      and snap.near_block_color == pm.current_target())
+                    if (d == "pick" and not snap.motion_feedback) or near_confirmed:
                         # 抓到确认延后到 VERIFY PASS（修复前此处直接 confirm）
                         cmds.append(C.align(0.0, 0.0))   # 占位：伺服对准近点
                         self.grasp_action = GraspAction(now, self.params,
                                                         pm.current_target())
             else:
                 # 阶段二：推算位置上有目标（grasp_found）→ 抓；没有 → 追（占位）
-                if snap.grasp_found is True:
+                if snap.grasp_found is True and (not snap.motion_feedback or
+                                                 snap.near_block_color == pm.current_target()):
                     cmds.append(C.align(0.0, 0.0))       # 占位：对准推算位置
                     self.grasp_action = GraspAction(now, self.params,
                                                     pm.current_target())
-                elif snap.grasp_found is False:
+                elif snap.grasp_found is False and not snap.motion_feedback:
                     cmds.append(C.align(0.0, 0.0))       # 占位：按方向追下一位置
         return cmds
 
@@ -342,7 +352,8 @@ class DecisionEngine:
                 self.state = State.RETURN_HOME
                 a = self.params.anchor("home")
                 cmds.append(C.nav(a.x, a.y, a.theta))
-        elif snap.ring_idx is not None and snap.pose_arrived:
+        elif snap.pose_arrived and (snap.ring_idx is not None or
+                                    (self.batch == 2 and snap.near_block_color is not None)):
             cmds.append(C.place("temp", self._storage_position(self.placed)))
             self.placed += 1
             self._place_pacer.start(snap.now)

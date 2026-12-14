@@ -22,7 +22,8 @@ class SerialNodeV2 : public NodeBase {
 public:
     SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                  Mailbox<ImuMsg>& imu_out, std::string device,
-                 EventLog* evlog = nullptr, Mailbox<EncoderMsg>* encoder_out = nullptr);
+                 EventLog* evlog = nullptr, Mailbox<EncoderMsg>* encoder_out = nullptr,
+                 Mailbox<DisplayMsg>* display_in = nullptr);
     ~SerialNodeV2() override;   // 先 stop() 线程再关 fd
 
     struct Stats {
@@ -33,6 +34,7 @@ public:
         uint32_t crc_errors = 0;  // FrameParser 坏帧计数
         uint32_t tx_session = 0;  // 发出的 SESSION_CMD 帧
         uint32_t tx_control = 0;  // 发出的 CONTROL 帧
+        uint32_t tx_display = 0;
         uint32_t reconnects = 0;  // 打开/重开设备次数
     };
     const Stats& stats() const { return st_; }
@@ -67,6 +69,8 @@ private:
     Mailbox<StatusMsg>& mb_status_;
     Mailbox<ImuMsg>&    mb_imu_;
     Mailbox<EncoderMsg>* mb_encoder_;
+    Mailbox<DisplayMsg>* mb_display_;
+    uint32_t display_seq_ = 0;
     std::string dev_;
     EventLog*   evlog_ = nullptr;
     int  fd_ = -1;

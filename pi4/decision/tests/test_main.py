@@ -90,6 +90,22 @@ def test_nav_resets_arrived():
     dm.close()
 
 
+def test_motion_feedback():
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_host="127.0.0.1", cmd_port=1)
+    dm.handle_status_line("motion_feedback 1")
+    dm.engine.state = State.PICK_ROUGH
+    dm.handle_status_line("grasp_found 1")
+    first = dm.tick_and_send(1.0)
+    check("抓回进入等待", first == ["pick 1.000 0"] and dm.build_snapshot(1.).motion_busy)
+    dm.handle_status_line("action_done 0.500")
+    dm.handle_status_line("grasp_found 1")
+    check("旧回执和定时不能跳过动作", not dm.tick_and_send(10.))
+    dm.handle_status_line("action_done 1.000")
+    dm.handle_status_line("grasp_found 1")
+    check("对应回执后继续", dm.tick_and_send(10.1) == ["pick 10.100 1"])
+    dm.close()
+
+
 def test_e2e_demo():
     """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。
 
@@ -147,6 +163,7 @@ def main():
     test_fmt_cmd()
     test_snapshot_mapping()
     test_nav_resets_arrived()
+    test_motion_feedback()
     test_e2e_demo()
     print("")
     if FAIL:
