@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 # motion —— 运动解算 C++ 模块（Issue #42，2026-12-09 由 "Path Planning"/vision 改名：
 # 视觉算法在 Python 侧 pi4/vision/detect，本模块只做目标位姿→四轮速度/舵机角度、
 # 协议与 F407 链路；观测消费（obs_node/servo）是从视觉接收数据的接缝）
-project(motion C CXX)
+project(motion CXX)
 
 # 移植纪律：只写 C++17（基线 Ubuntu 24.04 / GCC 13；旧 22.04 / GCC 11 也支持）
 set(CMAKE_CXX_STANDARD 17)
@@ -117,15 +117,22 @@ set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd m
 # v2 仿真专用，入口为 pi4/sim/sim_main.py --demo
 add_executable(sim_nav_v2 sim/nav_v2.cpp)
 set(F407_CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../407/Core")
-add_library(sim_f407_core SHARED sim/f407_host.c
-    ${F407_CORE}/wire.c ${F407_CORE}/safety.c
-    ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
-target_include_directories(sim_f407_core PRIVATE ${F407_CORE})
-target_compile_options(sim_f407_core PRIVATE -Wall -Wextra -fwrapv)
+# Pi 运动库可独立部署。只有完整仓库的整场模拟器依赖 MCU 源码和 C 编译器。
+if(IS_DIRECTORY "${F407_CORE}")
+    enable_language(C)
+    add_library(sim_f407_core SHARED sim/f407_host.c
+        ${F407_CORE}/wire.c ${F407_CORE}/safety.c
+        ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
+    target_include_directories(sim_f407_core PRIVATE ${F407_CORE})
+    target_compile_options(sim_f407_core PRIVATE -Wall -Wextra -fwrapv)
+    add_dependencies(sim_nav_v2 sim_f407_core)
+else()
+    message(STATUS "407/Core absent: building standalone motion without native 407 simulation")
+endif()
 add_executable(sim_replay_v2 sim/replay_v2.cpp)
 target_link_libraries(sim_replay_v2 PRIVATE motion_core)
 target_compile_options(sim_replay_v2 PRIVATE -Wall -Wextra)
-add_dependencies(sim_nav_v2 sim_f407_core sim_replay_v2)
+add_dependencies(sim_nav_v2 sim_replay_v2)
 target_link_libraries(sim_nav_v2 PRIVATE motion_core)
 target_compile_options(sim_nav_v2 PRIVATE -Wall -Wextra)
 
