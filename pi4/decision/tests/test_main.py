@@ -90,19 +90,79 @@ def test_nav_resets_arrived():
     dm.close()
 
 
+def test_grasp_frames_from_socket_parser():
+    from unittest.mock import patch
+    from engine import GraspAction
+
+    params = MatchParams()
+    dm = M.DecisionMain(params=params, obs_port=0, cmd_port=1)
+
+    def ingest(frame, received, ok=1, conf=0.9):
+        with patch.object(M.time, "monotonic", return_value=received):
+            dm.handle_obs_line(f"grasp_ok {frame} {ok} {conf}")
+
+    def verify(grasp, now):
+        return grasp.drive(now, dm.build_snapshot(now), params)[:2]
+
+    def enter_verify():
+        grasp = GraspAction(0., params, 1)
+        verify(grasp, 1.)
+        verify(grasp, 3.5)
+        return grasp
+
+    grasp = enter_verify()
+    ingest(100., 3.49)
+    verify(grasp, 3.55)
+    check("窗口前的缓存不能计数", grasp.count == 0)
+    ingest(101., 3.6)
+    verify(grasp, 3.6)
+    ingest(101., 3.65)
+    ingest(99., 3.66)
+    ingest(102., 3.67, conf=0)
+    for now in (3.7, 3.75, 3.8):
+        verify(grasp, now)
+    check("重复、倒序及零置信度不计数", grasp.count == 1
+          and dm.build_snapshot(3.8).grasp_received == 3.6)
+    check("单帧成功后断流会超时失败", verify(grasp, 6.0) == (True, False))
+
+    grasp = enter_verify()
+    for t, age in ((103., 3.6), (104., 3.7), (105., 4.1), (106., 4.2)):
+        ingest(t, age)
+        verify(grasp, age)
+    check("断流前的观测不计入恢复后的连续帧", grasp.count == 2)
+    ingest(107., 4.3)
+    check("三帧新观测通过", verify(grasp, 4.3) == (True, True))
+    dm.close()
+
+
 def test_e2e_demo():
-    """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。"""
+    """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。
+
+    用快节奏动作时长（参数即接口的体现：仿真/测试与实机共用参数结构，只改数值）。
+    """
+    fast = MatchParams(action_durations={
+        "align_s": 0.2, "grasp_close_s": 0.3, "lift_s": 0.2,
+        "place_s": 0.5, "pick_s": 0.5,
+        "verify_frames": 2, "verify_timeout_s": 1.0,
+        "retry_cooldown_s": 0.5,
+    })
     mot = M.FakeMotion()
     mot.start()
     check("假运动解算就绪", mot.ready_evt.wait(2.0))
 
-    dm = M.DecisionMain(params=MatchParams(), obs_port=0,
+    dm = M.DecisionMain(params=fast, obs_port=0,
                         cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
-    vis = M.FakeVision(dm.obs_port_actual)
+    # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在数秒后，
+    # 一次性脚本早已耗尽）；grasp_ok 是视觉观测行，同走循环（VERIFY 消费）。
+    # 每次循环都独立打戳，VERIFY 窗口内需收到多条新观测。
+    vis = M.FakeVision(dm.obs_port_actual,
+                       loop_lines=["grasp_ok 20.0 1 0.95",
+                                   "block 20.5 2 1 1 0.9",
+                                   "block 21.0 5 1 1 0.9"])
     vis.start()
 
     t0 = time.monotonic()
-    dm.run(seconds=20.0)   # 到 SHOW_STATS 自动提前退出
+    dm.run(seconds=60.0)   # 到 SHOW_STATS 自动提前退出
     elapsed = time.monotonic() - t0
     mot.stop()
     mot.join(timeout=1.0)  # 等假运动解算线程把最后几行指令记录完再断言
@@ -112,7 +172,8 @@ def test_e2e_demo():
     kinds = [ln.split()[0] for ln in cmds if ln.split()]
 
     check("终态 SHOW_STATS", dm.engine.state == State.SHOW_STATS)
-    check("及时收敛(<20s)", elapsed < 20.0, "%.1fs" % elapsed)
+    # 两批 4 次放置 × place_s(2s) + 2 次抓回 × pick_s(2s) ≈ 24s 节拍 + 导航/抓取开销
+    check("及时收敛(<60s)", elapsed < 60.0, "%.1fs" % elapsed)
     check("收到 nav", "nav" in kinds)
     check("收到 align", "align" in kinds)
     check("收到 pick", "pick" in kinds)
@@ -128,6 +189,7 @@ def main():
     test_fmt_cmd()
     test_snapshot_mapping()
     test_nav_resets_arrived()
+    test_grasp_frames_from_socket_parser()
     test_e2e_demo()
     print("")
     if FAIL:

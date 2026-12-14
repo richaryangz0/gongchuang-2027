@@ -65,6 +65,7 @@ class DecisionMain:
         self.cmd_host, self.cmd_port = cmd_host, cmd_port
         self.period = 1.0 / max(hz, 0.1)
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
+        self.grasp_received = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -88,6 +89,11 @@ class DecisionMain:
         """观测行 → latest 表（按 kind 存最新值）。坏行静默丢弃。"""
         kind, t, fields = observations.parse_obs_line(line)
         if kind is not None:
+            if kind == "grasp_ok":
+                previous = self.latest.get(kind)
+                if fields["conf"] <= 0 or (previous is not None and t <= previous[0]):
+                    return
+                self.grasp_received = time.monotonic()
             self.latest[kind] = (t, fields)
 
     def handle_status_line(self, line):
@@ -123,6 +129,11 @@ class DecisionMain:
             # 只把确定的方向喂引擎；na（从未判出）不当作方向（PR #38 格式）
             d = tt[1]["dir"]
             s.turntable_direction = d if d in ("cw", "ccw") else None
+        gok = self.latest.get("grasp_ok")
+        if gok:
+            s.grasp_ok = bool(gok[1]["ok"])
+            s.grasp_stamp = gok[0]
+            s.grasp_received = self.grasp_received
         s.pose_arrived = self.status["arrived"]
         s.f407_state = self.status["f407"]
         s.start_signal = self.status["start"]
@@ -240,7 +251,9 @@ class DecisionMain:
                         for line in lines:
                             self.handle_obs_line(line)
                     else:
-                        # 视觉断开：允许重新 accept（latest 里的电平保持）
+                        # 新连接可以重置发送时钟。清掉上一连接的抓取校验。
+                        self.latest.pop("grasp_ok", None)
+                        self.grasp_received = None
                         try:
                             s.close()
                         except OSError:
@@ -306,12 +319,16 @@ DEMO_OBS_SCRIPT = [
 
 
 class FakeVision(threading.Thread):
-    """假视觉：按脚本时序把观测行发到 main 的观测端口。"""
+    """假视觉：按脚本时序把观测行发到 main 的观测端口。
 
-    def __init__(self, port, script=None):
+    loop_lines 非空时，脚本播完后按模拟帧节拍循环，用当拍时钟给观测行打戳。
+    """
+
+    def __init__(self, port, script=None, loop_lines=None):
         super().__init__(daemon=True)
         self.port = port
         self.script = script if script is not None else DEMO_OBS_SCRIPT
+        self.loop_lines = loop_lines or []
 
     def run(self):
         time.sleep(0.15)   # 等 main 起来
@@ -326,14 +343,26 @@ class FakeVision(threading.Thread):
             if wait > 0:
                 time.sleep(wait)
             s.sendall((line + "\n").encode("utf-8"))
-        s.close()
+        i = 0
+        try:
+            while self.loop_lines:
+                time.sleep(0.08)
+                kind, _, raw = self.loop_lines[i % len(self.loop_lines)].split(maxsplit=2)
+                s.sendall(f"{kind} {time.monotonic():.6f} {raw}\n".encode("utf-8"))
+                i += 1
+        except OSError:
+            pass
+        finally:
+            s.close()
 
 
 class FakeMotion(threading.Thread):
     """假运动解算：收指令行记录，并按节奏回发状态行（--demo 与 E2E 测试共用）。
 
     节奏：连接后先发 f407 READY + start；之后每 0.35s 发 arrived 1（导航推进）、
-    每 0.5s 发 grasp_found 1（抓取推进）。均为占位语义，见模块 docstring。
+    每 0.7s 发 grasp_found 1（抓取推进）。抓取校验 grasp_ok 是视觉观测行，
+    由 FakeVision 的 loop_lines 提供（走观测通道），不在本线程发。
+    均为占位语义，见模块 docstring。
     """
 
     def __init__(self):
@@ -364,7 +393,7 @@ class FakeMotion(threading.Thread):
                     conn.sendall(b"arrived 1\n")
                     self.stop_evt.wait(0.35)
                     conn.sendall(b"grasp_found 1\n")
-                    self.stop_evt.wait(0.15)
+                    self.stop_evt.wait(0.35)
             except OSError:
                 pass
 
