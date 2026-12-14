@@ -286,6 +286,74 @@ def match_inputs(c, seconds):
     return result
 
 
+def encoders(c, seconds, window=0.5):
+    """Read-only ENCODER 0x14 monitor: never transmits, prints per-window deltas.
+
+    用于装轮后的手转验证：tot/z 应随转动变化，enc_seq 无缺口，ts_us 单调递增。
+    """
+    state = {'n': 0, 'gaps': 0, 'ts0': None, 'ts_wrap': 0, 'last': None,
+             'win_n': 0, 'win_dtot': [0, 0], 'win_dz': [0, 0], 'moved': False}
+
+    def observe(kind, _seq, payload):
+        if kind != ENCODER or len(payload) != 24:
+            return
+        ts, tot1, tot2, z1, z2, seq, reserved = struct.unpack('<IiiIIHH', payload)
+        if reserved:
+            raise RuntimeError('ENCODER reserved field must be 0')
+        if state['ts0'] is None:
+            state['ts0'] = ts
+        elif ts < state['last'][0]:  # u32 ts_us 约 71.6 分钟回绕
+            state['ts_wrap'] += 1
+        if state['last'] is not None:
+            advance = (seq - state['last'][5]) & 0xffff
+            if 1 < advance < 0x8000:
+                state['gaps'] += advance - 1
+        state['n'] += 1
+        state['win_n'] += 1
+        cur = (ts, tot1, tot2, z1, z2, seq)
+        if state['last'] is not None:
+            state['win_dtot'][0] += tot1 - state['last'][1]
+            state['win_dtot'][1] += tot2 - state['last'][2]
+            state['win_dz'][0] += z1 - state['last'][3]
+            state['win_dz'][1] += z2 - state['last'][4]
+            if any(state['win_dtot']) or any(state['win_dz']):
+                state['moved'] = True
+        state['last'] = cur
+
+    end = time.monotonic() + seconds
+    next_print = time.monotonic()
+    while time.monotonic() < end:
+        c.poll(observe)
+        now = time.monotonic()
+        if now >= next_print:
+            next_print += window
+            last = state['last']
+            if last is None:
+                print(f'[{time.strftime("%H:%M:%S")}] 尚未收到 ENCODER 帧', flush=True)
+                continue
+            moving = any(state['win_dtot']) or any(state['win_dz'])
+            mark = '  <-- 在转' if moving else ''
+            print(f"tot1={last[1]:>8d} (Δ{state['win_dtot'][0]:>6d})  "
+                  f"tot2={last[2]:>8d} (Δ{state['win_dtot'][1]:>6d})  "
+                  f"z1={last[3]} (Δ{state['win_dz'][0]})  z2={last[4]} (Δ{state['win_dz'][1]})  "
+                  f"seq={last[5]} 帧/窗={state['win_n']}{mark}", flush=True)
+            state['win_n'] = 0
+            state['win_dtot'] = [0, 0]
+            state['win_dz'] = [0, 0]
+    last = state['last']
+    if last is None:
+        print(json.dumps(dict(result='NO_DATA', hint='检查 COM 口与固件'), ensure_ascii=False))
+        return False
+    span_s = (last[0] - state['ts0']) / 1e6 if state['ts0'] is not None else 0
+    result = dict(result='OK', frames=state['n'], seq_gaps=state['gaps'],
+                  ts_wraps=state['ts_wrap'], span_s=round(span_s, 3),
+                  final=dict(ts_us=last[0], tot=(last[1], last[2]),
+                             z=(last[3], last[4]), seq=last[5]),
+                  moved=state['moved'])
+    print(json.dumps(result, ensure_ascii=False))
+    return not state['gaps']
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group(required=True)
@@ -294,6 +362,7 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--bench-test', action='store_true', help='logical arm with zero commands, CAP_BENCH firmware only')
     mode.add_argument('--match-inputs', action='store_true', help='test HELLO/DISARM, encoders, IMU and display, without ARM')
+    mode.add_argument('--encoders', action='store_true', help='read-only ENCODER 0x14 monitor, never transmits')
     ap.add_argument('--seconds', type=float, default=5.0, help='monitor duration or display hold per page')
     args = ap.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
@@ -307,6 +376,9 @@ def main():
             bench_test(c)
         elif args.match_inputs:
             if not match_inputs(c, args.seconds):
+                raise SystemExit(1)
+        elif args.encoders:
+            if not encoders(c, args.seconds):
                 raise SystemExit(1)
         else:
             end = time.monotonic() + args.seconds
