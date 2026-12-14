@@ -104,6 +104,30 @@ class MatchTests(unittest.TestCase):
                 self.assertEqual(obs.measure, not miss)
                 self.assertEqual(len(self.world.raw), 3 if miss else 2)
 
+    def test_late_close_cannot_relearn_next_block_during_lift(self):
+        # 复现第二块空抓后，下一块转进夹爪相机并长时间停留的情形。
+        self.pose(3., jaw_deg=OPEN, **inverse(*RAW))
+        for n in range(5):
+            base = self.vision.read("baseline", "raw", 3.+n*.1)
+        self.assertTrue(base.measure)
+        self.pose(4.3, jaw_deg=0.)  # 停顿在 4 s 结束，合拢时物块已离开
+        self.assertIsNone(self.world.held)
+        for i in range(35):
+            stamp = 4.7+i*.1
+            self.pose(stamp, lift_mm=145.)
+            obs = self.vision.read("verify", "raw", stamp)
+            if i >= self.vision.grip.miss_tol:
+                self.assertIs(obs.measure, False)
+        self.assertNotEqual(obs.color, self.vision.grip_color)
+        self.assertNotEqual(obs.color, 0)
+        self.assertIsNone(self.vision.grip.baseline)
+        # 下一次夹持仍可以重新建基线。
+        self.pose(8., jaw_deg=OPEN, **inverse(*RAW))
+        for i in range(5):
+            base = self.vision.read("baseline", "raw", 8.+i*.1)
+        self.assertTrue(base.measure)
+        self.assertEqual(self.vision.grip_color, obs.color)
+
     def test_near_color_and_ring_from_pixels(self):
         self.pose(**above(RAW), jaw_deg=OPEN)
         for n in range(4):

@@ -34,6 +34,39 @@ class Observation:
     preview: bytes = b""
 
 
+class LiftCheck:
+    """一次抬升的校验结果。输入是带采集时间的测量，不依赖仿真或传输方式。
+
+    前三帧确认趋势，从第 3 帧开始逐帧发给决策，第 6 帧起允许机构交接。
+    决策锁存结论后若再出现反证，禁止机构自行翻转结果。
+    """
+    def __init__(self, stale_s=.3):
+        self.stale_s = stale_s
+        self.reset()
+
+    def reset(self):
+        self.stamp = None
+        self.value = None
+        self.count = 0
+
+    def update(self, stamp, measurement):
+        """返回 (可转发当前帧, 可结束校验)。重复和倒序图像均不计票。"""
+        if self.stamp is not None:
+            if stamp <= self.stamp:
+                return False, False
+            stale = stamp - self.stamp > self.stale_s
+            if self.count >= 3:
+                if stale or (measurement is not None and measurement != self.value):
+                    raise RuntimeError("夹持校验结论中断或矛盾，停止后盘交接")
+            elif stale or measurement != self.value:
+                self.reset()
+        if measurement is None:
+            return False, False
+        self.stamp, self.value = stamp, measurement
+        self.count += 1
+        return self.count >= 3, self.count >= 6
+
+
 class WorkcellVision:
     """top / rear 可以直接接 camera.open_cap 的返回值。去畸变后按焦距换算。"""
 
@@ -118,7 +151,10 @@ class WorkcellVision:
         t = result.stamp
         if mode in ("baseline", "verify"):
             focus = (frame.shape[1]/2., frame.shape[0]/2.)
-            ok, confidence = self.grip.update(t, candidates, focus=focus)
+            # 抬升校验只跟踪本次夹持前建立的基线。断轨后 tracker 会清基线，
+            # 继续按缺失帧处理，不能在 verify 阶段拿下一块重新学习尺寸。
+            tracked = [] if mode == "verify" and self.grip.baseline is None else candidates
+            ok, confidence = self.grip.update(t, tracked, focus=focus)
             if mode == "baseline" and self.grip.baseline is not None:
                 result.measure = self.grip.baseline
             if mode == "verify" and ok is not None:

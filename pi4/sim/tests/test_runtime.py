@@ -216,6 +216,38 @@ class RuntimeTests(unittest.TestCase):
         for start in (0, 234):
             self.assertEqual(len({im[start:start+234].tobytes() for im in images}), len(sent))
 
+    def test_grasp_votes_agree_before_transfer(self):
+        args = SimpleNamespace(task_code=G.TASK, top_focal=TOP_FOCAL, rear_focal=REAR_FOCAL,
+                               viewer_port=0, capture_dir=None, seed=1, recorder=None)
+        sent = []
+        vision = VisionNode(args, SimpleNamespace(sendall=sent.append), None, None)
+        vision.vision.grip_color = 5
+
+        def frame(stamp, value):
+            result = SimpleNamespace(mode="verify", measure=value, stamp=stamp,
+                                     lines=[f"grasp_ok {stamp} {int(value)} 0.9"])
+            return vision.deliver(result, "raw")
+
+        for i, value in enumerate([True, True, False, False, False, False, False]):
+            self.assertIsNone(frame(i*.1, value))
+        self.assertIsNone(frame(6*.1, False))  # 同一帧重送不能凑够 6 票
+        self.assertIsNone(frame(.1, True))      # 迟到的反向帧不覆盖当前结论
+        self.assertIs(frame(.7, False), False)
+        self.assertEqual(vision.missed_color, 5)
+        self.assertEqual(len(sent), 4)
+        self.assertTrue(all(b" 0 0.9" in line for line in sent))
+        with self.assertRaisesRegex(RuntimeError, "停止后盘交接"):
+            frame(.8, True)
+        vision.lift.reset()
+        sent.clear()
+        for stamp in (1., 1.1, 1.6, 1.7):
+            self.assertIsNone(frame(stamp, True))
+        self.assertEqual(sent, [])  # 采集断流后重新积累
+        self.assertIsNone(frame(1.8, True))
+        self.assertEqual(len(sent), 1)
+        with self.assertRaisesRegex(RuntimeError, "停止后盘交接"):
+            frame(2.2, True)
+
     def test_competition_time_does_not_follow_preview_or_axis_speed(self):
         clock = MatchClock()
         scene = make_sim(None).snapshot()

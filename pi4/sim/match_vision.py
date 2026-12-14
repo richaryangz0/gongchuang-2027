@@ -1,6 +1,6 @@
 """异步双摄像头节点。单个在途帧，避免检测积压挤占串口时钟。"""
 from cameras import SyntheticCapture
-from workcell import WorkcellVision, preview_pair
+from workcell import LiftCheck, WorkcellVision, preview_pair
 import random
 
 
@@ -19,7 +19,7 @@ class VisionNode:
         self.max_gap = 0.
         self.rng = random.Random(args.seed)
         self.recorder = args.recorder
-        self.votes = []
+        self.lift = LiftCheck()
         self.next_image = 0.
         self.saved = set()
         self.missed_color = None
@@ -79,12 +79,14 @@ class VisionNode:
                       and stamp >= self.next_detection and self.detecting is None)
             if detect:
                 self.detecting = worker.submit(self.detect, top, rear, tag, site, stamp)
-                self.next_detection = stamp + .075
+                # 原料只停 4 s。定位与夹持前测量用每个可用新帧，仍最多一个检测在途。
+                urgent = site == "raw" and tag.partition(":")[0] in ("near", "block", "baseline")
+                self.next_detection = stamp + (0. if urgent else .075)
             if self.recorder:
                 self.recorder.pair(stamp, tag if detect else "", site, top_jpg, rear_jpg, scene=snap)
         if not self.acquiring and now >= self.next_image and (mode or self.args.viewer_port
                                                                or self.recorder):
-            self.next_image = now + (.05 if self.args.viewer_port else .08)
+            self.next_image = now + .05  # 开关窗口不改变相机采样周期
             if self.rng.random() < self.args.camera_drop:
                 self.dropped += 1
             else:
@@ -102,19 +104,19 @@ class VisionNode:
             self.saved.add(mode)
             name = mode.replace(":", "-")
             (self.args.capture_dir / f"{name}.jpg").write_bytes(result.preview)
+        if mode == "verify":
+            publish, complete = self.lift.update(result.stamp, measurement)
+            if not publish:
+                return None
+        else:
+            self.lift.reset()
         if mode in ("qr", "ring", "stack", "verify", "near") and result.lines:
             self.obs.sendall(("\n".join(result.lines) + "\n").encode("ascii"))
         if mode == "near":
             self.cmd.sendall(f"grasp_found {int(measurement is not None)}\n".encode("ascii"))
         if mode == "verify":
-            if measurement is None or (self.votes and measurement != self.votes[-1]):
-                self.votes.clear()
-            if measurement is not None:
-                self.votes.append(measurement)
-            if len(self.votes) < 6:
+            if not complete:
                 return None
             if not measurement:
                 self.missed_color = self.vision.grip_color
-        else:
-            self.votes.clear()
         return measurement
