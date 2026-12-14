@@ -45,4 +45,5 @@ action_durations:
   pick_s: 2.0          # 粗加工区抓回单块整段
   verify_frames: 3     # 抓取校验连续帧数（grasp_ok 连续 N 帧一致才采信）
   verify_timeout_s: 2.5  # 校验窗口超时：超时未结论 → 保守判失败（重抓安全）
+  verify_stale_s: 0.3    # 决策端收包的最大观测年龄与相邻帧间隔（秒，装车按实测回填）
   retry_cooldown_s: 2.0  # 抓取失败后的重抓冷却（保持夹爪位置持续判定由视觉做）

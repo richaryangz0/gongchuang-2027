@@ -41,6 +41,8 @@ class Snapshot:
     grasp_found: bool = None              # 去推算位置后视觉是否确认目标物块在（占位）
     grasp_ok: bool = None                 # grasp_ok 行：抓取校验结论（True=抓到；
                                           # None=窗口内未报告；连续 W 帧才采信）
+    grasp_stamp: float = None             # 发送端单调秒，只用于同源去重和排序
+    grasp_received: float = None          # 决策进程收包单调秒，用于本地时间窗口
     ring_idx: int = None                  # ring 行：当前对准环号（放置用，占位）
 
     # ---- 运动解算 ----
@@ -106,6 +108,9 @@ class GraspAction:
         self.last = None                       # 窗口内最近一次 grasp_ok
         self.count = 0                         # 连续一致帧数
         self.deadline = None                   # VERIFY 超时（秒，Snapshot.now 口径）
+        self.verify_start = None
+        self.last_stamp = None
+        self.last_received = None
 
     def drive(self, now, snap, params):
         """推进一格。返回 (done, passed, cmd)；done=False 时 cmd 为 None。
@@ -122,21 +127,31 @@ class GraspAction:
             if now < self.until:
                 return False, None, None
             self.phase = self.VERIFY
+            self.verify_start = now
             self.deadline = now + params.duration("verify_timeout_s", 2.5)
             self.last = None
             self.count = 0
             return False, None, None
         # VERIFY
+        if now >= self.deadline:
+            return True, False, None
         v = snap.grasp_ok
-        if v is not None:
+        stamp, received = snap.grasp_stamp, snap.grasp_received
+        fresh_s = params.duration("verify_stale_s", 0.3)
+        if (v is not None and stamp is not None and received is not None
+                and self.verify_start <= received <= now
+                and now - received <= fresh_s
+                and (self.last_stamp is None or stamp > self.last_stamp)):
+            # 两端单调时钟的零点可以不同。只用决策进程收包时钟检查连续性。
+            if self.last_received is not None and received - self.last_received > fresh_s:
+                self.last, self.count = None, 0
+            self.last_stamp, self.last_received = stamp, received
             if v == self.last:
                 self.count += 1
             else:
                 self.last, self.count = v, 1
             if self.count >= self.verify_frames:
                 return True, bool(v), None
-        if now >= self.deadline:
-            return True, False, None   # 超时未结论 → 保守判失败（重抓安全）
         return False, None, None
 
 

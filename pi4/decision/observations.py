@@ -89,7 +89,7 @@ def parse_obs_line(line):
     for name, raw in zip(names, parts[2:]):
         if name in ("text", "what", "station", "dir"):
             fields[name] = raw                       # 文本字段原样保留
-        elif name in ("color", "idx", "id", "rot"):
+        elif name in ("color", "idx", "id", "rot", "ok"):
             # 整数字段：必须是整数，且不能是 1.5 这种伪装整数
             try:
                 iv = int(raw)

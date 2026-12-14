@@ -90,6 +90,51 @@ def test_nav_resets_arrived():
     dm.close()
 
 
+def test_grasp_frames_from_socket_parser():
+    from unittest.mock import patch
+    from engine import GraspAction
+
+    params = MatchParams()
+    dm = M.DecisionMain(params=params, obs_port=0, cmd_port=1)
+
+    def ingest(frame, received, ok=1, conf=0.9):
+        with patch.object(M.time, "monotonic", return_value=received):
+            dm.handle_obs_line(f"grasp_ok {frame} {ok} {conf}")
+
+    def verify(grasp, now):
+        return grasp.drive(now, dm.build_snapshot(now), params)[:2]
+
+    def enter_verify():
+        grasp = GraspAction(0., params, 1)
+        verify(grasp, 1.)
+        verify(grasp, 3.5)
+        return grasp
+
+    grasp = enter_verify()
+    ingest(100., 3.49)
+    verify(grasp, 3.55)
+    check("窗口前的缓存不能计数", grasp.count == 0)
+    ingest(101., 3.6)
+    verify(grasp, 3.6)
+    ingest(101., 3.65)
+    ingest(99., 3.66)
+    ingest(102., 3.67, conf=0)
+    for now in (3.7, 3.75, 3.8):
+        verify(grasp, now)
+    check("重复、倒序及零置信度不计数", grasp.count == 1
+          and dm.build_snapshot(3.8).grasp_received == 3.6)
+    check("单帧成功后断流会超时失败", verify(grasp, 6.0) == (True, False))
+
+    grasp = enter_verify()
+    for t, age in ((103., 3.6), (104., 3.7), (105., 4.1), (106., 4.2)):
+        ingest(t, age)
+        verify(grasp, age)
+    check("断流前的观测不计入恢复后的连续帧", grasp.count == 2)
+    ingest(107., 4.3)
+    check("三帧新观测通过", verify(grasp, 4.3) == (True, True))
+    dm.close()
+
+
 def test_e2e_demo():
     """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。
 
@@ -109,7 +154,7 @@ def test_e2e_demo():
                         cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
     # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在数秒后，
     # 一次性脚本早已耗尽）；grasp_ok 是视觉观测行，同走循环（VERIFY 消费）。
-    # 循环顺序把 grasp_ok 放首位，保证 VERIFY 窗口 1s 内能拿到 2 帧一致结论。
+    # 每次循环都独立打戳，VERIFY 窗口内需收到多条新观测。
     vis = M.FakeVision(dm.obs_port_actual,
                        loop_lines=["grasp_ok 20.0 1 0.95",
                                    "block 20.5 2 1 1 0.9",
@@ -144,6 +189,7 @@ def main():
     test_fmt_cmd()
     test_snapshot_mapping()
     test_nav_resets_arrived()
+    test_grasp_frames_from_socket_parser()
     test_e2e_demo()
     print("")
     if FAIL:

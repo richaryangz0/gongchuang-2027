@@ -65,6 +65,7 @@ class DecisionMain:
         self.cmd_host, self.cmd_port = cmd_host, cmd_port
         self.period = 1.0 / max(hz, 0.1)
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
+        self.grasp_received = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -88,6 +89,11 @@ class DecisionMain:
         """观测行 → latest 表（按 kind 存最新值）。坏行静默丢弃。"""
         kind, t, fields = observations.parse_obs_line(line)
         if kind is not None:
+            if kind == "grasp_ok":
+                previous = self.latest.get(kind)
+                if fields["conf"] <= 0 or (previous is not None and t <= previous[0]):
+                    return
+                self.grasp_received = time.monotonic()
             self.latest[kind] = (t, fields)
 
     def handle_status_line(self, line):
@@ -126,6 +132,8 @@ class DecisionMain:
         gok = self.latest.get("grasp_ok")
         if gok:
             s.grasp_ok = bool(gok[1]["ok"])
+            s.grasp_stamp = gok[0]
+            s.grasp_received = self.grasp_received
         s.pose_arrived = self.status["arrived"]
         s.f407_state = self.status["f407"]
         s.start_signal = self.status["start"]
@@ -243,7 +251,9 @@ class DecisionMain:
                         for line in lines:
                             self.handle_obs_line(line)
                     else:
-                        # 视觉断开：允许重新 accept（latest 里的电平保持）
+                        # 新连接可以重置发送时钟。清掉上一连接的抓取校验。
+                        self.latest.pop("grasp_ok", None)
+                        self.grasp_received = None
                         try:
                             s.close()
                         except OSError:
@@ -311,9 +321,7 @@ DEMO_OBS_SCRIPT = [
 class FakeVision(threading.Thread):
     """假视觉：按脚本时序把观测行发到 main 的观测端口。
 
-    loop_lines 非空时：脚本播完后按 1s 间隔**交替**循环发送这些行（电平语义 +
-    决策层同色去重，幂等）。用途：时长驱动后流程节奏变慢（Issue #62），batch2
-    的抓取观测不能靠一次性脚本定时，改由循环供给直到流程推进到它。
+    loop_lines 非空时，脚本播完后按模拟帧节拍循环，用当拍时钟给观测行打戳。
     """
 
     def __init__(self, port, script=None, loop_lines=None):
@@ -336,11 +344,16 @@ class FakeVision(threading.Thread):
                 time.sleep(wait)
             s.sendall((line + "\n").encode("utf-8"))
         i = 0
-        while self.loop_lines:
-            time.sleep(1.0)
-            s.sendall((self.loop_lines[i % len(self.loop_lines)] + "\n")
-                      .encode("utf-8"))
-            i += 1
+        try:
+            while self.loop_lines:
+                time.sleep(0.08)
+                kind, _, raw = self.loop_lines[i % len(self.loop_lines)].split(maxsplit=2)
+                s.sendall(f"{kind} {time.monotonic():.6f} {raw}\n".encode("utf-8"))
+                i += 1
+        except OSError:
+            pass
+        finally:
+            s.close()
 
 
 class FakeMotion(threading.Thread):
