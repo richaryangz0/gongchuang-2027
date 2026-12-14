@@ -1,6 +1,7 @@
 """虚拟场地。物体归属只由夹指位置、开度与支撑面接触改变。"""
 from dataclasses import dataclass
 import math
+import re
 
 import geometry as G
 from rig import forward
@@ -72,8 +73,23 @@ MARKERS = [((x, y), (225., 225.)) for x in (-425., 425.) for y in (-425., 425.)]
 MARKERS += [(G.FIELD_STORAGE_CENTER, (75., 290.)), (G.FIELD_ROUGH_CENTER, (290., 75.))]
 
 
+def validate_scene(task, order):
+    """赛题场景与决策解析相互独立。order 是每批三个槽的取料序号。"""
+    if not re.fullmatch(r"[1-6]{3}\+[1-3]{3}\+[1-6]{3}\+[1-3]{3}", task):
+        raise ValueError("任务码需要两组颜色和两组环号")
+    first, rough1, second, rough2 = task.split("+")
+    if len(set(first)) != 3 or set(first) != set(second):
+        raise ValueError("两批需使用相同的三种不同颜色")
+    slots = order.split("+")
+    if len(slots) != 2 or any(sorted(row) != list("123") for row in [rough1, rough2, *slots]):
+        raise ValueError("两批环号和摆盘顺序均须为 123 的排列")
+
+
 class World:
-    def __init__(self, sim, fail_first=False, clockwise=False):
+    def __init__(self, sim, fail_first=False, clockwise=False, task=G.TASK, order="123+123"):
+        validate_scene(task, order)
+        self.task = task
+        self.order = order.split("+")
         self.sim = sim
         self.station = "home"
         self.batch = -1
@@ -93,7 +109,7 @@ class World:
         self.min_gap = math.inf
         self.events = []
         self.colors, self.rings = [], []
-        groups = G.TASK.split("+")
+        groups = task.split("+")
         for i in (0, 2):
             self.colors.append(tuple(map(int, groups[i])))
             self.rings.append(tuple(map(int, groups[i+1])))
@@ -103,8 +119,9 @@ class World:
         if self.raw or self.batch >= 1:
             raise RuntimeError("原料盘批次错误")
         self.batch += 1
-        self.raw = {i: Block(self.batch, i, color)
-                    for i, color in enumerate(self.colors[self.batch])}
+        for position, number in enumerate(self.order[self.batch]):
+            slot = int(number)-1
+            self.raw[position] = Block(self.batch, slot, self.colors[self.batch][slot])
 
     def depart(self):
         if self.held:
@@ -255,4 +272,4 @@ class World:
                 or self.picked != 6 or len(self.events) != 48
                 or any(len(stack) != 2 for stack in self.temp.values())):
             raise RuntimeError("比赛结束时物块流转或工位未完成")
-        return [G.TASK, self.picked, sum(map(len, self.temp.values()))]
+        return [self.task, self.picked, sum(map(len, self.temp.values()))]

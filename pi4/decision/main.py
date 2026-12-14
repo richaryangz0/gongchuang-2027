@@ -27,6 +27,8 @@ Snapshot 打包。到达 SHOW_STATS 终态自动退出。
     python3 main.py --demo --seconds 12
 """
 import argparse
+from dataclasses import asdict
+import json
 import select
 import socket
 import sys
@@ -68,6 +70,7 @@ class DecisionMain:
         self.grasp_received = None
         self.motion_feedback = False
         self.pending_action = None
+        self.trace = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -153,7 +156,8 @@ class DecisionMain:
 
     def tick_and_send(self, now, on_command=None):
         """打一拍：Snapshot → engine.tick → 指令行发出。返回发出的行列表。"""
-        cmds = self.engine.tick(self.build_snapshot(now))
+        snapshot = self.build_snapshot(now)
+        cmds = self.engine.tick(snapshot)
         lines = []
         for c in cmds:
             line = C.fmt_cmd(c, now)
@@ -174,6 +178,8 @@ class DecisionMain:
                 for name in ("block", "ring", "turntable", "grasp_ok"):
                     self.latest.pop(name, None)
         self.status["grasp_found"] = None
+        if self.trace is not None:
+            print(json.dumps([asdict(snapshot), lines]), file=self.trace)
         return lines
 
     # ---------------------------------------------------- socket
@@ -463,6 +469,7 @@ def main():
                     help="观测监听端口（视觉连这里）")
     ap.add_argument("--obs-host", default="0.0.0.0", help="观测监听地址")
     ap.add_argument("--params", default=match_params.DEFAULT_YAML, help="比赛参数文件")
+    ap.add_argument("--trace", help="记录决策输入与输出供离线复算，不覆盖旧文件")
     ap.add_argument("--cmd-host", default="127.0.0.1", help="运动解算地址")
     ap.add_argument("--cmd-port", type=int, default=7000, help="运动解算指令端口")
     ap.add_argument("--hz", type=float, default=20.0, help="tick 频率")
@@ -482,7 +489,11 @@ def main():
         print(dm.obs_port_actual, flush=True)
     print("[decision] obs 监听 %d，cmd -> %s:%d"
           % (dm.obs_port_actual, args.cmd_host, args.cmd_port), file=sys.stderr)
-    dm.run(args.seconds)
+    if args.trace:
+        with open(args.trace, "x", encoding="utf-8", buffering=1) as dm.trace:
+            dm.run(args.seconds)
+    else:
+        dm.run(args.seconds)
     return 0
 
 

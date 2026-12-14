@@ -1,0 +1,116 @@
+/* WSL 主机适配。直接链接 407/Core 的可移植 C 源文件。
+ * 输入为虚拟时钟、字节流、计数器和寄存器，不打开串口或调试器。 */
+#include "wire.h"
+#include "safety.h"
+#include "encoder.h"
+#include "mpu6050.h"
+#include <string.h>
+
+typedef struct {
+    Safety safety;
+    WireParser parser;
+    Encoder enc[2];
+    MPU6050 imu;
+    uint8_t reg[128];
+    uint32_t last_rx, sample_clock;
+} Host;
+
+static int reg_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *dst, uint8_t n) {
+    Host *h = ctx;
+    if (address != 0x68 || reg+n > sizeof(h->reg)) return 0;
+    memcpy(dst, h->reg+reg, n);
+    return 1;
+}
+
+static int reg_write(void *ctx, uint8_t address, uint8_t reg, uint8_t val) {
+    Host *h = ctx;
+    if (address != 0x68 || reg >= sizeof(h->reg)) return 0;
+    h->reg[reg] = val;
+    return 1;
+}
+
+size_t gc_host_size(void) { return sizeof(Host); }
+
+int gc_host_init(Host *h, uint32_t boot) {
+    memset(h, 0, sizeof(*h));
+    safety_init(&h->safety, boot);
+    encoder_init(&h->enc[0], 0, 0xffffu);
+    encoder_init(&h->enc[1], 0, 0xffffffffu);
+    h->reg[0x75] = 0x68;
+    h->reg[0x3a] = 1;
+    MPU6050Bus bus = {h, reg_read, reg_write};
+    mpu6050_init(&h->imu, bus, 0x68, 0);
+    /* 开赛前推进初始化事务和各级等待时间，不改驱动状态。 */
+    for (unsigned i=0; i<7; ++i)
+        mpu6050_tick(&h->imu, h->imu.deadline_us);
+    h->sample_clock = h->imu.deadline_us;
+    return h->imu.errors == 0;
+}
+
+static void status(Host *h, WireFrame *out, uint32_t now) {
+    safety_status(&h->safety, out, now, CAP_BENCH | CAP_IMU, h->parser.errors);
+}
+
+/* 返回 40 字节 STATUS 数据及本批最新的 20 字节 DISPLAY（若有）。 */
+int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t out[60]) {
+    WireFrame frame;
+    int length = 40;
+    safety_tick(&h->safety, now);
+    if (h->parser.used && now-h->last_rx >= 5000u) {
+        h->parser.used = 0;
+        ++h->parser.errors;
+    }
+    for (size_t i=0; i<n; ++i) {
+        h->last_rx = now;
+        if (!wire_feed(&h->parser, data[i], &frame)) continue;
+        if (frame.type == MSG_DISPLAY && frame.len == 20u) {
+            memcpy(out+40, frame.data, 20);
+            length = 60;
+        } else {
+            safety_receive(&h->safety, &frame, now, 0);
+        }
+    }
+    status(h, &frame, now);
+    memcpy(out, frame.data, 40);
+    return length;
+}
+
+size_t gc_host_status(Host *h, uint32_t now, uint16_t seq, uint8_t *out) {
+    WireFrame f;
+    status(h, &f, now);
+    f.seq = seq;
+    return wire_encode(out, &f);
+}
+
+static void reg_word(Host *h, unsigned addr, int16_t value) {
+    h->reg[addr] = (uint8_t)((uint16_t)value >> 8);
+    h->reg[addr+1] = (uint8_t)value;
+}
+
+/* 时间差仅注入采样标签。定时器/传感器寄存器由场地模型给出。 */
+size_t gc_host_fast(Host *h, uint32_t now, uint16_t seq, uint16_t sample,
+                    uint32_t a, uint32_t b, int16_t gyro_z, int32_t imu_offset, uint8_t *out) {
+    WireFrame e = {MSG_ENC, 24, seq, {0}};
+    wire_put32(e.data, now);
+    encoder_update(&h->enc[0], a);
+    encoder_update(&h->enc[1], b);
+    for (unsigned i=0; i<2; ++i)
+        wire_put32(e.data+4+4*i, (uint32_t)h->enc[i].total);
+    wire_put16(e.data+20, sample);
+    size_t n = wire_encode(out, &e);
+
+    reg_word(h, 0x3f, 8192);
+    reg_word(h, 0x41, -3920);
+    reg_word(h, 0x47, gyro_z);
+    if (!mpu6050_tick(&h->imu, h->sample_clock)) return 0;
+    h->sample_clock += 5000u;
+    WireFrame m = {MSG_IMU, 20, (uint16_t)(seq+1), {0}};
+    wire_put32(m.data, now + (uint32_t)imu_offset);
+    for (unsigned i=0; i<3; ++i) {
+        wire_put16(m.data+4+2*i, (uint16_t)h->imu.accel[i]);
+        wire_put16(m.data+10+2*i, (uint16_t)h->imu.gyro[i]);
+    }
+    wire_put16(m.data+16, (uint16_t)h->imu.temperature);
+    wire_put16(m.data+18, sample);
+    return n + wire_encode(out+n, &m);
+}

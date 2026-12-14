@@ -14,6 +14,15 @@ from verify_grasp import VerifyGraspTracker
 import obs_client
 
 
+def preview_pair(top, rear):
+    """两路同一拍画面，预览不消费检测队列。"""
+    views = [cv2.resize(im, (416, 234), interpolation=cv2.INTER_AREA) for im in (rear, top)]
+    ok, data = cv2.imencode(".jpg", np.vstack(views), [cv2.IMWRITE_JPEG_QUALITY, 82])
+    if not ok:
+        raise RuntimeError("预览编码失败")
+    return data.tobytes()
+
+
 @dataclass
 class Observation:
     stamp: float
@@ -41,6 +50,14 @@ class WorkcellVision:
 
     def read(self, mode, station, stamp=None):
         stamp = time.monotonic() if stamp is None else stamp
+        ok, top = self.top.read()
+        rear_ok, rear = self.rear.read()
+        if not ok or not rear_ok:
+            raise RuntimeError("双相机取帧失败")
+        return self.process(top, rear, mode, station, stamp)
+
+    def process(self, top, rear, mode, station, stamp):
+        """接收采集、虚拟投影或回放的 BGR 图像，标注只在当前检测帧上进行。"""
         result = Observation(stamp, mode, [])
         if mode != self.last_mode:
             self.tracker.reset()
@@ -49,10 +66,6 @@ class WorkcellVision:
                 self.grip.reset()
                 self.grip_color = None
             self.last_mode = mode
-        ok, top = self.top.read()
-        rear_ok, rear = self.rear.read()
-        if not ok or not rear_ok:
-            raise RuntimeError("双相机取帧失败")
         if mode == "qr":
             text, corners, _, _ = decode_qr(rear)
             voted = self.voter.push(text)
@@ -67,9 +80,7 @@ class WorkcellVision:
             self.block(top, station, result)
         if self.preview:
             # 画面取自检测器的同一帧。叠加在检测之后进行。
-            views = [cv2.resize(im, (416, 234), interpolation=cv2.INTER_AREA) for im in (rear, top)]
-            _, data = cv2.imencode(".jpg", np.vstack(views), [cv2.IMWRITE_JPEG_QUALITY, 82])
-            result.preview = data.tobytes()
+            result.preview = preview_pair(top, rear)
         return result
 
     def calibration(self, frame, distance):

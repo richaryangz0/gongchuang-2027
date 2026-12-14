@@ -67,12 +67,12 @@ def surface():
     return mesh.compute_vertex_normals()
 
 
-def board():
+def board(task=EXAMPLE_TASK):
     import cv2
     x, y = G.QR_POS
     z = G.GROUND_Z
     mesh = box(x+1, y, z, 2, 297, 210, WHITE)
-    code = np.pad(cv2.QRCodeEncoder_create().encode(EXAMPLE_TASK), 2, constant_values=255)
+    code = np.pad(cv2.QRCodeEncoder_create().encode(task), 2, constant_values=255)
     pitch = 80/len(code)
     # 从场内朝 +X 看，右手边为 -Y。
     for row, col in zip(*np.where(code == 0)):

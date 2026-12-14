@@ -18,8 +18,9 @@ import time
 import cv2
 import geometry as G
 from f407sim import STATE_DISARMED
-from match_world import World
-from cameras import REAR_FOCAL
+from match_world import World, validate_scene
+from match_clock import MatchClock, LIMIT_S
+from cameras import REAR_FOCAL, TOP_FOCAL
 from sim_main import NAV_BIN, make_sim, map_center
 from transport import PtyLink
 
@@ -29,6 +30,9 @@ sys.path[:0] = [str(PI / "motion"), str(PI / "vision/detect")]
 from course import center, laser, route_data
 from handling import Handling, Step, STOW
 from match_vision import VisionNode
+from firmware import Firmware407
+from session_log import Recorder
+from mechanism import AXES
 
 DECISION = PI / "decision/main.py"
 ACTION_TIME = dict(align_s=.05, grasp_close_s=.1, lift_s=.1, verify_timeout_s=35.,
@@ -70,7 +74,7 @@ class Match:
         self.obs = obs
         self.cmd = cmd
         self.viewer = viewer
-        self.world = World(sim, args.fail_first_pick, args.clockwise)
+        self.world = World(sim, args.fail_first_pick, args.clockwise, args.task_code, args.raw_order)
         self.arm = Handling(sim.mechanism)
         self.vision = VisionNode(args, obs, cmd, self.send_view)
         self.action = None
@@ -80,15 +84,20 @@ class Match:
         self.legs = deque()
         self.destination = None
         self.leg = None
+        self.departed = False
         self.last_station = "home"
         self.result = None
         self.pending_display = None
+        self.uplink = deque()
         self.nav_result = None
         self.trace = []
+        self.clock = MatchClock()
+        self.start = None
 
     def snapshot(self, now):
         state = self.sim.snapshot()
-        state.update(blocks=self.world.blocks(now), station=self.world.station,
+        state.update(elapsed_s=now-self.start if self.start is not None else 0.,
+                     task_code=self.world.task, blocks=self.world.blocks(now), station=self.world.station,
                      stage=self.arm.step.name if self.arm.step else "")
         return state
 
@@ -115,12 +124,16 @@ class Match:
     def advance_leg(self):
         if self.leg is not None or not self.legs or self.arm.step:
             return
+        if not self.departed:
+            self.nav_send("depart")
+            self.departed = True
         mode, pose = self.leg = self.legs.popleft()
         xyz = laser(pose) if mode == "goal" else center(pose)
         self.nav_send(mode + " " + " ".join(f"{v:.9f}" for v in xyz))
 
     def on_nav(self, line, now):
         if line == "ready":
+            self.start = now
             self.cmd.sendall(b"motion_feedback 1\nf407 ARMED\nstart\n")
         elif line == "arrived":
             if self.leg is None:
@@ -173,12 +186,13 @@ class Match:
         elif kind == "show_stats":
             code, picked, placed = args
             reading = self.world.station == "raw" and self.sim.display is None
-            expected = [G.TASK, 0, 0] if reading else self.world.result()
+            expected = [self.world.task, 0, 0] if reading else self.world.result()
             if [code, int(picked), int(placed)] != expected:
                 raise RuntimeError("决策进程显示的计数与独立计分不一致")
             self.pending_display = (expected, now + 1.)
             self.nav_send(f"display {code} {picked} {placed}")
             if not reading:
+                self.clock.update(now-self.start, self.snapshot(now))
                 self.result = expected
         else:
             raise RuntimeError(f"未接入的决策指令 {line!r}")
@@ -188,7 +202,14 @@ class Match:
         cmd_open = True
         while True:
             now = time.monotonic()
-            self.pty.send(b"".join(self.sim.tick(now, now - last)))
+            samples = self.sim.tick(now, now - last)
+            if samples:
+                self.uplink.append((now+self.args.link_delay_ms/1000., b"".join(samples)))
+            while self.uplink and self.uplink[0][0] <= now:
+                _, data = self.uplink.popleft()
+                sent = self.pty.send(data)
+                if self.args.recorder:
+                    self.args.recorder.wire(now, sent)
             self.sim.feed(self.pty.recv(), now)
             if self.pending_display:
                 expected, deadline = self.pending_display
@@ -205,8 +226,12 @@ class Match:
             self.advance_leg()
             if cmd_open and self.result is None:
                 self.arm_tick(worker, now)
-            if self.viewer and now >= next_view:
-                self.send_view(json.dumps(self.snapshot(now)).encode("ascii"))
+            if now >= next_view:
+                scene = self.snapshot(now)
+                if self.start is not None and self.result is None:
+                    self.clock.update(scene["elapsed_s"], scene)
+                if self.viewer:
+                    self.send_view(json.dumps(scene).encode("ascii"))
                 next_view = now + 1. / 30.
             readable, _, _ = select.select([self.nav.stdout] + ([self.cmd] if cmd_open else []),
                                            [], [], .002)
@@ -235,7 +260,11 @@ class Match:
             raise RuntimeError(f"意外抓取失败次数 {self.world.failed_attempts}")
         if decision.wait(timeout=2):
             raise RuntimeError("决策进程未正常退出")
-        print(json.dumps({"zone": self.args.zone, "stations": self.trace,
+        timing = self.clock.report()
+        if self.clock.last[0] > LIMIT_S:
+            print(f"[match] 已超出初赛时限 {timing['overrun_s']} s，流程跑通，比赛超时", flush=True)
+        print(json.dumps({"zone": self.args.zone, "stations": self.trace, "timing": timing,
+                          "firmware": self.args.firmware, "camera": self.vision.stats(),
                           "display": self.result, "stacks": {
                               ring: [b.color for b in stack]
                               for ring, stack in self.world.temp.items()},
@@ -244,8 +273,28 @@ class Match:
                           "seconds": round(now - start, 2), "nav": self.nav_result}), flush=True)
 
 
+def parse_config(ap):
+    """配置复用命令行的类型、范围及未知参数检查，显式命令行覆盖配置。"""
+    cli = sys.argv[1:]
+    config = ap.parse_args(cli).config
+    if config is None:
+        return ap.parse_args(cli)
+    values = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(values, dict) or "config" in values:
+        ap.error("设备配置须为单层 JSON 对象")
+    opts = []
+    for key, value in values.items():
+        name = "--"+key.replace("_", "-")
+        if key in ("clockwise", "fail_first_pick") and type(value) is bool:
+            if value:
+                opts.append(name)
+        else:
+            opts.append(f"{name}={value}")
+    return ap.parse_args(opts+cli)
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--zone", choices=(1, 2), default=1, type=int)
     ap.add_argument("--viewer-port", default=0, type=int)
     ap.add_argument("--seconds", default=600., type=float)
@@ -255,16 +304,54 @@ def main():
     ap.add_argument("--capture-dir", type=Path)
     ap.add_argument("--axis-rate", type=float, default=1.)
     ap.add_argument("--rear-focal", type=float, default=REAR_FOCAL)
-    args = ap.parse_args()
+    ap.add_argument("--top-focal", type=float, help="下视去畸变焦距，px")
+    ap.add_argument("--config", type=Path)
+    ap.add_argument("--backend", choices=["sim", "bench", "replay"], default="sim")
+    ap.add_argument("--firmware", choices=["native", "python"], default="native")
+    ap.add_argument("--task-code", default=G.TASK, help="只用于生成场景和独立计分")
+    ap.add_argument("--raw-order", default="123+123", help="两批各槽放第几件目标物块，如 231+312")
+    ap.add_argument("--seed", type=int, default=407)
+    ap.add_argument("--slip", type=float, default=0.)
+    ap.add_argument("--gyro-bias", type=float, default=0.)
+    ap.add_argument("--gyro-noise", type=float, default=0.)
+    ap.add_argument("--camera-drop", type=float, default=0.)
+    ap.add_argument("--link-delay-ms", type=float, default=0.)
+    ap.add_argument("--stall-axis", choices=sorted(AXES))
+    ap.add_argument("--record-dir", type=Path)
+    ap.add_argument("--source", type=Path)
+    ap.add_argument("--serial", type=Path)
+    ap.add_argument("--camera-config", type=Path)
+    ap.add_argument("--observe", choices=["qr", "near", "ring", "stack"], default="qr")
+    ap.add_argument("--station", choices=["raw", "rough", "temp"], default="raw")
+    ap.add_argument("--imu-offset-us", type=int, default=0, help="模拟 IMU 相对编码器的时间戳偏差")
+    ap.add_argument("--pair-us", type=int, help="允许的最大采样时差，默认严格同戳，回放沿用记录")
+    args = parse_config(ap)
+    if args.backend != "replay" and args.pair_us is None:
+        args.pair_us = 0
+    if args.top_focal is not None and not 100 <= args.top_focal <= 5000:
+        ap.error("检查下视焦距")
+    if args.top_focal is None and args.backend != "replay":
+        args.top_focal = TOP_FOCAL
+    if not (0 <= args.slip <= 1 and 0 <= args.gyro_noise <= 100
+            and abs(args.gyro_bias) <= 500 and 0 <= args.camera_drop <= 1
+            and 0 <= args.link_delay_ms <= 1000 and abs(args.imu_offset_us) < 2500
+            and (args.pair_us is None or 0 <= args.pair_us < 2500)):
+        ap.error("检查打滑、噪声、延时、丢帧率和采样配对窗口")
     if not 0 < args.axis_rate <= 10 or not 100 <= args.rear_focal <= 5000:
         ap.error("检查机构倍率和焦距")
-    if args.capture_dir:
-        args.capture_dir.mkdir(parents=True, exist_ok=True)
     cv2.setNumThreads(1)
+    if args.backend != "sim":
+        from devices import run_input
+        return run_input(args)
+    if args.source or args.serial or args.camera_config:
+        ap.error("仿真模式不允许传入真实设备或回放源")
     if (not math.isfinite(args.seconds) or args.seconds <= 0
             or not 0 <= args.viewer_port <= 65535 or not args.nav_bin.is_file()):
         ap.error("检查时限、UDP 端口和 sim_nav_v2 构建产物")
 
+    validate_scene(args.task_code, args.raw_order)
+    if args.capture_dir:
+        args.capture_dir.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         server = stack.enter_context(socket.socket())
         server.bind(("127.0.0.1", 0))
@@ -276,9 +363,20 @@ def main():
         anchors, _ = route_data(args.zone, G.start_pose(args.zone))
         params.write_text(json.dumps({"start_zone": args.zone, "anchors": anchors,
                                       "action_durations": ACTION_TIME}), encoding="utf-8")
+        args.recorder = None
+        trace = []
+        if args.record_dir:
+            options = ("backend", "zone", "seed", "firmware", "axis_rate", "slip", "gyro_bias",
+                       "gyro_noise", "camera_drop", "link_delay_ms", "stall_axis", "top_focal",
+                       "rear_focal", "clockwise", "fail_first_pick", "task_code", "raw_order",
+                       "imu_offset_us", "pair_us")
+            args.recorder = Recorder(args.record_dir, {k: getattr(args, k) for k in options})
+            stack.callback(args.recorder.close)
+            (args.record_dir/"params.json").write_bytes(params.read_bytes())
+            trace = ["--trace", args.record_dir/"decision.jsonl"]
         decision = stack.enter_context(child(
             [sys.executable, DECISION, "--obs-host", "127.0.0.1", "--obs-port", "0",
-             "--cmd-port", str(server.getsockname()[1]), "--params", params],
+             "--cmd-port", str(server.getsockname()[1]), "--params", params, *trace],
             stdout=subprocess.PIPE))
         if not select.select([decision.stdout], [], [], 5.)[0]:
             raise RuntimeError("决策进程没有公开仿真观测端口")
@@ -286,16 +384,23 @@ def main():
         obs = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=2.))
         cmd = stack.enter_context(server.accept()[0])
         cmd.settimeout(2.)
-        sim = make_sim(args.zone)
+        sim = make_sim(args.zone, Firmware407) if args.firmware == "native" else make_sim(args.zone)
         sim.mechanism.speed_scale = args.axis_rate
+        sim.mechanism.stalled = args.stall_axis
+        sim.slip, sim.gyro_bias_dps = args.slip, args.gyro_bias
+        sim.imu_offset_us = args.imu_offset_us
+        sim.gyro_noise_dps = args.gyro_noise
+        sim.sensor_rng.seed(args.seed)
         start = ",".join(map(str, map_center(sim)))
         nav = stack.enter_context(child(
-            [args.nav_bin, str(pty.master), "--stream", start], pass_fds=(pty.master,),
+            [args.nav_bin, str(pty.master), "--stream", start, str(args.pair_us)], pass_fds=(pty.master,),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE))
         viewer = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) \
             if args.viewer_port else None
-        worker = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        worker = stack.enter_context(ThreadPoolExecutor(max_workers=2))
         Match(args, sim, pty, nav, obs, cmd, viewer).run(decision, worker)
+        if args.recorder:
+            args.recorder.complete = True
 
 
 if __name__ == "__main__":

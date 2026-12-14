@@ -18,6 +18,8 @@ import geometry as G
 from mechanism import AXES, JointDemo
 from rig import forward
 from sim_main import make_sim
+from session_log import PairIndex
+from match_clock import timer_text, LIMIT_S
 
 ROOT = Path(__file__).resolve().parents[2]
 CAMERA_LABEL_PX = 24
@@ -64,6 +66,7 @@ class Scene:
         self.scene.set_lighting(self.scene.NO_SHADOWS, [-.4, .5, -1.])
         flat, lit = material("defaultUnlit"), material("defaultLit")
         self.scene.add_geometry("field", field.surface(), flat)
+        self.task = G.TASK
         self.scene.add_geometry("qr", field.board(), flat)
         self.scene.add_geometry("raw", field.raw_station(), lit)
         self.blocks = set()
@@ -75,6 +78,7 @@ class Scene:
             self.scene.add_geometry(key, mesh, lit)
         self.track = []
         self.update(snap, trace=False)
+        self.widget.frame = gui.Rect(0, 0, 960, 900)
         self.widget.setup_camera(50., self.scene.bounding_box, np.zeros(3))
         self.widget.set_on_mouse(self.mouse)
         self.overhead = False
@@ -103,6 +107,13 @@ class Scene:
         self.matrices = transforms(snap)
         for name, matrix in self.matrices.items():
             self.scene.set_geometry_transform(name, matrix)
+        if snap.get("task_code", self.task) != self.task:
+            self.task = snap["task_code"]
+            self.scene.remove_geometry("qr")
+            self.scene.add_geometry("qr", field.board(self.task), material("defaultUnlit"))
+            for name in self.blocks:
+                self.scene.remove_geometry(name)
+            self.blocks.clear()
         if "blocks" in snap:
             self.update_blocks(snap["blocks"])
         if trace:
@@ -132,6 +143,10 @@ class Scene:
 
     def view(self, kind):
         # 仅在手动选择视角时定位，刷新数据不会抢走当前鼠标视角。
+        # Open3D 的 look_at 使用上一次的透视视场角。正投影没有这个角度。
+        if self.overhead:
+            self.overhead = False
+            self.projection()
         self.overhead = kind == "field"
         self.zoom = 1.
         if kind == "field":
@@ -217,6 +232,11 @@ def preview_rgb(jpeg, width, height):
     frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if frame is None or frame.shape != (468, 416, 3):
         return None
+    return camera_rgb(frame, width, height)
+
+
+def camera_rgb(frame, width, height):
+    import cv2
     # 保留每个镜头的全部视野，标识单独占一行。
     stride = height+CAMERA_LABEL_PX
     image = np.empty((stride*2, width, 3), np.uint8)
@@ -236,15 +256,19 @@ class Inspector:
     def __init__(self, args):
         self.args = args
         self.starts_process = args.drive or args.match
+        self.record = PairIndex(args.replay) if args.replay else None
+        self.index, self.elapsed, self.playing = -1, 0., False
         self.zone = args.zone or (1 if self.starts_process else None)
         self.sim = make_sim(self.zone)
         self.plant = self.sim.mechanism
         self.demo = JointDemo(self.plant) if args.demo else None
-        self.live = args.tcp or self.starts_process
+        self.live = args.tcp or self.starts_process or bool(self.record)
         self.rx = self.command = self.proc = self.error = None
         self.finished = False
         self.snap = self.sim.snapshot()
         title = "Gongchuang 2027  /  1005"
+        if self.record:
+            title += "  /  Replay"
         if args.match:
             title += f"  /  Dual Camera  /  Zone {self.zone}  /  Axes {args.speed:g}x"
         self.window = gui.Application.instance.create_window(title, 1380, 900)
@@ -255,13 +279,17 @@ class Inspector:
         self.window.set_on_layout(self.layout)
         self.window.set_on_tick_event(self.tick)
         self.window.set_on_key(self.key)
-        self.model.view("field" if self.live else "robot")
+        # 等 SceneWidget 完成初次视口布局后再切到正投影。
+        self.first_view = "field" if self.live else "robot"
+        self.model.view("robot")
         self.refresh(self.snap)
         self.last = time.monotonic()
+        if self.record:
+            self.seek(self.record.at(args.at))
 
     def layout(self, ctx):
         rect = self.window.content_rect
-        w = min(int((21 if self.args.match else 18)*ctx.theme.font_size), rect.width//2)
+        w = min(int((21 if self.feed is not None else 18)*ctx.theme.font_size), rect.width//2)
         self.model.widget.frame = gui.Rect(rect.x, rect.y, rect.width-w, rect.height)
         self.model.projection()
         self.panel.frame = gui.Rect(rect.get_right()-w, rect.y, w, rect.height)
@@ -291,6 +319,16 @@ class Inspector:
         buttons([("全场", lambda: self.model.view("field")),
                  ("整车", lambda: self.model.view("robot")),
                  ("末端", lambda: self.model.view("tool"))])
+        if self.record:
+            buttons([("播放 / 暂停", self.toggle_play),
+                     ("上一帧", lambda: self.seek(self.index-1)),
+                     ("下一帧", lambda: self.seek(self.index+1))])
+            self.timeline = gui.Slider(gui.Slider.INT)
+            self.timeline.set_limits(0, max(1, len(self.record.stamps)-1))
+            self.timeline.set_on_value_changed(lambda v: self.seek(int(v)))
+            self.panel.add_child(self.timeline)
+            self.progress = gui.Label("")
+            self.panel.add_child(self.progress)
         if self.args.match:
             self.again = gui.Button("再跑一场")
             self.again.enabled = False
@@ -300,12 +338,14 @@ class Inspector:
         self.pose = gui.Label("")
         self.panel.add_child(self.pose)
         if self.live:
+            self.timer = gui.Label("")
+            self.panel.add_child(self.timer)
             self.match_status = gui.Label("")
             self.match_status.text_color = gui.Color(.94, .68, .29)
             self.panel.add_child(self.match_status)
         self.feed = None
         self.frames = 0
-        if self.args.match:
+        if self.args.match or self.args.tcp or self.record:
             self.width = int(18*em)
             self.height = self.width*9//16
             self.panel.add_child(gui.Label("上  后盘平视   /   下  夹爪俯视"))
@@ -330,6 +370,42 @@ class Inspector:
         self.wheels = gui.Label("")
         self.panel.add_child(self.wheels)
 
+    def toggle_play(self):
+        if not self.playing and self.index == len(self.record.stamps)-1:
+            self.seek(0)
+        self.playing = not self.playing
+        self.last = time.monotonic()
+        self.refresh(self.snap)
+
+    def seek(self, index, manual=True):
+        import cv2
+        index = max(0, min(index, len(self.record.stamps)-1))
+        if manual:
+            self.playing = False
+            self.elapsed = self.record.stamps[index]-self.record.stamps[0]
+        if self.index == index:
+            if manual:
+                self.refresh(self.snap)
+            return False
+        stamp, info, top, rear = self.record.frame(index)
+        if "scene" not in info:
+            raise ValueError("该记录没有 3D 场景，双摄台架请用 match_main.py --backend replay")
+        self.index = index
+        self.timeline.int_value = index
+        self.progress.text = (f"{stamp-self.record.stamps[0]:.2f} / {self.record.duration:.2f} s"
+                              f"      {index+1} / {len(self.record.stamps)}")
+        self.snap = info["scene"]
+        self.model.update(self.snap, False)
+        images = []
+        for data in (rear, top):
+            frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+            if frame is None:
+                raise ValueError("双摄回放图像无法解码")
+            images.append(cv2.resize(frame, (416, 234), interpolation=cv2.INTER_AREA))
+        self.upload(camera_rgb(np.vstack(images), self.width, self.height), index+1)
+        self.refresh(self.snap)
+        return True
+
     def show_cameras(self):
         if self.feed is None or not self.rx.images:
             return False
@@ -337,16 +413,21 @@ class Inspector:
         self.rx.images = None
         if rgb is None:
             return False
-        self.feed.update_image(o3d.geometry.Image(rgb))
         self.frames += 1
+        self.upload(rgb, self.frames)
+        if self.args.tcp and not self.rx.latest:
+            self.mode.text = "接收双路图像   /   UDP"
         if self.frames == 1:
             print("[viewer] 已更新双相机画面", flush=True)
         return True
 
-    def hold(self):
-        self.demo = None
-        self.plant.hold()
-        self.refresh(self.sim.snapshot())
+    def upload(self, rgb, number):
+        # 单次上传对应同一对采集帧。静止观察时也能区分无运动和停更。
+        import cv2
+        for y in (0, self.height+CAMERA_LABEL_PX):
+            cv2.putText(rgb, f"#{number:05d}", (max(168, self.width-73), y+16),
+                        cv2.FONT_HERSHEY_SIMPLEX, .4, (210, 215, 222), 1, cv2.LINE_AA)
+        self.feed.update_image(o3d.geometry.Image(rgb))
 
     def restart(self):
         if not self.finished or not self.proc or self.proc.poll() is None:
@@ -358,7 +439,7 @@ class Inspector:
         self.model.track.clear()
         self.model.view("field")
         self.mode.text_color = gui.Color(.28, .82, .78)
-        self.match_status.text = ""
+        self.match_status.text = self.timer.text = ""
         self.snap = self.sim.snapshot()
         self.refresh(self.snap)
 
@@ -382,6 +463,9 @@ class Inspector:
         else:
             title = "联动演示" if self.demo else "手动检查"
         source = "UDP" if self.args.tcp else (f"启停区 {self.zone}" if self.zone else "场心")
+        if self.record:
+            title = "回放中" if self.playing else "已暂停"
+            source = "整场录像" if self.record.complete else "中断录像"
         self.mode.text = f"1005   /   {title}   /   {source}"
         x, y, a = snap["pose"]
         self.pose.text = f"SW   X {x:.1f}   Y {y:.1f} mm\n车头   {a:.1f}°"
@@ -397,22 +481,41 @@ class Inspector:
         self.wheels.text = (f"FL {fl:.1f}°     FR {fr:.1f}°\nRL {rl:.1f}°     RR {rr:.1f}°\n"
                             f"测量轮   前 {fwd:.1f}°   右 {right:.1f}°")
         if self.live and "station" in snap:
+            elapsed = snap.get("elapsed_s", self.elapsed if self.record else None)
+            if elapsed is not None:
+                self.timer.text = timer_text(elapsed)
+                self.timer.text_color = (gui.Color(1., .36, .26) if elapsed > LIMIT_S
+                                         else gui.Color(.66, .85, .96))
             names = {"home": "启停区", "moving": "转场", "qr": "读码",
                      "raw": "原料区", "rough": "粗加工区", "temp": "暂存区"}
             text = names[snap["station"]] + "   " + snap.get("stage", "")
             if snap.get("display"):
                 code, picked, placed = snap["display"]
                 text += f"\n{code}   抓 {picked}  放 {placed}"
+            if self.record and self.index == len(self.record.stamps)-1 and self.record.final_display:
+                code, picked, placed = self.record.final_display
+                text = f"终场指令   {code}\n抓 {picked}   放 {placed}"
             self.match_status.text = text
         self.window.set_needs_layout()
 
     def tick(self):
+        if self.first_view and self.model.widget.frame.height > 0:
+            self.model.view(self.first_view)
+            self.first_view = None
+            return True
         now = time.monotonic()
         dt = now-self.last
         if dt < 1/self.args.hz or self.finished:
             return False
         self.last = now
         try:
+            if self.record:
+                if not self.playing:
+                    return False
+                self.elapsed += dt*self.args.speed
+                if self.elapsed >= self.record.duration:
+                    self.playing = False
+                return self.seek(self.record.at(self.elapsed), manual=False)
             if self.live:
                 if self.command and not self.proc:
                     self.proc = subprocess.Popen(self.command, cwd=ROOT)
@@ -446,13 +549,16 @@ class Inspector:
 
     def run(self):
         try:
-            if self.live:
+            if self.live and not self.record:
                 port = self.args.state_port
                 self.rx = UdpState(port if port is not None else (0 if self.starts_process else 9100))
                 port = self.rx.sock.getsockname()[1]
                 print(f"[viewer] UDP 127.0.0.1:{port}", flush=True)
                 if self.starts_process:
                     self.command = drive_command(port, self.zone, self.args.match, self.args.speed)
+                    if self.args.match:
+                        self.command.extend(["--task-code", self.args.task_code,
+                                             "--raw-order", self.args.raw_order])
             gui.Application.instance.run()
             if self.error:
                 raise self.error
@@ -472,7 +578,7 @@ def init_gui():
         if Path(file).exists():
             font = gui.FontDescription()
             chars = {ord(c) for source in [Path(__file__), ROOT / "pi4/motion/handling.py",
-                                          ROOT / "pi4/sim/match_main.py"]
+                                          ROOT / "pi4/sim/match_main.py", ROOT / "pi4/sim/match_clock.py"]
                      for c in source.read_text(encoding="utf-8") if ord(c)>127}
             font.add_typeface_for_code_points(file, sorted(chars))
             app.set_font(app.DEFAULT_FONT_ID, font)
@@ -486,14 +592,20 @@ def main():
     mode.add_argument("--demo", action="store_true", help="按反馈循环演示机构")
     mode.add_argument("--drive", action="store_true", help="启动 C++ 和虚拟 407")
     mode.add_argument("--match", action="store_true", help="启动整场软件冒烟")
+    mode.add_argument("--replay", type=Path, help="本机浏览整场记录，支持拖动进度和逐帧检查")
     mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
-    ap.add_argument("--speed", type=float, default=1., help="本地机构时间倍速")
+    ap.add_argument("--task-code", default=G.TASK, help="整场任务码")
+    ap.add_argument("--raw-order", default="123+123", help="整场两批原料摆放次序")
+    ap.add_argument("--at", type=float, default=0., help="回放起始秒数")
+    ap.add_argument("--speed", type=float, default=1., help="机构或录像倍速")
     ap.add_argument("--zone", type=int, choices=(1, 2), help="启停区，drive 默认 1")
     ap.add_argument("--state-port", type=int, help="UDP 观察端口")
     ap.add_argument("--hz", type=float, default=30.)
     args = ap.parse_args()
     if not all(math.isfinite(v) and v > 0 for v in (args.hz, args.speed)):
         ap.error("hz 与 speed 必须为正数")
+    if not math.isfinite(args.at) or args.at < 0 or (args.at and not args.replay):
+        ap.error("--at 需要回放模式和非负起始秒数")
     if not G.RIG_PATH.is_file():
         ap.error(f"缺少 {G.RIG_PATH}，请用 sw_joint_export.py 从总装 1005 导出")
     init_gui()

@@ -50,7 +50,10 @@ class SceneTest(unittest.TestCase):
             np.testing.assert_allclose(rear[y, 160], [0, 0, 220], atol=3)
             np.testing.assert_allclose(gripper[y, 160], [235, 0, 0], atol=3)
         widget = gui.ImageWidget(open3d.geometry.Image(np.zeros_like(rgb)))
-        inspector = SimpleNamespace(rx=rx, feed=widget, width=320, height=180, frames=0)
+        inspector = viewer.Inspector.__new__(viewer.Inspector)
+        inspector.rx, inspector.feed = rx, widget
+        inspector.width, inspector.height, inspector.frames = 320, 180, 0
+        inspector.args = SimpleNamespace(tcp=True)
         self.assertTrue(viewer.Inspector.show_cameras(inspector))
         self.assertIsNone(rx.images)
 

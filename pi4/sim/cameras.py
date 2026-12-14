@@ -63,6 +63,13 @@ class SyntheticCapture:
         self.role = role
         self.focal = focal
         self.snap = None
+        if role == "top":
+            # 固定于世界坐标的哑光地胶。低对比度无彩纹理，不引入新的导航地标。
+            rng = np.random.default_rng(1005)
+            grain = rng.normal(0., 4., (512, 512)).astype(np.float32)
+            mottling = cv2.resize(rng.normal(0., 2., (32, 32)).astype(np.float32),
+                                  (512, 512), interpolation=cv2.INTER_CUBIC)
+            self.mat = np.clip(grain[:, :, None]+mottling[:, :, None]+GREY, 0, 255).astype(np.uint8)
         code = np.pad(cv2.QRCodeEncoder_create().encode(task), 2, constant_values=255)
         self.texture = cv2.resize(code, None, fx=10, fy=10, interpolation=cv2.INTER_NEAREST)
         self.texture = cv2.cvtColor(self.texture, cv2.COLOR_GRAY2BGR)
@@ -80,9 +87,16 @@ class SyntheticCapture:
             cv2.fillConvexPoly(self.image, np.rint(uv).astype(np.int32), color, cv2.LINE_AA)
 
     def floor(self):
-        self.image[:] = GREY
         if self.role == "rear":
+            self.image[:] = GREY
             self.background()
+        else:
+            # 目标像素 → 地面毫米。纹理每毫米一格，跟随相机的平移、旋转和升降。
+            linear = self.axes[:2, :2].T*((self.eye[2]-G.GROUND_Z)/self.focal)
+            origin = self.eye[:2]-linear @ (WIDTH/2, HEIGHT/2)
+            cv2.warpAffine(self.mat, np.column_stack((linear, origin)), (WIDTH, HEIGHT),
+                           dst=self.image, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                           borderMode=cv2.BORDER_WRAP)
         for x in (-425., 425.):
             for y in (-425., 425.):
                 self.polygon(rectangle(x, y, 450., 450.), (186, 237, 241))
@@ -193,4 +207,5 @@ class SyntheticCapture:
                 x = WIDTH//2 + sign*gap
                 cv2.rectangle(self.image, (x, 265), (x+sign*55, 455), (96, 98, 99), -1)
         ok, data = cv2.imencode(".jpg", self.image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        self.jpeg = data.tobytes() if ok else None
         return (True, cv2.imdecode(data, cv2.IMREAD_COLOR)) if ok else (False, None)

@@ -130,6 +130,11 @@ class SimF407:
         # 非理想参数位（Issue：实测后启用）：
         #   time_constant_s: 一阶响应时间常数；默认 0 = 理想（立即跟随）
         self.time_constant_s = 0.0
+        self.slip = 0.0
+        self.imu_offset_us = 0
+        self.gyro_bias_dps = 0.0
+        self.gyro_noise_dps = 0.0
+        self.sensor_rng = random.Random(0)
 
         # ---- 世界模型（理想积分）----
         # 车体系速度（m/s, rad/s）—— 由 wheel_steps 经麦轮 FK 反解
@@ -281,6 +286,9 @@ class SimF407:
         vx = r * (wheel_w[0] + wheel_w[1] + wheel_w[2] + wheel_w[3]) / 4.0
         vy = r * (-wheel_w[0] + wheel_w[1] + wheel_w[2] - wheel_w[3]) / 4.0
         w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
+        # 驱动轮空转部分保留在轮角上，从动测量轮只感受真实车体位移。
+        scale = 1.0-self.slip
+        vx, vy, w = vx*scale, vy*scale, w*scale
         self.body_v = [vx, vy, w]
 
         # 位姿积分（装配系 z 朝上、绕 z 右手系）：
@@ -317,14 +325,22 @@ class SimF407:
             self._next_fast_us += (skipped + 1) * fast_us
             self.enc_seq += skipped
             self.imu_seq += skipped
-            out.append(self._enc_frame(now_us))
-            out.append(self._imu_frame(now_us))
+            out.extend(self._fast_frames(now_us))
         if now_us >= self._next_status_us:
             self._next_status_us += ((now_us - self._next_status_us) // status_us + 1) * status_us
             out.append(self._status_frame(now_us))
         return out
 
     # ------------------------------------------------------------ 帧构造
+
+    def _fast_frames(self, now_us):
+        return self._enc_frame(now_us), self._imu_frame(now_us + self.imu_offset_us)
+
+    def _gyro_raw(self):
+        dps = math.degrees(self.body_v[2]) + self.gyro_bias_dps
+        if self.gyro_noise_dps:
+            dps += self.sensor_rng.gauss(0., self.gyro_noise_dps)
+        return max(-32768, min(32767, round(dps*65.5)))
 
     def _enc_frame(self, now_us):
         # 按 i32 的补码位模式写入，累计量跨过 ±2^31 时仍可差分。
@@ -341,7 +357,7 @@ class SimF407:
 
     def _imu_frame(self, now_us):
         ts = now_us & 0xffffffff
-        gz_raw = round(math.degrees(self.body_v[2]) * 65.5)
+        gz_raw = self._gyro_raw()
         p = struct.pack("<I hhh hhh h H",
                         ts, 0, 0, 8192,                   # accel：z 1g（理想水平）
                         0, 0, gz_raw,                     # gyro：偏航角速度

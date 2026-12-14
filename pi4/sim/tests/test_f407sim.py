@@ -23,8 +23,10 @@ def command(token, seq, wheels=(0, 0, 0, 0), mode=1, flags=0, servo=0):
 
 
 class SimTests(unittest.TestCase):
+    endpoint = SimF407
+
     def setUp(self):
-        self.sim = SimF407(boot_id=12345)
+        self.sim = self.endpoint(boot_id=12345)
         self.sim.tick(0, 0)
         self.sim.feed(control(1), 0)
         self.token = self.sim.token

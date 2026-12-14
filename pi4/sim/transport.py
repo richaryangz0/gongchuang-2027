@@ -35,9 +35,11 @@ class PtyLink:
         if self.pending:
             try:
                 n = os.write(self.master, self.pending)
-                self.pending = self.pending[n:]
+                sent, self.pending = self.pending[:n], self.pending[n:]
+                return sent
             except BlockingIOError:
                 pass
+        return b""
 
     def close(self):
         os.close(self.master)

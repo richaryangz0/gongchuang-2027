@@ -57,6 +57,7 @@ class Mechanism:
 
     def __init__(self, **initial):
         self.speed_scale = 1.
+        self.stalled = None
         self.axes = {name: Axis(spec) for name, spec in AXES.items()}
         self.command(**initial)
         for axis in self.axes.values():
@@ -79,8 +80,9 @@ class Mechanism:
     def tick(self, dt):
         if not math.isfinite(dt) or dt < 0:
             raise ValueError("dt 必须为有限非负秒")
-        for axis in self.axes.values():
-            axis.tick(dt * self.speed_scale)
+        for name, axis in self.axes.items():
+            if name != self.stalled:
+                axis.tick(dt * self.speed_scale)
 
     def snapshot(self):
         return {key: asdict(axis.feedback()) for key, axis in self.axes.items()}

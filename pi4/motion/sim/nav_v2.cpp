@@ -42,10 +42,18 @@ int main(int argc, char** argv) {
     std::vector<motion::NavPose> goals;
     sim_v2::Odom odom;
     const bool stream = std::strcmp(argv[2], "--stream") == 0;
-    bool departing = stream || std::strcmp(argv[2], "--depart-zone") == 0;
-    const bool has_start = departing || std::strcmp(argv[2], "--start-center") == 0;
+    bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
+    bool wait_stow = stream;
+    const bool has_start = stream || departing || std::strcmp(argv[2], "--start-center") == 0;
     if ((has_start && argc < 4) || (!stream && has_start && argc < 5) ||
-        (stream && (argc != 4 || fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0))) return 2;
+        (stream && (argc > 5 || fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0))) return 2;
+    if (stream && argc == 5) {
+        char* end = nullptr;
+        const auto tolerance = std::strtoul(argv[4], &end, 10);
+        if (end == argv[4] || *end || tolerance >= 2500) return 2;
+        odom.tolerance_us = uint32_t(tolerance);
+        --argc;
+    }
     for (int i = has_start ? 3 : 2; i < argc; ++i) {
         motion::NavPose p{};
         char tail;
@@ -108,11 +116,11 @@ int main(int argc, char** argv) {
             }
         }
         if (now - last_status >= 300ms || now - last_pair >= 300ms) {
-            error = "STATUS 或同拍 ENCODER/IMU 断流";
+            error = "STATUS 或可配对的 ENCODER/IMU 断流";
             break;
         }
         if (departing || parking) {
-            if (now - (departing ? start : leg) > 12s) {
+            if (now - leg > 12s) {
                 error = "启停区平移未收敛";
                 break;
             }
@@ -161,6 +169,14 @@ int main(int argc, char** argv) {
             const auto line = input.substr(0, end);
             input.erase(0, end + 1);
             if (line == "quit") break;
+            // 流模式握手只表示链路就绪。五轴收车全部到位后，编排器才允许内收。
+            if (wait_stow) {
+                if (line != "depart") { error = "尚未收到收车完成信号"; break; }
+                wait_stow = false;
+                departing = true;
+                last_control = leg = now;
+                continue;
+            }
             if (line.rfind("display ", 0) == 0) {
                 motion::DisplayMsg msg{};
                 unsigned picked, placed;
@@ -231,10 +247,10 @@ int main(int argc, char** argv) {
     }
     link.stop();
     const auto& stats = link.stats();
-    std::printf("{\"center\":[%.9f,%.9f,%.9f],\"arrived\":%zu,\"pairs\":%u,"
+    std::printf("{\"center\":[%.9f,%.9f,%.9f],\"arrived\":%zu,\"pairs\":%u,\"max_skew_us\":%u,"
                 "\"encoder\":%u,\"imu\":%u,\"status\":%u,\"commands\":%u,"
                 "\"display_frames\":%u,\"crc_errors\":%u,\"bad_encoder\":%u,\"disarmed\":%s}\n",
-                odom.x, odom.y, odom.theta, arrived, odom.pairs,
+                odom.x, odom.y, odom.theta, arrived, odom.pairs, odom.max_skew_us,
                 stats.rx_encoder, stats.rx_imu, stats.rx_status, stats.tx_session,
                 stats.tx_display, stats.crc_errors, stats.bad_encoder, stopped ? "true" : "false");
     if (error) std::fprintf(stderr, "[nav] %s\n", error);
