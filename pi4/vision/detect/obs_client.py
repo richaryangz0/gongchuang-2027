@@ -374,9 +374,12 @@ def live_loop(args, sender):
     tracker = detect_turntable.TurntableTracker(
         dir_sign=args.turntable_dir_sign, free_sign=args.turntable_free_sign)
     # 抓取校验：抬升窗口内物块像素面积一致性（见 verify_grasp.py，Issue #62）
+    # 五个门限全部走 CLI：真机回填（阈值/遮挡量）只改参数，不用改代码
     verifier = verify_grasp.VerifyGraspTracker(
         base_frames=args.verify_base_frames, shrink_ratio=args.verify_shrink,
-        track_px=args.verify_track_px, miss_tol=args.verify_miss_tol)
+        track_px=args.verify_track_px, miss_tol=args.verify_miss_tol,
+        recent_frames=args.verify_recent_frames,
+        occlusion_tol=args.verify_occlusion_tol)
     last_seen = {k: 0.0 for k in ("disk", "block", "ring", "qr", "grasp", "turntable")}
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
@@ -459,7 +462,8 @@ def live_loop(args, sender):
 
                 if "grasp_ok" in sources:
                     # 抓取校验：抬升窗口内物块像素面积一致性（Issue #62）。
-                    # 流式发送，每帧一条；决策层连续 verify_frames 帧一致才采信。
+                    # 跟踪中的每一帧都产出行、不做迟滞（"连续帧"判断留给决策层）；
+                    # 半径取近 recent_frames 帧中位数压噪声，连续丢帧 <= miss_tol 时不产出行。
                     # 不进 last_seen：这是"校验结论"不是被跟踪的对象，不发 lost。
                     res_w = meta["resolution"][0] if meta.get("resolution") else 1280
                     res_h = meta["resolution"][1] if meta.get("resolution") else 720
@@ -529,7 +533,8 @@ def live_loop(args, sender):
 # ---------------------------------------------------------------- 主入口
 
 
-def main():
+def build_parser():
+    """命令行定义（单独成函数，测试可直接验证默认值/开关，不改协议）。"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=None,
@@ -590,13 +595,22 @@ def main():
                     help="grasp_ok：同一物块两帧间允许的位置跳变像素（超了算换块）")
     ap.add_argument("--verify-miss-tol", type=int, default=2,
                     help="grasp_ok：连续丢帧容限，容限内不产出行（防单帧漏检翻结论）")
+    ap.add_argument("--verify-recent-frames", type=int, default=3,
+                    help="grasp_ok：当前半径取多少帧中位数（压单帧噪声，默认 3）")
+    ap.add_argument("--verify-occlusion-tol", type=float, default=0.0,
+                    help="grasp_ok：夹爪遮挡容差，半径比落在 [shrink, tol) 仍判抓到但 conf 只给 0.5~1.0；"
+                         "0=关闭（装车后按实测遮挡量回填）")
     ap.add_argument("--ring-diameters", default="53,58,65,75,85,95",
                     help="标称环外径 mm（逗号分隔，序=环号 1..N）；off=按检出顺序排名")
     ap.add_argument("--diameters-tol", type=float, default=2.5,
                     help="检出半径与标称值的最大允许偏差 mm")
     ap.add_argument("--max-ring-idx", type=int, default=6,
                     help="协议允许的最大环号（2026-11-05 起 1..6，见 tests/fixtures/obs_lines.txt）")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
     args._ring_warned = False
     args._ring_warned2 = False
     args._res_checked = False

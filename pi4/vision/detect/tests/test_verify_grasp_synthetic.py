@@ -12,6 +12,7 @@
     7. 双块              -> 只跟 focus 指定的那块，另一块远走不影响
     8. 阈值边界          -> 比值卡在 shrink_ratio 之上仍判 1
     9. 参数校验          -> 非法构造参数抛 ValueError
+    10. 遮挡容差         -> 开启 occlusion_tol 后带内仍判 1，但 conf 不满
 
 不需要相机/图片，也不 import cv2：本模块只吃带 u/v/r_px/cid/conf 的对象。
 
@@ -144,6 +145,21 @@ def main():
         except ValueError:
             raised += 1
     ok &= check("invalid_params_raise", raised == len(bad), "%d/%d" % (raised, len(bad)))
+
+    # ---------------------------------------------------------------- 10 遮挡容差
+    # occlusion_tol 把 [shrink, tol) 从"没抓到"改判"抓到但把握有限"：
+    # 带内仍判 1，conf 随比值从 0.5 升到 1.0；到 tol 之上才给满。
+    tk = vg.VerifyGraspTracker(base_frames=5, occlusion_tol=0.9)
+    out = feed(tk, [BASE_R] * 6 + [BASE_R * 0.85] * 6)
+    band = [o for o in out[6:] if o[0] is not None]
+    tk_full = vg.VerifyGraspTracker(base_frames=5, occlusion_tol=0.9)
+    full = [o for o in feed(tk_full, [BASE_R] * 12)[6:] if o[0] is not None]
+    ok &= check("occlusion_tol_band",
+                bool(band) and all(o[0] == 1 for o in band)
+                and 0.5 < band[-1][1] < 1.0
+                and bool(full) and full[-1][1] == 1.0,
+                "带内比值0.85=%s 满比值=%s" % (band[-1] if band else None,
+                                               full[-1] if full else None))
 
     print("\n=== %s ===" % ("全部通过" if ok else "有失败项"))
     return 0 if ok else 1
