@@ -1,4 +1,5 @@
 """总装 1005 的显示几何（mm）。SW 地面 x 右、y 上、z 向上。"""
+import math
 import os
 from pathlib import Path
 
@@ -11,7 +12,14 @@ POD_WHEEL_RADIUS = 29.0
 # 以下各轴为总装导出姿态，在该姿态上施加关节增量。
 GIMBAL_AXIS = (0., 85., 0.)
 TRAY_AXIS = (0., -80., 0.)
+TRAY_Z = 25.5
+TRAY_RADIUS = 44.
+REAR_LENS = (47.3, -84.94, 31.5)
+REAR_FORWARD = (-.017204111, .999851998, 0.)
 EXTEND_DIR = (0.544450593, -0.838792913, 0.)  # 滑台1005-1 局部 +X
+# 0° 指向 1005 电池中部，射线经过 SW 平面坐标约 (93.25, 93.2) mm。
+GIMBAL_HOME_YAW_DEG = 5.
+GIMBAL_HOME_OFFSET_DEG = GIMBAL_HOME_YAW_DEG - math.degrees(math.atan2(EXTEND_DIR[1], EXTEND_DIR[0]))
 CROSS_DIR = (-EXTEND_DIR[1], EXTEND_DIR[0], 0.)
 JAW_AXES = ((45.298956, -12.339306, 157.944431), (70.462750, 3.994217, 157.944421))
 CAMERA_CENTER = (87.008, -49.048, 175.)  # 仅几何检查，光学外参待标定
@@ -20,6 +28,8 @@ TOOL_CENTER = (87.270292, -49.450589, 115.944431)  # SW 第四块中心线与夹
 WHEEL_AXES = ((-112.7, 94., -42.), (112.7, 94., -42.),
               (-112.7, -94., -42.), (112.7, -94., -42.))
 POD_AXES = ((-17.208064, -20.158523, -58.7), (-58.958064, 21.591477, -58.7))
+# 自由态测量轮低于麦轮；平场工作姿态按麦轮接地面限位，行程仅用于显示。
+POD_COMPRESSION_MM = GROUND_Z - (POD_AXES[0][2] - POD_WHEEL_RADIUS)
 
 # docs 命题与运行 PDF 图 1 至 5，原料盘与二维码板随机位置取区间中值。
 FIELD_SIZE = 2400.
@@ -28,8 +38,8 @@ FIELD_PAD_SIZE = 450.
 FIELD_PAD_CENTER = 425.
 FIELD_START_SIZE = 300.
 STARTS = {1: (1050., 1050.), 2: (1050., -1050.)}
-# 1005 参考姿态的横梁超出车中心 ±150。以下仅使模型起姿投影入框。
-START_GIMBAL_DEG = -3.75
+# 启停区保持相对 CAD 的收车角，换算到新的云台中位。
+START_GIMBAL_DEG = -3.75 - GIMBAL_HOME_OFFSET_DEG
 
 
 def start_pose(zone):
@@ -45,3 +55,11 @@ RAW_RADIUS = 150.
 RAW_HEIGHT = 90.
 RAW_CENTER = (0., FIELD_SIZE/2 + RAW_RADIUS - 80.)  # 转盘伸入场内 75~85
 QR_POS = (1200., 0.)
+TASK = "156+123+516+231"
+
+
+def ring_xyz(station, ring):
+    offset = FIELD_RING_PITCH * (ring - 2)
+    if station == "rough":
+        return (-offset, FIELD_ROUGH_CENTER[1], GROUND_Z)
+    return (FIELD_STORAGE_CENTER[0], offset, GROUND_Z)

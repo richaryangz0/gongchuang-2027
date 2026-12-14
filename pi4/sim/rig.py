@@ -36,11 +36,13 @@ def forward(pose, wheel_deg, pod_deg, joints):
     x, y, heading = pose
     z = (0., 0., 1.)
     chassis = translation((x, y, 0.)) @ rotate(z, (0., 0., 0.), heading)
-    tower = chassis @ rotate(z, G.GIMBAL_AXIS, joints["gimbal_deg"])
+    gimbal = G.GIMBAL_HOME_OFFSET_DEG + joints["gimbal_deg"]
+    tower = chassis @ rotate(z, G.GIMBAL_AXIS, gimbal)
     lift = tower @ translation((0., 0., joints["lift_mm"]-AXES["lift_mm"].reference))
     shift = joints["extend_mm"]-AXES["extend_mm"].reference
     tool = lift @ translation(shift * np.asarray(G.EXTEND_DIR))
     jaw = joints["jaw_deg"]
+    tray = chassis @ rotate(z, G.TRAY_AXIS, joints["tray_deg"])
     transforms = {
         "body": chassis,
         "tower": tower,
@@ -49,11 +51,13 @@ def forward(pose, wheel_deg, pod_deg, joints):
         "camera": tool,
         "jaw0": tool @ rotate(G.EXTEND_DIR, G.JAW_AXES[0], -jaw),
         "jaw1": tool @ rotate(G.EXTEND_DIR, G.JAW_AXES[1], jaw),
-        "tray": chassis @ rotate(z, G.TRAY_AXIS, joints["tray_deg"]),
+        "tray": tray,
+        "tray_camera": tray,
     }
     # 滚动时接地点相对轮心速度与车速相反。SW 前向 +Y，故轮轴取 -X。
     for i, value in enumerate(wheel_deg):
         transforms[f"wheel{i}"] = chassis @ rotate((-1, 0, 0), G.WHEEL_AXES[i], value)
     for i, axis in enumerate(((-1, 0, 0), (0, 1, 0))):
-        transforms[f"pod{i}"] = chassis @ rotate(axis, G.POD_AXES[i], pod_deg[i])
+        transforms[f"pod{i}"] = (chassis @ translation((0., 0., G.POD_COMPRESSION_MM)) @
+                                 rotate(axis, G.POD_AXES[i], pod_deg[i]))
     return transforms

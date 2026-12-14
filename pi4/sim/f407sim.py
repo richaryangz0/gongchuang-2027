@@ -106,6 +106,7 @@ class SimF407:
 
     def __init__(self, boot_id=None, mechanism=None):
         self.mechanism = mechanism if mechanism is not None else Mechanism()
+        self.display = None
         self.boot_id = boot_id if boot_id is not None else random.getrandbits(32)
         self._nonce = self.boot_id
         self.rx_buf = b""
@@ -197,6 +198,13 @@ class SimF407:
             self.rx_buf = self.rx_buf[n+8:]
 
     def _accept(self, ftype, seq, payload, now_us):
+        if ftype == 0x15 and len(payload) == 20:
+            code, picked, placed = struct.unpack("<16sHH", payload)
+            code = code.split(b"\0", 1)[0]
+            if any(ch not in b"0123456789+" for ch in code):
+                return False
+            self.display = [code.decode("ascii"), picked, placed]
+            return True
         # 对齐 407/Core/safety.c。模型没有外设 live_faults。
         if ftype == TYPE_CONTROL and len(payload) == 8:
             op, version, reserved, token = struct.unpack("<BBHI", payload)
@@ -370,6 +378,7 @@ class SimF407:
         """
         return {
             "joints": self.mechanism.snapshot(),
+            "display": self.display,
             "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
                      math.degrees(self.pose[2])],
             "wheel_deg": [t / STEPS_PER_MOTOR_REV * 360.0

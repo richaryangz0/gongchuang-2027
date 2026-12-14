@@ -11,7 +11,7 @@ WHITE = (.98, .98, .98)
 BLACK = (.015, .018, .023)
 BLUE = (.015, .07, .92)
 YELLOW = (1., .982, .71)
-EXAMPLE_TASK = "156+123+516+231"
+EXAMPLE_TASK = G.TASK
 
 
 def box(x, y, z, w, d, h, color):
@@ -81,14 +81,18 @@ def board():
     return mesh.compute_vertex_normals()
 
 
-def raw_station():
+def raw_station(include_blocks=True):
     x, y = G.RAW_CENTER
     z = G.GROUND_Z + G.RAW_HEIGHT
     mesh = cylinder(x, y, z-G.RAW_HEIGHT, 90, G.RAW_HEIGHT-10, (.32, .38, .45))
     mesh += cylinder(x, y, z-10, G.RAW_RADIUS, 10, WHITE)
-    for angle, color in zip((-90, 30, 150), ((.92, .05, .03), BLACK, (.06, .68, .96))):
-        a = math.radians(angle)
-        u, v = x+100*math.cos(a), y+100*math.sin(a)
-        mesh += cylinder(u, v, z, 25, 30, color)
-        mesh += cylinder(u, v, z+30, 15, 30, color)
+    if include_blocks:
+        for angle, color in zip((-90, 30, 150), ((.92, .05, .03), BLACK, (.06, .68, .96))):
+            a = math.radians(angle)
+            mesh += block(x+100*math.cos(a), y+100*math.sin(a), z, color)
     return mesh.compute_vertex_normals()
+
+
+def block(x, y, z, color):
+    return (cylinder(x, y, z, 25, 30, color)
+            + cylinder(x, y, z+30, 15, 30, color)).compute_vertex_normals()

@@ -12,6 +12,7 @@ python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
 # v2 链路使用临时 PTY 和本机 UDP。关节正解测试用 NumPy，3D 网格与 Open3D 留在开发机。
 python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
 python3 "$ROOT/pi4/sim/tests/test_mechanism.py"
+python3 "$ROOT/pi4/sim/tests/test_match.py"
 python3 "$ROOT/pi4/sim/tests/test_link.py"
 
 # ---------------------------------------------------------------- 视觉测试

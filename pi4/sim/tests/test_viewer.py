@@ -1,5 +1,7 @@
 """Windows 本地 1005 网格与初赛场景检查，不需要打开 SW 或窗口。"""
 import json
+import socket
+from types import SimpleNamespace
 from pathlib import Path
 import sys
 import unittest
@@ -25,6 +27,27 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
+    def test_preview_udp_and_image_widgets(self):
+        import cv2
+        import viewer
+        from open3d.visualization import gui
+        rx = viewer.UdpState(0)
+        self.addCleanup(rx.sock.close)
+        frame = np.zeros((468, 416, 3), np.uint8)
+        frame[:234, :, 0] = 220
+        frame[234:, :, 2] = 235
+        ok, jpg = cv2.imencode(".jpg", frame)
+        self.assertTrue(ok)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+            tx.sendto(b"V"+jpg.tobytes(), rx.sock.getsockname())
+            tx.sendto(b'{"joints":{},"stage":"qr"}', rx.sock.getsockname())
+        self.assertEqual(rx.poll()["stage"], "qr")
+        widgets = [gui.ImageWidget(open3d.geometry.Image(np.zeros((180, 320, 3), np.uint8)))
+                   for _ in range(2)]
+        inspector = SimpleNamespace(rx=rx, feeds=widgets, width=320, height=180, frames=0)
+        self.assertTrue(viewer.Inspector.show_cameras(inspector))
+        self.assertIsNone(rx.images)
+
     def test_surface(self):
         import field
         mesh = field.surface()
@@ -59,7 +82,8 @@ class RigTest(unittest.TestCase):
             cls.members = json.loads(data["members"].item())
 
     def test_no_duplicate_static_parts(self):
-        self.assertEqual(len(self.meshes), 14)
+        self.assertEqual(len(self.meshes), 15)
+        self.assertEqual(self.members["tray_camera"], ["夹爪相机1005-1"])
         self.assertLess(self.meshes["body"].get_max_bound()[2], 85)
         self.assertGreater(self.meshes["tower"].get_max_bound()[2], 300)
         names = [n for group in self.members.values() for n in group]

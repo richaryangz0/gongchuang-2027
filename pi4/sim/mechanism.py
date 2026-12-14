@@ -56,6 +56,7 @@ class Mechanism:
     """节点输入为部分关节目标，输出为独立位置、到位和上下限。无图形依赖。"""
 
     def __init__(self, **initial):
+        self.speed_scale = 1.
         self.axes = {name: Axis(spec) for name, spec in AXES.items()}
         self.command(**initial)
         for axis in self.axes.values():
@@ -79,7 +80,7 @@ class Mechanism:
         if not math.isfinite(dt) or dt < 0:
             raise ValueError("dt 必须为有限非负秒")
         for axis in self.axes.values():
-            axis.tick(dt)
+            axis.tick(dt * self.speed_scale)
 
     def snapshot(self):
         return {key: asdict(axis.feedback()) for key, axis in self.axes.items()}
