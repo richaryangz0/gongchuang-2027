@@ -94,5 +94,18 @@ def raw_station(include_blocks=True):
 
 
 def block(x, y, z, color):
-    return (cylinder(x, y, z, 25, 30, color)
-            + cylinder(x, y, z+30, 15, 30, color)).compute_vertex_normals()
+    """比赛图 5 的闭合旋转体。共用四圈顶点，避免内部封盖。"""
+    n = 64
+    a = np.arange(n)*math.tau/n
+    rings = [np.column_stack((r*np.cos(a), r*np.sin(a), np.full(n, h)))
+             for h, r in G.BLOCK_PROFILE]
+    vertices = np.vstack([*rings, (0., 0., 0.), (0., 0., G.BLOCK_HEIGHT)])
+    top = n*(len(rings)-1)
+    faces = []
+    for i in range(n):
+        j = (i+1) % n
+        faces.extend([(top+n, j, i), (top+n+1, top+i, top+j)])
+        for k in range(0, top, n):
+            faces.extend([(k+i, k+j, k+n+j), (k+i, k+n+j, k+n+i)])
+    mesh = Mesh(o3d.utility.Vector3dVector(vertices), o3d.utility.Vector3iVector(faces))
+    return mesh.translate((x, y, z)).paint_uniform_color(color).compute_vertex_normals()

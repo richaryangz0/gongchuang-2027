@@ -11,7 +11,7 @@ import numpy as np
 SIM = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SIM), str(SIM.parent/"motion"), str(SIM.parent/"vision/detect")]
 import geometry as G
-from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL
+from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL, plane_board
 from course import route_data
 from handling import Handling, LOOK_QR, OPEN, RAW, TRANSFER, TRAY_INDEX, above, inverse
 from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point
@@ -41,7 +41,7 @@ class MatchTests(unittest.TestCase):
         return snap
 
     def test_remote_qr_requires_camera_and_votes(self):
-        self.pose(tray_deg=0.)
+        self.pose(tray_deg=TRAY_INDEX[0])
         for n in range(4):
             self.assertIsNone(self.vision.read("qr", "raw", n/10.).measure)
         self.pose(tray_deg=LOOK_QR)
@@ -49,12 +49,31 @@ class MatchTests(unittest.TestCase):
             self.assertIsNone(self.vision.read("qr", "raw", .5+n/10.).measure)
         qr = self.vision.read("qr", "raw", .7)
         self.assertEqual(qr.measure, G.TASK)
+        u, v = self.rear.project(plane_board(80, 80)).mean(axis=0)
+        self.assertAlmostEqual(u, 640., delta=3.)
+        self.assertAlmostEqual(v, 360., delta=20.)
         self.assertEqual(cv2.imdecode(np.frombuffer(qr.preview, np.uint8), 1).shape, (468, 416, 3))
         self.assertLess(len(qr.preview), 65507)
         self.rear.texture[:] = 255
         self.vision.voter.reset()
         for n in range(5):
             self.assertIsNone(self.vision.read("qr", "raw", 1.+n/10.).measure)
+
+    def test_cameras_move_independently_after_qr(self):
+        def live(tray, jaw):
+            self.pose(tray_deg=tray, jaw_deg=jaw, **above(RAW))
+            obs = self.vision.read("", "raw")
+            self.assertEqual(obs.lines, [])
+            return np.vsplit(cv2.imdecode(np.frombuffer(obs.preview, np.uint8), 1), 2)
+
+        a, b = live(LOOK_QR, OPEN)
+        c, d = live(TRAY_INDEX[0], OPEN)
+        self.assertGreater(cv2.absdiff(a, c).mean(), 5)
+        self.assertLess(cv2.absdiff(b, d)[10:].mean(), .1)
+        e, f = live(TRAY_INDEX[0], 12.)
+        self.assertLess(cv2.absdiff(c, e)[:-10].mean(), .1)
+        self.assertGreater(cv2.absdiff(d, f).mean(), 2)
+        self.assertGreater(cv2.absdiff(e, f).mean(), 20)
 
     def test_no_qr_does_not_advance(self):
         arm = Handling(self.axes)

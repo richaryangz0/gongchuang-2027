@@ -58,6 +58,8 @@ class SyntheticCapture:
     """提供和 camera.open_cap 返回值相同的 read() 帧入口，每次取最新快照。"""
 
     def __init__(self, role, task, focal):
+        if role not in ("top", "rear"):
+            raise ValueError(f"未知镜头 {role!r}")
         self.role = role
         self.focal = focal
         self.snap = None
@@ -80,7 +82,7 @@ class SyntheticCapture:
     def floor(self):
         self.image[:] = GREY
         if self.role == "rear":
-            self.image[:HEIGHT//2] = (84, 76, 68)
+            self.background()
         for x in (-425., 425.):
             for y in (-425., 425.):
                 self.polygon(rectangle(x, y, 450., 450.), (186, 237, 241))
@@ -105,7 +107,38 @@ class SyntheticCapture:
                                     INK, max(1, round(scale*G.RING_STROKE)), cv2.LINE_AA)
                 cv2.putText(self.image, str(index), (center[0]-round(8*scale), center[1]+round(10*scale)),
                             cv2.FONT_HERSHEY_SIMPLEX, scale, INK, max(1, round(2*scale)), cv2.LINE_AA)
-        self.polygon(circle((*G.RAW_CENTER, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS), WHITE)
+        surface = circle((*G.RAW_CENTER, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
+        if self.role == "rear":
+            for r, low, high, color in [(90., 0., 80., (95, 90, 86)),
+                                       (G.RAW_RADIUS, 80., G.RAW_HEIGHT, (195, 195, 195))]:
+                base = circle((*G.RAW_CENTER, G.GROUND_Z+low), r)
+                self.side(base, base + (0., 0., high-low), color)
+        self.polygon(surface, WHITE)
+
+    def background(self):
+        """水平镜头的简化室内背景。场外墙面和立缝仅用来显示视差，不给检测器加提示。"""
+        for i in range(16):
+            shade = 118+i*3
+            self.image[i*HEIGHT//32:(i+1)*HEIGHT//32] = (shade+14, shade+6, shade)
+        for axis in (0, 1):
+            for sign in (-1, 1):
+                for j in range(-4, 5):
+                    xy = [j*750., j*750.]
+                    xy[axis] = sign*3000.
+                    uv = self.project([[*xy, 0.], [*xy, 850.]])
+                    if uv is not None and 0 <= uv[0, 0] < WIDTH:
+                        cv2.line(self.image, (round(float(uv[0, 0])), 0),
+                                 (round(float(uv[0, 0])), HEIGHT//2), (136, 128, 122), 2)
+        # 从每一列射线求与场地外边的交点，保留水平视角的地平线和场地边界。
+        u = (np.arange(WIDTH)-WIDTH/2)/self.focal
+        ray = self.axes[2, :2]+u[:, None]*self.axes[0, :2]
+        edge = np.where(ray >= 0, G.FIELD_SIZE/2, -G.FIELD_SIZE/2)
+        depth = np.min((edge-self.eye[:2])/np.where(abs(ray) < 1e-9, 1e-9, ray), axis=1)
+        rows = HEIGHT/2+self.focal*(self.eye[2]-G.GROUND_Z)/np.maximum(1., depth)
+        border = np.column_stack((np.arange(WIDTH), np.clip(rows, 0, HEIGHT))).astype(np.int32)
+        cv2.fillPoly(self.image, [np.vstack((border, [WIDTH, HEIGHT//2], [0, HEIGHT//2])).astype(
+            np.int32)], (139, 144, 149))
+        cv2.polylines(self.image, [border], False, (216, 216, 214), 2)
 
     def board(self):
         self.polygon(plane_board(297., 210.), WHITE)
@@ -120,19 +153,21 @@ class SyntheticCapture:
         cv2.warpPerspective(self.texture, matrix, (w, h), self.image[y:y+h, x:x+w],
                             borderMode=cv2.BORDER_TRANSPARENT)
 
+    def side(self, lower, upper, color):
+        points = self.project(np.vstack((lower, upper)))
+        if points is not None:
+            hull = cv2.convexHull(np.rint(points).astype(np.int32))
+            cv2.fillConvexPoly(self.image, hull, color, cv2.LINE_AA)
+
     def block(self, block):
         x, y, z = block["xyz"]
         color = np.array(block["rgb"][::-1]) * 255
-        for radius in (25., 15.):
-            lower = circle((x, y, z), radius)
-            z += 30.
-            upper = circle((x, y, z), radius)
-            points = self.project(np.vstack((lower, upper)))
-            if points is not None:
-                hull = cv2.convexHull(points.astype(np.int32))
-                cv2.fillConvexPoly(self.image, hull, tuple(color*.81), cv2.LINE_AA)
-            self.polygon(upper, tuple(color),)
-            color *= 1.07
+        rings = [circle((x, y, z+h), r) for h, r in G.BLOCK_PROFILE]
+        # 同一母线给出圆柱和中间锥台。相邻圆周的投影凸包是各段的轮廓。
+        for lower, upper, shade in zip(rings, rings[1:], (.78, .92, .8)):
+            self.side(lower, upper, tuple(color*shade))
+        if self.eye[2] > z+G.BLOCK_HEIGHT:
+            self.polygon(rings[-1], tuple(np.minimum(color*1.08, 255)))
 
     def read(self):
         if self.snap is None:

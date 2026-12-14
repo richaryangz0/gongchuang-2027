@@ -20,6 +20,7 @@ from rig import forward
 from sim_main import make_sim
 
 ROOT = Path(__file__).resolve().parents[2]
+CAMERA_LABEL_PX = 24
 NAMES = {"gimbal_deg": "云台", "lift_mm": "升降", "extend_mm": "伸缩",
          "jaw_deg": "夹爪", "tray_deg": "后盘"}
 COLORS = {
@@ -210,6 +211,27 @@ def drive_command(port, zone, match=False, speed=1.):
                      "--viewer-port", str(port), "--seconds", "60"]
 
 
+def preview_rgb(jpeg, width, height):
+    """UDP 的单帧上下排布保持到最后一次纹理上传，防止两路串图。"""
+    import cv2
+    frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if frame is None or frame.shape != (468, 416, 3):
+        return None
+    # 保留每个镜头的全部视野，标识单独占一行。
+    stride = height+CAMERA_LABEL_PX
+    image = np.empty((stride*2, width, 3), np.uint8)
+    for i, name, color in [(0, "01   REAR  /  QR", (209, 205, 59)),
+                           (1, "02   GRIPPER  /  DOWN", (71, 181, 253))]:
+        y = i*stride
+        image[y+CAMERA_LABEL_PX:y+stride] = cv2.resize(
+            frame[i*234:(i+1)*234], (width, height), interpolation=cv2.INTER_AREA)
+        image[y:y+CAMERA_LABEL_PX] = (34, 27, 21)
+        image[y:y+CAMERA_LABEL_PX, :5] = color
+        cv2.putText(image, name, (13, y+16), cv2.FONT_HERSHEY_SIMPLEX,
+                    .44, color, 1, cv2.LINE_AA)
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+
 class Inspector:
     def __init__(self, args):
         self.args = args
@@ -281,17 +303,15 @@ class Inspector:
             self.match_status = gui.Label("")
             self.match_status.text_color = gui.Color(.94, .68, .29)
             self.panel.add_child(self.match_status)
-        self.feeds = []
+        self.feed = None
         self.frames = 0
         if self.args.match:
             self.width = int(18*em)
             self.height = self.width*9//16
-            for name in ("后盘相机   /   任务码", "夹爪相机   /   物块与圆环"):
-                self.panel.add_child(gui.Label(name))
-                blank = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-                view = gui.ImageWidget(o3d.geometry.Image(blank))
-                self.feeds.append(view)
-                self.panel.add_child(view)
+            self.panel.add_child(gui.Label("上  后盘平视   /   下  夹爪俯视"))
+            blank = np.zeros(((self.height+CAMERA_LABEL_PX)*2, self.width, 3), dtype=np.uint8)
+            self.feed = gui.ImageWidget(o3d.geometry.Image(blank))
+            self.panel.add_child(self.feed)
         self.panel.add_fixed(.4*em)
         self.panel.add_child(gui.Label("运动副      反馈 / 目标      状态"))
         self.sliders, self.readouts = {}, {}
@@ -311,16 +331,13 @@ class Inspector:
         self.panel.add_child(self.wheels)
 
     def show_cameras(self):
-        if not self.feeds or not self.rx.images:
+        if self.feed is None or not self.rx.images:
             return False
-        import cv2
-        frame = cv2.imdecode(np.frombuffer(self.rx.images, np.uint8), cv2.IMREAD_COLOR)
+        rgb = preview_rgb(self.rx.images, self.width, self.height)
         self.rx.images = None
-        if frame is None or frame.shape != (468, 416, 3):
+        if rgb is None:
             return False
-        for widget, image in zip(self.feeds, np.vsplit(frame, 2)):
-            rgb = cv2.cvtColor(cv2.resize(image, (self.width, self.height)), cv2.COLOR_BGR2RGB)
-            widget.update_image(o3d.geometry.Image(rgb))
+        self.feed.update_image(o3d.geometry.Image(rgb))
         self.frames += 1
         if self.frames == 1:
             print("[viewer] 已更新双相机画面", flush=True)

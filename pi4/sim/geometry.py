@@ -14,8 +14,9 @@ GIMBAL_AXIS = (0., 85., 0.)
 TRAY_AXIS = (0., -80., 0.)
 TRAY_Z = 25.5
 TRAY_RADIUS = 44.
-REAR_LENS = (47.3, -84.94, 31.5)
-REAR_FORWARD = (-.017204111, .999851998, 0.)
+# SW 1005 后摄镜筒直径 12 的外端面中心和朝外法线，实际光心需独立标定。
+REAR_LENS = (63.73108, -110.7761, 31.5)
+REAR_FORWARD = (.896862356, -.442309750, 0.)
 EXTEND_DIR = (0.544450593, -0.838792913, 0.)  # 滑台1005-1 局部 +X
 # 0° 指向 1005 电池中部，射线经过 SW 平面坐标约 (93.25, 93.2) mm。
 GIMBAL_HOME_YAW_DEG = 5.
@@ -56,6 +57,10 @@ RAW_HEIGHT = 90.
 RAW_CENTER = (0., FIELD_SIZE/2 + RAW_RADIUS - 80.)  # 转盘伸入场内 75~85
 QR_POS = (1200., 0.)
 TASK = "156+123+516+231"
+# 命题与运行图 5，沿轴线自底向上的 (高度, 半径)，单位 mm。
+BLOCK_PROFILE = ((0., 25.), (8., 25.), (52., 15.), (60., 15.))
+BLOCK_HEIGHT = BLOCK_PROFILE[-1][0]
+BLOCK_RADIUS = BLOCK_PROFILE[0][1]
 
 
 def ring_xyz(station, ring):

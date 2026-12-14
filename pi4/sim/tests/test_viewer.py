@@ -27,7 +27,7 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
-    def test_preview_udp_and_image_widgets(self):
+    def test_preview_udp_and_image_widget(self):
         import cv2
         import viewer
         from open3d.visualization import gui
@@ -42,11 +42,27 @@ class SceneTest(unittest.TestCase):
             tx.sendto(b"V"+jpg.tobytes(), rx.sock.getsockname())
             tx.sendto(b'{"joints":{},"stage":"qr"}', rx.sock.getsockname())
         self.assertEqual(rx.poll()["stage"], "qr")
-        widgets = [gui.ImageWidget(open3d.geometry.Image(np.zeros((180, 320, 3), np.uint8)))
-                   for _ in range(2)]
-        inspector = SimpleNamespace(rx=rx, feeds=widgets, width=320, height=180, frames=0)
+        rgb = viewer.preview_rgb(rx.images, 320, 180)
+        rear, gripper = np.vsplit(rgb, 2)
+        self.assertEqual(len(rear), 180+viewer.CAMERA_LABEL_PX)
+        # JPEG 色度采样会混合拼接缝两侧最外一行，在每幅图内多处验证通道。
+        for y in (viewer.CAMERA_LABEL_PX+8, 90, -8):
+            np.testing.assert_allclose(rear[y, 160], [0, 0, 220], atol=3)
+            np.testing.assert_allclose(gripper[y, 160], [235, 0, 0], atol=3)
+        widget = gui.ImageWidget(open3d.geometry.Image(np.zeros_like(rgb)))
+        inspector = SimpleNamespace(rx=rx, feed=widget, width=320, height=180, frames=0)
         self.assertTrue(viewer.Inspector.show_cameras(inspector))
         self.assertIsNone(rx.images)
+
+    def test_block_profile_figure_5(self):
+        import field
+        block = field.block(0., 0., 0., (1., 0., 0.))
+        xyz = np.asarray(block.vertices)
+        self.assertTrue(block.is_watertight())
+        self.assertEqual(set(xyz[:, 2]), {0., 8., 52., 60.})
+        for z, r in ((0., 25.), (8., 25.), (52., 15.), (60., 15.)):
+            radii = np.linalg.norm(xyz[xyz[:, 2] == z, :2], axis=1)
+            np.testing.assert_allclose(radii[radii > 0], r)
 
     def test_surface(self):
         import field
@@ -105,6 +121,15 @@ class RigTest(unittest.TestCase):
         np.testing.assert_allclose(self.meshes["lift"].get_min_bound()[1], -148.099, atol=.3)
         np.testing.assert_allclose(self.meshes["jaw0"].get_min_bound(),
                                    [31.245, -81.088, 111.944], atol=.3)
+
+    def test_rear_lens_matches_exit_face(self):
+        vertices = np.asarray(self.meshes["tray_camera"].vertices)
+        axial = vertices @ G.REAR_FORWARD
+        front = vertices[axial > axial.max()-.01]
+        radii = np.linalg.norm(front-G.REAR_LENS, axis=1)
+        self.assertEqual(len(front), 35)
+        self.assertLess(radii.min(), .01)
+        np.testing.assert_allclose(radii[radii > .01], 6., atol=.01)
 
     def test_fit_both_start_zones(self):
         import viewer

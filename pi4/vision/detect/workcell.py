@@ -35,7 +35,7 @@ class WorkcellVision:
         self.voter = QrVoter()
         self.tracker = TurntableTracker(window_s=.55, min_frames=3, jump_px=105., free_sign=-1)
         self.last_mode = ""
-        # 抬升后若留在原料盘，半径约为原来的 83/137。阈值取两种情况的中间值。
+        # 空抓后物块留在盘面，投影半径约为近距时的 0.56 倍。持物时约为 1。
         self.grip = VerifyGraspTracker(shrink_ratio=.8)
         self.grip_color = None
 
@@ -95,12 +95,12 @@ class WorkcellVision:
 
     def block(self, frame, station, result):
         mode, _, color = result.mode.partition(":")
-        # 轮廓取外径 50 mm 的台肩平面。夹持后相机到台肩的距离固定约 83 mm。
-        distance = 137. if station == "raw" else 227.
+        # 图 5：远处由底座上缘 (z=8) 确定外轮廓；夹持近距时由顶面 (z=60) 确定。
+        distance = 159. if station == "raw" else 249.
         if mode == "stack":
-            distance = 167.
+            distance = 189.
         if mode in ("verify", "baseline"):
-            distance = 83.
+            distance = 53.
         meta = self.calibration(frame, distance)
         blocks = detect_blocks(frame, meta)
         candidates = [b for b in blocks if not color or b.cid == int(color)]

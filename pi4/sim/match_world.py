@@ -9,7 +9,6 @@ from rig import forward
 RGB = {1: [.88, .11, .07], 2: [.95, .77, .1], 3: [.16, .25, .66],
        4: [.26, .65, .19], 5: [.13, .14, .15], 6: [.47, .68, .81]}
 POCKET_ANGLES = (34.16, -85.84, 154.16)
-BLOCK_HEIGHT = 60.
 GRIP_HEIGHT = 54.
 XY_TOL = 9.
 Z_TOL = 3.
@@ -139,7 +138,7 @@ class World:
             if gap <= 0:
                 raise RuntimeError(f"车体与地标 {center} 相交，车体位姿 {pose}")
         for xyz in self.placed_xyz.values():
-            if footprint_gap(pose, xyz[:2], (25., 25.)) <= 0:
+            if footprint_gap(pose, xyz[:2], (G.BLOCK_RADIUS, G.BLOCK_RADIUS)) <= 0:
                 raise RuntimeError(f"车体碰到已放物料 {xyz}")
 
     def sources(self, snap, now):
@@ -209,7 +208,7 @@ class World:
             target = G.ring_xyz("temp", ring)
             if stack:
                 x, y, z = self.placed_xyz[stack[0]]
-                target = (x, y, z + BLOCK_HEIGHT)
+                target = (x, y, z + G.BLOCK_HEIGHT)
         if not touches(grip, target):
             raise RuntimeError(f"放置偏差过大 {grip} → {target}")
         self.placed_xyz[block] = (*grip[:2], target[2])

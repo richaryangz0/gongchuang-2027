@@ -14,10 +14,13 @@ TRAY_INDEX = (-124.16, -4.16, 115.84)
 TRANSFER = (0., -124., 25.5)
 OPEN = 24.
 CLOSED = 0.
-LOOK_QR = -124.
+# 原料工位到码板的标称方向 atan2(-825, 1200)，扣除后摄安装角
+# -26.251° 和镜头相对径向的 0.587 mm 横向偏置。真机按实测外参回填。
+LOOK_QR = -8.28
 RAW = (0., 265., 8.)
 FLOOR = -82.
-STOW = {"lift_mm": 145., "extend_mm": 3.271232217, "jaw_deg": 0., "tray_deg": 0.}
+# 行车保持第一槽在交接点。首批到站单独转向读码，再将首槽转回。
+STOW = {"lift_mm": 145., "extend_mm": 3.271232217, "jaw_deg": 0., "tray_deg": TRAY_INDEX[0]}
 
 
 def inverse(x, y, bottom):
