@@ -68,12 +68,18 @@ class PickMachine:
             抓到第 1 个之前，近点颜色 == 本批第 1 个要抓的 → "pick"（近点就是它）；
             抓到第 1 个之后，或颜色不匹配 → "wait"（等第 2 个转过近点定方向三色）。
         已在 DIR_KNOWN 阶段则忽略（不再看近点，改按推算位置抓）。
+
+        记录规则（Issue #62 缺陷 1）：**颜色变化才追加** —— 同一物块在近点会停留
+        十几帧，逐帧追加会让 seen 变成 [4,4,4,...]，on_turntable 取 seen[-2]/seen[-1]
+        时 c1==c2 推断永远失败，阶段二死锁。颜色变化 = 新物块转入近点（转盘三块
+        颜色互异），seen 因此是"先后经过近点的物块颜色序列"。
         """
         if self.phase != PickPhase.DIR_UNKNOWN:
             return "ignore"
         if not self.remaining:
             return "done"
-        self.seen.append(color)
+        if not self.seen or self.seen[-1] != color:
+            self.seen.append(color)
         if self.grabbed == 0 and color == self.target_colors[0]:
             return "pick"
         return "wait"
