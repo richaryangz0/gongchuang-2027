@@ -264,7 +264,8 @@ class Match:
         if self.clock.last[0] > LIMIT_S:
             print(f"[match] 已超出初赛时限 {timing['overrun_s']} s，流程跑通，比赛超时", flush=True)
         print(json.dumps({"zone": self.args.zone, "stations": self.trace, "timing": timing,
-                          "firmware": self.args.firmware, "camera": self.vision.stats(),
+                          "firmware": self.args.firmware, "profile": self.args.profile,
+                          "camera": self.vision.stats(),
                           "display": self.result, "stacks": {
                               ring: [b.color for b in stack]
                               for ring, stack in self.world.temp.items()},
@@ -303,6 +304,8 @@ def main():
     ap.add_argument("--clockwise", action="store_true")
     ap.add_argument("--capture-dir", type=Path)
     ap.add_argument("--axis-rate", type=float, default=1.)
+    ap.add_argument("--profile", choices=("braking", "legacy"), default="braking",
+                    help="平移速度规划，legacy 保留旧版比例控制供对照")
     ap.add_argument("--rear-focal", type=float, default=REAR_FOCAL)
     ap.add_argument("--top-focal", type=float, help="下视去畸变焦距，px")
     ap.add_argument("--config", type=Path)
@@ -366,7 +369,7 @@ def main():
         args.recorder = None
         trace = []
         if args.record_dir:
-            options = ("backend", "zone", "seed", "firmware", "axis_rate", "slip", "gyro_bias",
+            options = ("backend", "zone", "seed", "firmware", "profile", "axis_rate", "slip", "gyro_bias",
                        "gyro_noise", "camera_drop", "link_delay_ms", "stall_axis", "top_focal",
                        "rear_focal", "clockwise", "fail_first_pick", "task_code", "raw_order",
                        "imu_offset_us", "pair_us")
@@ -392,8 +395,11 @@ def main():
         sim.gyro_noise_dps = args.gyro_noise
         sim.sensor_rng.seed(args.seed)
         start = ",".join(map(str, map_center(sim)))
+        nav_cmd = [args.nav_bin, str(pty.master), "--stream", start, str(args.pair_us)]
+        if args.profile == "braking":
+            nav_cmd.append("braking")
         nav = stack.enter_context(child(
-            [args.nav_bin, str(pty.master), "--stream", start, str(args.pair_us)], pass_fds=(pty.master,),
+            nav_cmd, pass_fds=(pty.master,),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE))
         viewer = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) \
             if args.viewer_port else None

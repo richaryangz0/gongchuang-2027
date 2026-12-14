@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
     bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
     bool wait_stow = stream;
     const bool has_start = stream || departing || std::strcmp(argv[2], "--start-center") == 0;
+    const bool braking = stream && argc == 6 && std::strcmp(argv[5], "braking") == 0;
+    if (braking) --argc;
     if ((has_start && argc < 4) || (!stream && has_start && argc < 5) ||
         (stream && (argc > 5 || fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0))) return 2;
     if (stream && argc == 5) {
@@ -77,13 +79,14 @@ int main(int argc, char** argv) {
     motion::ImuMsg im{};
     motion::EncoderMsg en{};
     uint32_t ss = 0, is = 0, es = 0;
-    motion::NavController nav;
+    motion::NavController nav(braking ? motion::NavLimits::matchProfile() : motion::NavLimits{});
     // 仅供两角出发演示。先按 PlannerNode::TRANSLATE 的车体系投影内收，
     // 避免 NavController 原地对准目标时车角扫出场地。单位 m、rad。
     const double exit_x = odom.x + .125;
     const double exit_y = odom.y + (odom.y > 1.2 ? -.125 : .125);
     const double start_heading = odom.theta;
     double exit_speed = 0;
+    motion::BodyVel translation{};
     double park_x = 0, park_y = 0, park_heading = 0;
     bool parking = false;
     std::string input;
@@ -131,7 +134,9 @@ int main(int argc, char** argv) {
             const double dy = (parking ? park_y : exit_y) - odom.y;
             const double dist = std::hypot(dx, dy);
             const auto& lim = nav.limits();
-            if (dist < lim.arrive_m) {
+            if (braking)
+                translation = motion::translationStep(lim, translation, dx, dy, odom.theta, dt);
+            if (dist < lim.arrive_m && translation.vx == 0 && translation.vy == 0) {
                 cmd.publish(wheelCmd({}));
                 departing = false;
                 if (parking) {
@@ -142,13 +147,17 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
-            const double c = std::cos(odom.theta), s = std::sin(odom.theta);
-            exit_speed = std::min({double(lim.v_max), dist*lim.kp_xy, exit_speed+lim.acc_lin*dt});
             const double heading = parking ? park_heading : start_heading;
             const float w = std::clamp(motion::angleWrap(float(heading-odom.theta))*lim.kp_th,
                                        -lim.w_max, lim.w_max);
-            cmd.publish(wheelCmd({float(exit_speed*(dx*c+dy*s)/dist),
-                                  float(exit_speed*(dy*c-dx*s)/dist), w}));
+            if (braking) {
+                cmd.publish(wheelCmd({translation.vx, translation.vy, w}));
+            } else {
+                const double c = std::cos(odom.theta), s = std::sin(odom.theta);
+                exit_speed = std::min({double(lim.v_max), dist*lim.kp_xy, exit_speed+lim.acc_lin*dt});
+                cmd.publish(wheelCmd({float(exit_speed*(dx*c+dy*s)/dist),
+                                      float(exit_speed*(dy*c-dx*s)/dist), w}));
+            }
             continue;
         }
         if (stream && arrived == goals.size()) {
@@ -200,6 +209,8 @@ int main(int argc, char** argv) {
                 break;
             }
             goals.push_back(p);
+            // 上一条指令后可停在工位数十秒，不能把作业时间算作起步加速时间。
+            if (braking) last_control = now;
             if (std::strcmp(mode, "park") == 0 || std::strcmp(mode, "translate") == 0) {
                 park_x = p.x;
                 park_y = p.y;
