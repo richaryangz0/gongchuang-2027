@@ -165,6 +165,16 @@ def main():
     finally:
         camera.platform_name = real_platform
 
+    # ---- 7. grasp_ok 的全部门限都能从命令行给（真机回填只改参数，不改代码）
+    cli = obs_client.build_parser().parse_args([])
+    check("cli_verify_knobs",
+          (cli.verify_base_frames, cli.verify_shrink, cli.verify_track_px,
+           cli.verify_miss_tol, cli.verify_recent_frames, cli.verify_occlusion_tol)
+          == (5, 0.6, 40.0, 2, 3, 0.0),
+          "base=%r shrink=%r track=%r miss=%r recent=%r occl=%r"
+          % (cli.verify_base_frames, cli.verify_shrink, cli.verify_track_px,
+             cli.verify_miss_tol, cli.verify_recent_frames, cli.verify_occlusion_tol))
+
     print("\n=== %s ===" % ("全部通过" if not FAILS else "有失败项: %s" % FAILS))
     return 0 if not FAILS else 1
 

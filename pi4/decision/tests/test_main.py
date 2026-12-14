@@ -106,6 +106,51 @@ def test_motion_feedback():
     dm.close()
 
 
+def test_grasp_frames_from_socket_parser():
+    from unittest.mock import patch
+    from engine import GraspAction
+
+    params = MatchParams()
+    dm = M.DecisionMain(params=params, obs_port=0, cmd_port=1)
+
+    def ingest(frame, received, ok=1, conf=0.9):
+        with patch.object(M.time, "monotonic", return_value=received):
+            dm.handle_obs_line(f"grasp_ok {frame} {ok} {conf}")
+
+    def verify(grasp, now):
+        return grasp.drive(now, dm.build_snapshot(now), params)[:2]
+
+    def enter_verify():
+        grasp = GraspAction(0., params, 1)
+        verify(grasp, 1.)
+        verify(grasp, 3.5)
+        return grasp
+
+    grasp = enter_verify()
+    ingest(100., 3.49)
+    verify(grasp, 3.55)
+    check("窗口前的缓存不能计数", grasp.count == 0)
+    ingest(101., 3.6)
+    verify(grasp, 3.6)
+    ingest(101., 3.65)
+    ingest(99., 3.66)
+    ingest(102., 3.67, conf=0)
+    for now in (3.7, 3.75, 3.8):
+        verify(grasp, now)
+    check("重复、倒序及零置信度不计数", grasp.count == 1
+          and dm.build_snapshot(3.8).grasp_received == 3.6)
+    check("单帧成功后断流会超时失败", verify(grasp, 6.0) == (True, False))
+
+    grasp = enter_verify()
+    for t, age in ((103., 3.6), (104., 3.7), (105., 4.1), (106., 4.2)):
+        ingest(t, age)
+        verify(grasp, age)
+    check("断流前的观测不计入恢复后的连续帧", grasp.count == 2)
+    ingest(107., 4.3)
+    check("三帧新观测通过", verify(grasp, 4.3) == (True, True))
+    dm.close()
+
+
 def test_e2e_demo():
     """全链路 E2E：假运动解算 + 假视觉 + 真 socket，走完两批到 SHOW_STATS。
 
@@ -164,6 +209,7 @@ def main():
     test_snapshot_mapping()
     test_nav_resets_arrived()
     test_motion_feedback()
+    test_grasp_frames_from_socket_parser()
     test_e2e_demo()
     print("")
     if FAIL:

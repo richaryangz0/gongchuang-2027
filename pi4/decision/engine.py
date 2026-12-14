@@ -41,8 +41,8 @@ class Snapshot:
     grasp_found: bool = None              # 去推算位置后视觉是否确认目标物块在（占位）
     grasp_ok: bool = None                 # grasp_ok 行：抓取校验结论（True=抓到；
                                           # None=窗口内未报告；连续 W 帧才采信）
-    grasp_stamp: float = None             # 来源帧的时间戳，用于去重
-    grasp_received: float = None          # 决策进程收到该帧的单调秒
+    grasp_stamp: float = None             # 发送端单调秒，只用于同源去重和排序
+    grasp_received: float = None          # 决策进程收包单调秒，用于本地时间窗口
     ring_idx: int = None                  # ring 行：当前对准环号（放置用，占位）
 
     # ---- 运动解算 ----
@@ -112,6 +112,7 @@ class GraspAction:
         self.deadline = None                   # VERIFY 超时（秒，Snapshot.now 口径）
         self.verify_start = None
         self.last_stamp = None
+        self.last_received = None
 
     def drive(self, now, snap, params):
         """推进一格。返回 (done, passed, cmd)；done=False 时 cmd 为 None。
@@ -139,11 +140,16 @@ class GraspAction:
         if now >= self.deadline:
             return not snap.motion_busy, False, None
         v = snap.grasp_ok
-        stamp = snap.grasp_stamp if snap.grasp_stamp is not None else snap.now
-        received = snap.grasp_received if snap.grasp_received is not None else snap.now
-        if (v is not None and self.verify_start <= received <= now and
-                (self.last_stamp is None or stamp > self.last_stamp)):
-            self.last_stamp = stamp
+        stamp, received = snap.grasp_stamp, snap.grasp_received
+        fresh_s = params.duration("verify_stale_s", 0.3)
+        if (v is not None and stamp is not None and received is not None
+                and self.verify_start <= received <= now
+                and now - received <= fresh_s
+                and (self.last_stamp is None or stamp > self.last_stamp)):
+            # 两端单调时钟的零点可以不同。只用决策进程收包时钟检查连续性。
+            if self.last_received is not None and received - self.last_received > fresh_s:
+                self.last, self.count = None, 0
+            self.last_stamp, self.last_received = stamp, received
             if v == self.last:
                 self.count += 1
             else:

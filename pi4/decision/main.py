@@ -95,10 +95,8 @@ class DecisionMain:
                 self.latest.pop(fields["what"], None)
                 return
             if kind == "grasp_ok":
-                last = self.latest.get(kind)
-                if last and t <= last[0]:
-                    return
-                if fields["conf"] <= 0:
+                previous = self.latest.get(kind)
+                if fields["conf"] <= 0 or (previous is not None and t <= previous[0]):
                     return
                 self.grasp_received = time.monotonic()
             self.latest[kind] = (t, fields)
@@ -272,7 +270,9 @@ class DecisionMain:
                         for line in lines:
                             self.handle_obs_line(line)
                     else:
-                        # 视觉断开：允许重新 accept（latest 里的电平保持）
+                        # 新连接可以重置发送时钟。清掉上一连接的抓取校验。
+                        self.latest.pop("grasp_ok", None)
+                        self.grasp_received = None
                         try:
                             s.close()
                         except OSError:
@@ -340,9 +340,7 @@ DEMO_OBS_SCRIPT = [
 class FakeVision(threading.Thread):
     """假视觉：按脚本时序把观测行发到 main 的观测端口。
 
-    loop_lines 非空时：脚本播完后按 0.14s 间隔交替循环发送新观测（电平语义 +
-    决策层同色去重，幂等）。用途：时长驱动后流程节奏变慢（Issue #62），batch2
-    的抓取观测不能靠一次性脚本定时，改由循环供给直到流程推进到它。
+    loop_lines 非空时，脚本播完后按模拟帧节拍循环，用当拍时钟给观测行打戳。
     """
 
     def __init__(self, port, script=None, loop_lines=None):
@@ -365,15 +363,16 @@ class FakeVision(threading.Thread):
                 time.sleep(wait)
             s.sendall((line + "\n").encode("utf-8"))
         i = 0
-        with s:
+        try:
             while self.loop_lines:
-                time.sleep(.14)
-                kind, _, fields = self.loop_lines[i % len(self.loop_lines)].split(maxsplit=2)
-                try:
-                    s.sendall(f"{kind} {time.monotonic():.6f} {fields}\n".encode("utf-8"))
-                except OSError:
-                    break
+                time.sleep(0.08)
+                kind, _, raw = self.loop_lines[i % len(self.loop_lines)].split(maxsplit=2)
+                s.sendall(f"{kind} {time.monotonic():.6f} {raw}\n".encode("utf-8"))
                 i += 1
+        except OSError:
+            pass
+        finally:
+            s.close()
 
 
 class FakeMotion(threading.Thread):

@@ -24,6 +24,9 @@ def check(name, cond, extra=""):
 
 
 def snap(**kw):
+    if kw.get("grasp_ok") is not None:
+        kw.setdefault("grasp_stamp", kw["now"])
+        kw.setdefault("grasp_received", kw["now"])
     s = Snapshot()
     for k, v in kw.items():
         setattr(s, k, v)
