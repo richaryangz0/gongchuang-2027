@@ -1,7 +1,7 @@
 // pi4/sim/sim_main.py 启动的 PTY 专用闭环。只接受继承的 PTY master，
 // 由内核给出对应 slave，无硬件设备路径选项。motion_main 的默认行为不变。
 #include "odom_options.h"
-#include <motion/serial_node_v2.h>
+#include <motion/axes_bridge.h>
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -43,7 +43,8 @@ int main(int argc, char** argv) {
     motion::odom_v2::Odom odom;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
     if (argc < 3) return 2;
-    const bool stream = std::strcmp(argv[2], "--stream") == 0;
+    const bool with_axes = std::strcmp(argv[2], "--stream-axes") == 0;
+    const bool stream = with_axes || std::strcmp(argv[2], "--stream") == 0;
     bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
     bool wait_stow = stream;
     const bool has_start = stream || departing || std::strcmp(argv[2], "--start-center") == 0;
@@ -76,7 +77,9 @@ int main(int argc, char** argv) {
     motion::Mailbox<motion::ImuMsg> imu;
     motion::Mailbox<motion::StatusMsg> status;
     motion::Mailbox<motion::DisplayMsg> display;
-    motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc, stream ? &display : nullptr);
+    motion::AxesBridge axes;
+    motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc, stream ? &display : nullptr,
+                              with_axes ? &axes.channel : nullptr);
     motion::StatusMsg st{};
     motion::ImuMsg im{};
     motion::EncoderMsg en{};
@@ -120,6 +123,10 @@ int main(int argc, char** argv) {
                 std::puts("ready");
                 std::fflush(stdout);
             }
+        }
+        if (with_axes && !axes.poll(st, en.ts_us, now)) {
+            error = "五轴未启用、反馈断流或会话异常";
+            break;
         }
         if (now - last_status >= 300ms || now - last_pair >= 300ms) {
             error = "STATUS 或可配对的 ENCODER/IMU 断流";
@@ -188,15 +195,12 @@ int main(int argc, char** argv) {
             const auto line = input.substr(0, end);
             input.erase(0, end + 1);
             if (line == "quit") break;
-            // 流模式握手只表示链路就绪。五轴收车全部到位后，编排器才允许内收。
-            if (wait_stow) {
-                if (line != "depart") { error = "尚未收到收车完成信号"; break; }
-                wait_stow = false;
-                departing = true;
-                last_control = leg = now;
+            if (with_axes && line.rfind("axes ", 0) == 0) {
+                if (!axes.issue(line, now)) { error = "五轴目标无效或上一组未完成"; break; }
+                cmd.publish(wheelCmd({}));
                 continue;
             }
-            if (line.rfind("display ", 0) == 0) {
+            if (!wait_stow && line.rfind("display ", 0) == 0) {
                 motion::DisplayMsg msg{};
                 unsigned picked, placed;
                 char extra;
@@ -209,6 +213,15 @@ int main(int argc, char** argv) {
                 msg.placed = uint16_t(placed);
                 display.publish(msg);
                 ++display_published;
+                continue;
+            }
+            if (with_axes && !axes.settled()) { error = "五轴尚未到位"; break; }
+            // 流模式握手只表示链路就绪。五轴收车全部到位后，编排器才允许内收。
+            if (wait_stow) {
+                if (line != "depart") { error = "尚未收到收车完成信号"; break; }
+                wait_stow = false;
+                departing = true;
+                last_control = leg = now;
                 continue;
             }
             motion::NavPose p{};
@@ -271,10 +284,10 @@ int main(int argc, char** argv) {
     const auto& stats = link.stats();
     std::printf("{\"center\":[%.9f,%.9f,%.9f],\"arrived\":%zu,\"pairs\":%u,\"max_skew_us\":%u,"
                 "\"encoder\":%u,\"imu\":%u,\"status\":%u,\"commands\":%u,"
-                "\"display_frames\":%u,\"crc_errors\":%u,\"bad_encoder\":%u,\"disarmed\":%s}\n",
+                "\"axes_targets\":%u,\"axes_states\":%u,\"display_frames\":%u,\"crc_errors\":%u,\"bad_encoder\":%u,\"disarmed\":%s}\n",
                 odom.x, odom.y, odom.theta, arrived, odom.pairs, odom.max_skew_us,
                 stats.rx_encoder, stats.rx_imu, stats.rx_status, stats.tx_session,
-                stats.tx_display, stats.crc_errors, stats.bad_encoder, stopped ? "true" : "false");
+                stats.tx_axes, stats.rx_axes, stats.tx_display, stats.crc_errors, stats.bad_encoder, stopped ? "true" : "false");
     if (error) std::fprintf(stderr, "[nav] %s\n", error);
     return error || !stopped || stats.crc_errors || stats.bad_encoder ? 1 : 0;
 }

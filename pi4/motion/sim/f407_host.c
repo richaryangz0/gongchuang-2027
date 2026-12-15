@@ -1,13 +1,14 @@
 /* WSL 主机适配。直接链接 407/Core 的可移植 C 源文件。
  * 输入为虚拟时钟、字节流、计数器和寄存器，不打开串口或调试器。 */
 #include "wire.h"
-#include "safety.h"
+#include "axes.h"
 #include "encoder.h"
 #include "mpu6050.h"
 #include <string.h>
 
 typedef struct {
     Safety safety;
+    AxesTarget axes;
     WireParser parser;
     Encoder enc[2];
     MPU6050 imu;
@@ -48,14 +49,15 @@ int gc_host_init(Host *h, uint32_t boot) {
 }
 
 static void status(Host *h, WireFrame *out, uint32_t now) {
-    safety_status(&h->safety, out, now, CAP_BENCH | CAP_IMU, h->parser.errors);
+    safety_status(&h->safety, out, now, CAP_BENCH | CAP_IMU | CAP_AXES, h->parser.errors);
 }
 
-/* 返回 40 字节 STATUS 数据及本批最新的 20 字节 DISPLAY（若有）。 */
-int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t out[60]) {
+/* 0..39 STATUS，40..59 可选 DISPLAY，60..83 当前五轴命令号与目标。 */
+int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t out[84]) {
     WireFrame frame;
     int length = 40;
     safety_tick(&h->safety, now);
+    axes_sync(&h->axes, &h->safety);
     if (h->parser.used && now-h->last_rx >= 5000u) {
         h->parser.used = 0;
         ++h->parser.errors;
@@ -66,12 +68,18 @@ int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t o
         if (frame.type == MSG_DISPLAY && frame.len == 20u) {
             memcpy(out+40, frame.data, 20);
             length = 60;
+        } else if (frame.type == MSG_AXES_TARGET) {
+            if (!axes_receive(&h->axes, &h->safety, &frame)) ++h->safety.rejected;
         } else {
             safety_receive(&h->safety, &frame, now, 0);
+            axes_sync(&h->axes, &h->safety);
         }
     }
     status(h, &frame, now);
     memcpy(out, frame.data, 40);
+    wire_put32(out+60, h->axes.id);
+    for (unsigned i=0; i<5; ++i)
+        wire_put32(out+64+4*i, (uint32_t)h->axes.goal[i]);
     return length;
 }
 
@@ -113,4 +121,12 @@ size_t gc_host_fast(Host *h, uint32_t now, uint16_t seq, uint16_t sample,
     wire_put16(m.data+16, (uint16_t)h->imu.temperature);
     wire_put16(m.data+18, sample);
     return n + wire_encode(out+n, &m);
+}
+
+size_t gc_host_axes(Host *h, uint32_t now, uint16_t seq, const uint8_t *sample, uint8_t *out) {
+    WireFrame f = {0, 0, seq, {0}};
+    AxesSample a = {{0}, sample[20], sample[21], sample[22], sample[23], sample[24], sample[25]};
+    for (unsigned i=0; i<5; ++i) a.position[i] = (int32_t)wire_u32(sample+4*i);
+    if (!axes_state(&f, &h->axes, &h->safety, now, &a)) return 0;
+    return wire_encode(out, &f);
 }

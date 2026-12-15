@@ -37,6 +37,73 @@ class SimTests(unittest.TestCase):
         self.sim.feed(command(self.token, seq) + control(2, self.token), 0)
         self.assertEqual(self.sim.state, STATE_ARMED)
 
+    def test_axes_are_atomic_session_bound_and_separate_from_watchdog(self):
+        s = self.sim
+        goal = (-65000, 145000, 190000, 25000, -120000)
+
+        def frame(i=1, token=self.token, positions=goal):
+            return build_frame(0x16, 42, struct.pack("<II5i", token, i, *positions))
+
+        before = s.mechanism.snapshot()
+        s.feed(frame(), 0.)  # 未武装
+        self.arm()
+        s.feed(frame(token=self.token ^ 1) + frame(2) + build_frame(0x16, 1, bytes(27)), .01)
+        for i, invalid in enumerate((-135001, 145001, -1, 25001, 135001)):
+            bad = list(goal)
+            bad[i] = invalid
+            s.feed(frame(positions=bad), .02)
+        self.assertEqual(s.reject_count, 9)
+        self.assertEqual(before, s.mechanism.snapshot())
+        self.assertEqual(s.axis_id, 0)
+        s.feed(frame() + frame(), .03)
+        self.assertEqual(s.reject_count, 10)
+        self.assertEqual(s.axis_id, 1)
+        self.assertEqual(s.mechanism.axes["tray_deg"].target, -120.)
+        frames = {f[2]: f for f in s.tick(.04, .01)}
+        self.assertTrue(frames[TYPE_STATUS][6+18] & 8)
+        b = frames[0x17]
+        self.assertEqual(len(b), 46)
+        self.assertEqual(crc16_ccitt_false(b[2:-2]), int.from_bytes(b[-2:], "little"))
+        header = struct.unpack_from("<III5i6B", b, 6)
+        self.assertEqual(header[:3], (self.token, 1, 40000))
+        self.assertEqual(header[3:8], (-750, 145000, 4271, 450, -900))
+        self.assertEqual(header[8:], (31, 31, 2, 0, 2, 0))
+        s.feed(frame(2), .19)
+        s.tick(.20, .16)
+        self.assertEqual((s.axis_id, s.state), (0, STATE_FAULT))
+        self.assertTrue(s.mechanism.settled())
+        self.assertEqual(s.mechanism.axes["tray_deg"].position, -.9)
+        self.assertNotIn(0x17, [f[2] for f in s.tick(.22, .02)])
+
+    def test_axes_do_not_replay_across_sessions(self):
+        s = self.sim
+        self.arm()
+        def frame(token):
+            return build_frame(0x16, 0, struct.pack("<II5i", token, 1, 135000, 0, 0, 0, 135000))
+        s.feed(frame(self.token), .01)
+        s.tick(.02, .01)
+        s.feed(control(3) + control(1), .03)
+        self.assertTrue(s.mechanism.settled())
+        self.assertNotEqual(s.token, self.token)
+        s.feed(command(s.token, 0) + control(2, s.token) + frame(self.token), .04)
+        self.assertEqual((s.reject_count, s.axis_id), (1, 0))
+        s.feed(frame(s.token), .05)
+        self.assertEqual(s.axis_id, 1)
+        self.assertFalse(s.mechanism.settled())
+
+    def test_new_session_can_reuse_first_id_in_one_batch(self):
+        self.arm()
+        s = self.sim
+        def target(token, angle):
+            return build_frame(0x16, 0, struct.pack("<II5i", token, 1, angle, 0, 0, 0, 0))
+        s.feed(target(self.token, 135000), .01)
+        s.tick(.02, .01)
+        token = ((self.token + 0x9e3779b9) & 0xffffffff) or 1
+        s.feed(control(3) + control(1) + command(token, 0) + control(2, token)
+               + target(token, -135000), .03)
+        self.assertEqual((s.reject_count, s.token, s.axis_id), (0, token, 1))
+        self.assertEqual(s.mechanism.axes["gimbal_deg"].target, -135.)
+
     def test_zero_and_arm_window(self):
         s = self.sim
         s.feed(control(2, self.token), 0)
@@ -124,7 +191,7 @@ class SimTests(unittest.TestCase):
             self.assertEqual(sum(f[2] == kind for f in frames), n)
         last = frames[-1][6:-2]
         self.assertEqual(struct.unpack_from("<BBHIIIHBB", last),
-                         (2, STATE_ARMED, 0, self.token, 12345, 0, 100, 3, 0))
+                         (2, STATE_ARMED, 0, self.token, 12345, 0, 100, 1 | 2 | 8, 0))
         self.assertEqual(struct.unpack_from("<4h", last, 32), (0,)*4)
 
     def drive(self, wheels, start=0):

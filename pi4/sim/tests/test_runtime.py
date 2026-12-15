@@ -2,6 +2,8 @@
 from concurrent.futures import Future
 from contextlib import closing, ExitStack
 import json
+import os
+import select
 from pathlib import Path
 import struct
 import subprocess
@@ -17,6 +19,7 @@ import numpy as np
 
 SIM = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SIM), str(SIM.parent/"motion"), str(SIM.parent/"vision/detect")]
+from actuators import SerialActuators, LIMITS
 import devices
 import geometry as G
 import test_f407sim as contract
@@ -30,6 +33,62 @@ from match_clock import MatchClock, timer_text
 from session_log import Recorder, arrivals, check_record, pairs, PairIndex
 from sim_main import make_sim, NAV_BIN
 from transport import PtyLink
+
+
+class ActuatorTests(unittest.TestCase):
+    goals = dict(gimbal_deg=-65.763, lift_mm=145, extend_mm=3.271232,
+                 jaw_deg=0., tray_deg=-120.)
+    state = "axes 1 4294967290 -65763 145000 3271 0 -120000 31 31 31 8 2 0"
+
+    def setUp(self):
+        self.sent = []
+        self.now = 0.
+        self.port = SerialActuators(self.sent.append, lambda: self.now)
+
+    def test_goal_and_return_match(self):
+        from mechanism import AXES
+        self.assertEqual(LIMITS, {k: (a.minimum, a.maximum) for k, a in AXES.items()})
+        for bad in (dict(jaw_deg=0), dict(self.goals, jaw_deg=float("nan")),
+                    dict(self.goals, tray_deg=-136), dict(self.goals, extra=0)):
+            with self.assertRaises(ValueError):
+                self.port.command(**bad)
+        self.port.command(**self.goals)
+        self.assertFalse(self.port.settled())
+        self.assertEqual(self.sent, ["axes 1 -65763 145000 3271 0 -120000"])
+        self.port.receive(self.state)
+        self.assertTrue(self.port.settled())
+        self.port.command()
+        self.port.command(tray_deg=120.)
+        self.assertEqual(self.sent[1], "axes 2 -65763 145000 3271 0 120000")
+        self.port.receive(self.state)
+        self.assertFalse(self.port.settled())
+        self.port.receive("axes 2 1000 -65763 145000 3271 0 0 31 31 15 8 2 0")
+        self.assertFalse(self.port.settled())
+        self.port.receive("axes 2 20000 -65763 145000 3271 0 120000 31 31 31 8 2 0")
+        self.assertTrue(self.port.settled())
+
+    def test_stale_sample_does_not_renew_feedback(self):
+        self.port.command(**self.goals)
+        self.port.receive(self.state)
+        self.now = .29
+        self.port.receive(self.state)
+        self.now = .30
+        with self.assertRaisesRegex(RuntimeError, "超时"):
+            self.port.settled()
+        with self.assertRaises(RuntimeError):
+            self.port.command(jaw_deg=2)
+
+    def test_missing_fault_unhomed_contradictory_and_wrong_target(self):
+        for old, bad in [("31 31 31", "30 31 31"), ("31 31 31", "31 0 31"),
+                         ("8 2 0", "8 2 1"), ("8 2 0", "8 8 0"), ("8 2 0", "8 2"),
+                         ("-120000", "120000"), ("axes 1", "axes 2")]:
+            with self.subTest(bad=bad):
+                port = SerialActuators(self.sent.append)
+                port.command(**self.goals)
+                with self.assertRaises(RuntimeError):
+                    port.receive(self.state.replace(old, bad))
+                with self.assertRaises(RuntimeError):
+                    port.settled()
 
 
 class NativeTests(contract.SimTests):
@@ -117,6 +176,64 @@ class RuntimeTests(unittest.TestCase):
                 nav.terminate()
             self.assertTrue(released, "未收到收车到位就开始驱动底盘")
             self.assertTrue(moved, "收车完成后仍未起步")
+
+    def test_axis_link_interlocks_and_display_independence(self):
+        # 走 C++ 串口节点、真实字节流和 Core。维持 IMU/编码器，单独切断轴反馈。
+        for case in ("missing_cap", "missing_feedback", "fault", "false_reached", "normal"):
+            with self.subTest(case=case), closing(PtyLink()) as link, subprocess.Popen(
+                    [NAV_BIN, str(link.master), "--stream-axes", "0.15,2.25,-1.623"],
+                    pass_fds=(link.master,), stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as nav:
+                s = Firmware407(boot_id=41)
+                s.mechanism.speed_scale = 4.
+                start = last = time.monotonic()
+                sent = moved = displayed = False
+                replies = b""
+                while nav.poll() is None and time.monotonic()-start < 8.:
+                    now = time.monotonic()
+                    out = []
+                    for frame in s.tick(now, now-last):
+                        if case == "missing_cap" and frame[2] == 0x11:
+                            frame = build_frame(0x11, 0, frame[6:24] + b"\x03" + frame[25:-2])
+                        if frame[2] == 0x17:
+                            if case == "missing_feedback":
+                                continue
+                            if case == "fault":
+                                frame = build_frame(0x17, 0, frame[6:-3]+b"\x01")
+                            if case == "false_reached":
+                                payload = bytearray(frame[6:-2])
+                                payload[34] = 31
+                                frame = build_frame(0x17, 0, payload)
+                        out.append(frame)
+                    last = now
+                    link.send(b"".join(out))
+                    s.feed(link.recv(), now)
+                    moved |= any(s.targets)
+                    if s.state == contract.STATE_ARMED and not sent:
+                        tray = 0 if case == "normal" else -120000
+                        nav.stdin.write(f"axes 1 0 145000 3271 0 {tray}\n".encode())
+                        nav.stdin.flush()
+                        sent = True
+                    if select.select([nav.stdout], [], [], 0)[0]:
+                        replies += os.read(nav.stdout.fileno(), 4096)
+                    if case == "normal" and not displayed and b"axes 1 " in replies:
+                        nav.stdin.write(b"depart\naxes 2 0 145000 3271 0 120000\ndisplay 123 0 0\n")
+                        nav.stdin.flush()
+                        displayed = True
+                    if case == "normal" and s.display:
+                        break
+                    time.sleep(.002)
+                if case == "normal":
+                    nav.terminate()
+                    self.assertEqual(s.display, ["123", 0, 0], replies)
+                    self.assertFalse(s.mechanism.settled())
+                else:
+                    self.assertIsNotNone(nav.poll())
+                    self.assertNotEqual(nav.returncode, 0)
+                    self.assertIn("五轴", nav.stderr.read().decode())
+                    self.assertFalse(moved)
+                    self.assertEqual(s.axis_id, 0)
+                    self.assertEqual(s.state, STATE_DISARMED)
 
     def test_pose_audit_wrap_gap_and_peak(self):
         audit = devices.PoseAudit([(2**32-2500, 1.1, 1.2, np.pi/2),

@@ -233,4 +233,26 @@ void unpackDisplay(const uint8_t* p, DisplayMsg& d) {
     d.placed = getU16(&p[18]);
 }
 
+void packAxesTarget(const AxesTarget& t, uint8_t out[AXES_TARGET_LEN]) {
+    putU32(out, t.token);
+    putU32(out+4, t.id);
+    for (int i=0; i<5; ++i) putU32(out+8+4*i, uint32_t(t.goal[i]));
+}
+
+bool unpackAxesState(const uint8_t* p, size_t len, AxesState& state) {
+    if (len != AXES_STATE_LEN) return false;
+    for (int i=32; i<38; ++i) if (p[i] & 0xe0) return false;
+    state.token = getU32(p);
+    state.id = getU32(p+4);
+    state.ts_us = getU32(p+8);
+    for (int i=0; i<5; ++i) state.position[i] = int32_t(getU32(p+12+4*i));
+    state.valid = p[32];
+    state.homed = p[33];
+    state.reached = p[34];
+    state.lower = p[35];
+    state.upper = p[36];
+    state.fault = p[37];
+    return state.token && state.id && !(state.lower & state.upper);
+}
+
 } // namespace motion

@@ -73,6 +73,9 @@ class Mechanism:
         for name, value in targets.items():
             self.axes[name].target = value
 
+    def settled(self):
+        return all(axis.feedback().reached for axis in self.axes.values())
+
     def hold(self):
         for axis in self.axes.values():
             axis.target = axis.position

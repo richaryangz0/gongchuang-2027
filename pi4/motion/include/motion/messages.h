@@ -75,7 +75,7 @@ struct StatusMsg {
     uint32_t boot_id;     // 本次启动 RNG 值
     uint32_t age_us;      // 距最后合法 SESSION_CMD 的 us；无已接受序号时 FFFFFFFF
     uint16_t last_seq;    // 最后合法 SESSION_CMD 序号；无序号 0（非有效标志）
-    uint8_t  capabilities;// BENCH1、IMU_VALID2、MOTION4
+    uint8_t  capabilities;// BENCH1、IMU_VALID2、MOTION4、AXES8
     uint8_t  reserved;    // =0
     uint32_t rejected;    // 语义拒绝计数
     uint32_t rx_errors;   // CRC/坏长度/残帧计数
@@ -105,6 +105,18 @@ struct DisplayMsg {
     char     task_code[16];  // 任务码原文 ASCII，null 终止，未用字节填 0
     uint16_t picked;         // 正确抓取数（Pi 决策层统计，当前占位 0）
     uint16_t placed;         // 正确放置数
+};
+
+// 工程量按 1000 倍定点。顺序为云台、升降、伸缩、夹爪、后盘。
+struct AxesTarget {
+    uint32_t token, id;
+    int32_t goal[5];
+};
+
+struct AxesState {
+    uint32_t token, id, ts_us;
+    int32_t position[5];
+    uint8_t valid, homed, reached, lower, upper, fault;
 };
 
 } // namespace motion

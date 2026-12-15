@@ -121,7 +121,7 @@ set(F407_CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../407/Core")
 if(IS_DIRECTORY "${F407_CORE}")
     enable_language(C)
     add_library(sim_f407_core SHARED sim/f407_host.c
-        ${F407_CORE}/wire.c ${F407_CORE}/safety.c
+        ${F407_CORE}/axes.c ${F407_CORE}/wire.c ${F407_CORE}/safety.c
         ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
     target_include_directories(sim_f407_core PRIVATE ${F407_CORE})
     target_compile_options(sim_f407_core PRIVATE -Wall -Wextra -fwrapv)

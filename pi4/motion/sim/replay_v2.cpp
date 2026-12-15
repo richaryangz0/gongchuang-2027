@@ -23,6 +23,9 @@ int main(int argc, char** argv) {
     motion::ImuMsg imu{};
     bool have_enc = false, have_imu = false;
     unsigned encoders = 0, imus = 0, bad = 0;
+    unsigned axes_frames = 0, axes_groups = 0, axes_reached = 0, axes_faults = 0;
+    uint32_t token = 0, group = 0;
+    bool settled = false;
     std::printf(trace ? "{\"trajectory\":[" : "{");
     for (int ch; (ch = std::getchar()) != EOF;) {
         const uint8_t b = uint8_t(ch);
@@ -36,6 +39,25 @@ int main(int argc, char** argv) {
             motion::unpackImu(parser.lastPayload, imu);
             have_imu = true;
             ++imus;
+        } else if (parser.lastType == motion::TYPE_AXES_STATE) {
+            motion::AxesState a{};
+            if (!motion::unpackAxesState(parser.lastPayload, parser.lastLen, a)) {
+                ++bad;
+                continue;
+            }
+            ++axes_frames;
+            if (token != a.token || group != a.id) {
+                ++axes_groups;
+                token = a.token;
+                group = a.id;
+                settled = false;
+            }
+            if (a.valid != 31 || a.homed != 31 || a.fault) ++axes_faults;
+            else if (a.reached == 31 && !settled) {
+                ++axes_reached;
+                settled = true;
+            }
+            continue;
         } else continue;
         if (!have_enc || !have_imu) continue;
         // 离线可设置小于半个 200 Hz 周期的容差。按采样时间配对，单帧最多用一次。
@@ -55,6 +77,9 @@ int main(int argc, char** argv) {
         have_enc = have_imu = false;
     }
     if (trace) std::printf("],");
+    if (axes_frames)
+        std::printf("\"axes\":{\"frames\":%u,\"groups\":%u,\"reached\":%u,\"faults\":%u},",
+                    axes_frames, axes_groups, axes_reached, axes_faults);
     std::printf("\"encoder\":%u,\"imu\":%u,\"pairs\":%u,\"max_skew_us\":%u,"
                 "\"bad\":%u,\"crc_errors\":%u,\"center\":[%.9f,%.9f,%.9f]}\n",
                 encoders, imus, odom.pairs, odom.max_skew_us, bad, parser.crcErrors(),

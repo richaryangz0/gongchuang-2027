@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from actuators import SerialActuators
 from competition import Competition, ACTION_TIME
 from course import route_data
 
@@ -71,12 +72,13 @@ def launch_decision(stack, zone, home, trace_dir=None):
 
 
 class CompetitionIO:
-    def __init__(self, axes, zone, home, stow_deg, nav, cmd, observe):
+    def __init__(self, zone, home, stow_deg, nav, cmd, observe):
         self.nav, self.cmd = nav, cmd
         self.nav_lines, self.cmd_lines = Lines(), Lines()
         self.cmd_open = True
         self.result = None
-        self.program = Competition(axes, zone, home, stow_deg, self.send_nav,
+        self.axes = SerialActuators(self.send_nav)
+        self.program = Competition(self.axes, zone, home, stow_deg, self.send_nav,
                                    lambda line: cmd.sendall((line+"\n").encode("ascii")),
                                    observe)
 
@@ -86,6 +88,8 @@ class CompetitionIO:
 
     def poll(self, now, timeout=.002):
         """单拍读取两路输入。正常收尾需要决策终场指令、串口写完和导航进程退出。"""
+        if not self.program.finished:
+            self.axes.check()
         sources = [self.nav.stdout]
         if self.cmd_open:
             sources.append(self.cmd)
@@ -100,7 +104,9 @@ class CompetitionIO:
         if self.nav.stdout in readable:
             data = os.read(self.nav.stdout.fileno(), 4096)
             for line in self.nav_lines.push(data):
-                if line.startswith("{"):
+                if line.startswith("axes "):
+                    self.axes.receive(line)
+                elif line.startswith("{"):
                     self.result = json.loads(line)
                 else:
                     self.program.on_nav(line, now)

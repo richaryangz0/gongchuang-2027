@@ -18,12 +18,19 @@ namespace motion {
 
 class EventLog;   // 可选关键事件日志（docs/关键事件日志格式.md）
 
+// 默认无五轴通道。只有 PTY 比赛入口接入，且对端必须声明 CAP_AXES。
+struct AxesChannel {
+    Mailbox<AxesTarget> goals;
+    Mailbox<AxesState> feedback;
+    std::atomic<bool> failed{false};
+};
+
 class SerialNodeV2 : public NodeBase {
 public:
     SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                  Mailbox<ImuMsg>& imu_out, std::string device,
                  EventLog* evlog = nullptr, Mailbox<EncoderMsg>* encoder_out = nullptr,
-                 Mailbox<DisplayMsg>* display_in = nullptr);
+                 Mailbox<DisplayMsg>* display_in = nullptr, AxesChannel* axes = nullptr);
     ~SerialNodeV2() override;   // 先 stop() 线程再关 fd
 
     struct Stats {
@@ -35,6 +42,7 @@ public:
         uint32_t tx_session = 0;  // 发出的 SESSION_CMD 帧
         uint32_t tx_control = 0;  // 发出的 CONTROL 帧
         uint32_t tx_display = 0;
+        uint32_t tx_axes = 0, rx_axes = 0;
         uint32_t reconnects = 0;  // 打开/重开设备次数
     };
     const Stats& stats() const { return st_; }
@@ -73,6 +81,9 @@ private:
     Mailbox<ImuMsg>&    mb_imu_;
     Mailbox<EncoderMsg>* mb_encoder_;
     Mailbox<DisplayMsg>* mb_display_;
+    AxesChannel* axes_;
+    uint32_t axes_seq_ = 0;
+    bool axes_enabled_ = false;
     uint32_t display_seq_ = 0;
     std::atomic<uint32_t> display_written_{0};
     std::string dev_;

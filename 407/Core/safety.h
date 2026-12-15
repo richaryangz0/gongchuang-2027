@@ -26,7 +26,7 @@ enum { CONTROL_HELLO = 1, CONTROL_ARM = 2, CONTROL_DISARM = 3, CONTROL_CLEAR = 4
 /* 故障位（可叠加） */
 enum { FAULT_TIMEOUT = 1, FAULT_RX = 2, FAULT_CAN = 4, FAULT_PLATFORM = 8 };
 /* 能力位（上报给 Pi） */
-enum { CAP_BENCH = 1, CAP_IMU = 2, CAP_MOTION = 4 };
+enum { CAP_BENCH = 1, CAP_IMU = 2, CAP_MOTION = 4, CAP_AXES = 8 };
 /* 安全核心的全部状态 */
 typedef struct {
     uint8_t state, have_seq, have_zero;  /* 状态 / 有无已收序号 / 有无未过期零目标 */

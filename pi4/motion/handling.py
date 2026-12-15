@@ -5,6 +5,8 @@
 from dataclasses import dataclass
 import math
 
+from actuators import Actuators
+
 # SW 1005 参考位。装车后按同一坐标系标定。
 GIMBAL_ZERO = 5.
 PIVOT_Y = 85.
@@ -58,7 +60,7 @@ class Step:
 class Handling:
     """同一入口接受位置目标与到位反馈。机构层不读取场景坐标或物块归属。"""
 
-    def __init__(self, axes):
+    def __init__(self, axes: Actuators):
         self.axes = axes
         self.station = "home"
         self.batch = 0
@@ -96,7 +98,7 @@ class Handling:
             return
         if now - self.started > (25. if self.step.watch.startswith("block:") else 12.):
             raise RuntimeError(f"动作超时 {self.step.name}")
-        if not all(fb["reached"] for fb in self.axes.snapshot().values()):
+        if not self.axes.settled():
             return
         if self.step.watch:
             if measurement is None:

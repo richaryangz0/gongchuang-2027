@@ -19,7 +19,7 @@ import random
 import struct
 import time
 
-from mechanism import Mechanism
+from mechanism import AXES, Mechanism
 from geometry import POD_YAW_MM, TRAY_CAD_ZERO
 
 # ---------------------------------------------------------------- 帧常量（契约）
@@ -31,6 +31,9 @@ TYPE_STATUS = 0x11
 TYPE_SESSION_CMD = 0x12
 TYPE_IMU = 0x13
 TYPE_ENCODER = 0x14
+TYPE_AXES_TARGET = 0x16
+TYPE_AXES_STATE = 0x17
+AXIS_NAMES = ("gimbal_deg", "lift_mm", "extend_mm", "jaw_deg", "tray_deg")
 
 STATUS_LEN = 40
 IMU_LEN = 20
@@ -40,6 +43,7 @@ SESSION_CMD_LEN = 20
 STATE_DISARMED, STATE_READY, STATE_ARMED, STATE_FAULT = 0, 1, 2, 3
 CAP_BENCH = 0x01
 CAP_IMU = 0x02
+CAP_AXES = 0x08
 
 # ---------------------------------------------------------------- 换算参数（单点）
 
@@ -124,7 +128,8 @@ class SimF407:
         self._zero_us = None
         self.last_session_seq = None
         self.targets = [0, 0, 0, 0]           # 接受的目标等效步/s（i16）
-        self.capabilities = CAP_BENCH | CAP_IMU
+        self.capabilities = CAP_BENCH | CAP_IMU | CAP_AXES
+        self.axis_id = 0
 
         # ---- 理想执行元件状态 ----
         self.wheel_steps = [0, 0, 0, 0]       # 当前实际步/s（理想：跟随 targets）
@@ -156,7 +161,17 @@ class SimF407:
 
     # ------------------------------------------------------------ 接收
 
+    def _apply_axes(self, command_id, goals):
+        if command_id == self.axis_id:
+            return
+        if command_id:
+            self.mechanism.command(**{k: v/1000 for k, v in zip(AXIS_NAMES, goals)})
+        else:
+            self.mechanism.hold()
+        self.axis_id = command_id
+
     def _disarm(self):
+        self._apply_axes(0, ())
         self.targets = [0] * 4
         self.token = 0
         self.last_session_us = self.last_session_seq = self._zero_us = None
@@ -204,6 +219,17 @@ class SimF407:
             self.rx_buf = self.rx_buf[n+8:]
 
     def _accept(self, ftype, seq, payload, now_us):
+        if ftype == TYPE_AXES_TARGET:
+            if len(payload) != 28 or self.state != STATE_ARMED or self.faults:
+                return False
+            token, cmd_id, *goals = struct.unpack("<II5i", payload)
+            if not token or token != self.token or cmd_id != self.axis_id + 1:
+                return False
+            if any(not AXES[k].minimum <= v/1000 <= AXES[k].maximum
+                   for k, v in zip(AXIS_NAMES, goals)):
+                return False
+            self._apply_axes(cmd_id, goals)
+            return True
         if ftype == 0x15 and len(payload) == 20:
             code, picked, placed = struct.unpack("<16sHH", payload)
             code = code.split(b"\0", 1)[0]
@@ -264,11 +290,12 @@ class SimF407:
 
     def tick(self, now, dt):
         """推进一步（秒）。返回要回发的帧字节列表。"""
-        self.mechanism.tick(dt)
         out = []
 
         now_us = round(now * 1e6)
         self._expire(now_us)
+
+        self.mechanism.tick(dt)
 
         # 理想执行元件：实际轮速立即跟随目标（非理想参数位：time_constant_s）
         if self.time_constant_s > 0.0 and dt > 0:
@@ -331,9 +358,24 @@ class SimF407:
         if now_us >= self._next_status_us:
             self._next_status_us += ((now_us - self._next_status_us) // status_us + 1) * status_us
             out.append(self._status_frame(now_us))
+            if self.axis_id:
+                out.append(self._axis_frame(now_us, self._axis_sample()))
+                self.tx_seq += 1
         return out
 
     # ------------------------------------------------------------ 帧构造
+
+    def _axis_sample(self):
+        # 只有虚拟机构提供五路绝对位置及已回零标志。实机不能从目标反推反馈。
+        axes = [self.mechanism.axes[k].feedback() for k in AXIS_NAMES]
+        masks = [sum(1 << i for i, a in enumerate(axes) if getattr(a, key))
+                 for key in ("reached", "lower", "upper")]
+        return struct.pack("<5i6B", *(round(a.position*1000) for a in axes),
+                           31, 31, *masks, 0)
+
+    def _axis_frame(self, now_us, sample):
+        header = struct.pack("<III", self.token, self.axis_id, now_us & 0xffffffff)
+        return build_frame(TYPE_AXES_STATE, self.tx_seq, header + sample)
 
     def _fast_frames(self, now_us):
         return self._enc_frame(now_us), self._imu_frame(now_us + self.imu_offset_us)

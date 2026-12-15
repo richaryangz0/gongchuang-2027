@@ -42,7 +42,7 @@ class Match:
         self.viewer = viewer
         self.world = World(sim, args.fail_first_pick, args.clockwise, args.task_code, args.raw_order)
         self.vision = VisionNode(args, obs, cmd, self.send_view)
-        self.io = CompetitionIO(sim.mechanism, args.zone, G.start_pose(args.zone),
+        self.io = CompetitionIO(args.zone, G.start_pose(args.zone),
                                 G.START_GIMBAL_DEG, nav, cmd, self.observe)
         self.program = self.io.program
         self.arm = self.program.arm
@@ -152,6 +152,9 @@ class Match:
         if self.pending_display or not self.result or self.sim.display != self.result:
             raise RuntimeError("虚拟屏未收到完整终场统计")
         if (self.sim.state != STATE_DISARMED or not self.nav_result["disarmed"]
+                or not self.io.axes.command_id or not self.io.axes.last
+                or self.nav_result["axes_targets"] != self.io.axes.command_id
+                or self.io.axes.last.command_id != self.io.axes.command_id
                 or self.nav_result["display_frames"] != 2
                 or self.sim.bad_frame_count or self.sim.reject_count):
             raise RuntimeError("虚拟 407 发生协议错误或结束时未撤销会话")
@@ -240,6 +243,9 @@ def main():
     ap.add_argument("--pod-yaw-mm", type=pod_calibration, metavar="FWD,RIGHT",
                     help="只改里程计的偏航补偿量 (mm/rad)，不改变虚拟测量轮")
     args = parse_config(ap)
+    if args.watch_viewer:
+        # WSL 向同一 Windows 日志转发两条流时可能交错，子进程共用一条管道。
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     if args.backend != "replay" and args.pair_us is None:
         args.pair_us = 0
     if args.top_focal is not None and not 100 <= args.top_focal <= 5000:
@@ -291,7 +297,7 @@ def main():
         sim.sensor_rng.seed(args.seed)
         # 导航使用赛前配置的名义起姿。模型真值只用于独立验收和绘制。
         start = ",".join(map(str, center(G.start_pose(args.zone))))
-        nav_cmd = [args.nav_bin, str(pty.master), "--stream", start, str(args.pair_us)]
+        nav_cmd = [args.nav_bin, str(pty.master), "--stream-axes", start, str(args.pair_us)]
         if args.profile == "braking":
             nav_cmd.append("braking")
         nav_cmd.append(G.pod_option(args.pod_yaw_mm))
