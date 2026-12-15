@@ -215,9 +215,11 @@ class WorkcellVision:
             return
         if station == "raw":
             rot, direction, conf = self.tracker.update_no_center(t, b.u, b.v, color=b.cid)
-            if conf:
-                result.lines.append(obs_client.fmt_turntable(t, rot, direction, conf))
-            if rot or self.tracker.samples < 3:
+            # 样本不足或时间戳未前进时没有可信结论，不能把 rot=0 当作停稳。
+            if conf <= 0.:
+                return
+            result.lines.append(obs_client.fmt_turntable(t, rot, direction, conf))
+            if rot:
                 return
         if math.hypot(b.cx_mm, b.cy_mm) <= 30.:
             result.measure = (b.cx_mm, b.cy_mm)
