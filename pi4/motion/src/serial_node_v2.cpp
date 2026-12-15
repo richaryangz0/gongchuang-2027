@@ -19,9 +19,10 @@ static constexpr int  RX_TIMEOUT_MS = 5;
 
 SerialNodeV2::SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                            Mailbox<ImuMsg>& imu_out, std::string device,
-                           EventLog* evlog, Mailbox<EncoderMsg>* encoder_out)
+                           EventLog* evlog, Mailbox<EncoderMsg>* encoder_out,
+                           Mailbox<DisplayMsg>* display_in, AxesChannel* axes)
     : mb_cmd_(cmd_in), mb_status_(status_out), mb_imu_(imu_out), mb_encoder_(encoder_out),
-      dev_(std::move(device)), evlog_(evlog) {
+      mb_display_(display_in), axes_(axes), dev_(std::move(device)), evlog_(evlog) {
     last_cmd_time_ = clock_::now();
     next_tx_   = last_cmd_time_ + TX_PERIOD;
     next_ctrl_ = last_cmd_time_;
@@ -130,6 +131,8 @@ void SerialNodeV2::handleStatusFrame() {
     StatusMsg s{};
     unpackStatus(parser_.lastPayload, s);
     state_ = s.state;
+    axes_enabled_ = axes_ && s.state == STATE_ARMED && s.token && s.token == token_ &&
+                    !s.faults && (s.capabilities & CAP_AXES);
     ++st_.rx_status;
     mb_status_.publish(s);
 
@@ -202,6 +205,7 @@ void SerialNodeV2::step() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             return;
         }
+        axes_enabled_ = false;
         hs_     = Hs::HELLO;
         state_  = STATE_DISARMED;
         token_  = 0;
@@ -268,6 +272,33 @@ void SerialNodeV2::step() {
             next_tx_ += TX_PERIOD;
             if (next_tx_ < now) next_tx_ = now + TX_PERIOD;
             sendSessionCmdTick();
+            AxesTarget goal{};
+            if (fd_ >= 0 && axes_enabled_ && !axes_->failed &&
+                axes_->goals.consume(goal, axes_seq_, std::chrono::milliseconds(0))) {
+                // 目标绑定发布当时的会话，重连后不能改用新 token 重发。
+                if (goal.token != token_) {
+                    axes_->failed = true;
+                } else {
+                    uint8_t payload[AXES_TARGET_LEN], frame[FRAME_MAX];
+                    packAxesTarget(goal, payload);
+                    const size_t len = buildFrame(TYPE_AXES_TARGET, uint16_t(st_.tx_axes),
+                                                  payload, sizeof payload, frame);
+                    if (writeAll(frame, len)) ++st_.tx_axes;
+                }
+            }
+            // 仅接入显示邮箱时发送。串口线程独占 fd，轮速优先。
+            DisplayMsg msg{};
+            if (fd_ >= 0 && mb_display_ &&
+                mb_display_->consume(msg, display_seq_, std::chrono::milliseconds(0))) {
+                uint8_t payload[DISPLAY_PAYLOAD_LEN], frame[DISPLAY_PAYLOAD_LEN + 8];
+                packDisplay(msg, payload);
+                const size_t len = buildFrame(TYPE_DISPLAY, uint16_t(st_.tx_display),
+                                              payload, sizeof payload, frame);
+                if (writeAll(frame, len)) {
+                    ++st_.tx_display;
+                    display_written_.store(display_seq_);
+                }
+            }
         }
         break;
     case Hs::FAULT:
@@ -291,6 +322,17 @@ void SerialNodeV2::step() {
                     handleStatusFrame();
                 else if (parser_.lastType == TYPE_IMU && parser_.lastLen == IMU_PAYLOAD_LEN)
                     handleImuFrame();
+                else if (parser_.lastType == TYPE_AXES_STATE && axes_enabled_) {
+                    AxesState m{};
+                    if (!unpackAxesState(parser_.lastPayload, parser_.lastLen, m) ||
+                        m.token != token_ || m.valid != 31 || m.homed != 31 || m.fault) {
+                        // 即使下一帧覆盖邮箱，也不能丢失故障。
+                        axes_->failed = true;
+                    } else {
+                        ++st_.rx_axes;
+                        axes_->feedback.publish(m);
+                    }
+                }
                 else if (parser_.lastType == TYPE_ENCODER) {
                     EncoderMsg m{};
                     if (unpackEncoder(parser_.lastPayload, parser_.lastLen, m)) {

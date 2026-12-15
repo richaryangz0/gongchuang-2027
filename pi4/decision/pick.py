@@ -9,16 +9,12 @@
 去哪找、找不到怎么追"的纯决策，不碰像素、不碰底盘速度。
 
 两阶段：
-    阶段一 DIR_UNKNOWN：相机只看近点第 1 个物块，没方向、不知道其他颜色。
-        近点物块 == 要抓的第 1 个 → 直接抓（它就在近点）；
-        否则等第 2 个物块转过近点，据此确定：①转盘方向 ②第 2 个颜色
-        ③推出第 3 个颜色 ④三个物块位置（120° 等距）。
+    阶段一 DIR_UNKNOWN：在近点确认当前目标可先抓。依次看到两种目标色后，
+        用任务码补全第三色，结合视觉的运动方向推算三个位置（120° 等距）。
     阶段二 DIR_KNOWN：方向 + 三色 + 三位置确定后，按剩余顺序逐个抓，
         统一走"默认不动、不在就追"。
 
-安全例外（贯穿全程，由引擎/视觉以中断信号触发，本文件只暴露状态）：
-    * 下抓中物块转动 → 立即抬升避让 → 按方向追下一位置。
-    * 伺服中(底盘对准、未下抓)物块转走 → 放弃本次，等下一停（无碰撞风险）。
+高位确认、夹持前丢失避让与抬升验证由工位动作和视觉完成。
 """
 from enum import Enum
 
@@ -58,6 +54,8 @@ class PickMachine:
         self.known_colors = None                    # 转盘上三色（方向已知后，顺序按转动方向）
         self.seen = []                              # 近点先后看到的颜色历史（阶段一用）
         self.grabbed = 0
+        self.anchor = 0  # known_colors[anchor] 位于近点（被取走的槽也保留相位）
+        self.misses = 0
 
     # ---- 阶段一：方向未知 ----
 
@@ -78,6 +76,8 @@ class PickMachine:
             return "ignore"
         if not self.remaining:
             return "done"
+        if color not in self.remaining:
+            return "wait"
         if not self.seen or self.seen[-1] != color:
             self.seen.append(color)
         if self.grabbed == 0 and color == self.target_colors[0]:
@@ -95,7 +95,7 @@ class PickMachine:
         """
         if self.phase != PickPhase.DIR_UNKNOWN:
             return False
-        if len(self.seen) < 2:
+        if direction not in ("cw", "ccw") or len(self.seen) < 2:
             return False
         c1, c2 = self.seen[-2], self.seen[-1]
         third = infer_third_color(self.target_colors, c1, c2)
@@ -103,10 +103,25 @@ class PickMachine:
             return False
         self.direction = direction
         # 三色按转动方向排列：近点先后为 c1、c2，第三色为 third。
-        # 120° 等距，具体位置由运动解算按方向 + 当前近点位置推算，决策层只记颜色队列。
+        # 120° 等距。以第二色为当前近点，locate 给出下一个目标的预测位置。
         self.known_colors = (c1, c2, third)
+        self.anchor = 1
         self.phase = PickPhase.DIR_KNOWN
         return True
+
+    @property
+    def step(self):
+        return {"cw": -1, "ccw": 1}.get(self.direction, 0)
+
+    def locate(self, color):
+        """0 近、1 右远、2 左远。颜色先后经过近点的顺序与盘上角序相反。"""
+        if self.known_colors is None:
+            return 0
+        return ((self.anchor - self.known_colors.index(color)) * self.step) % 3
+
+    def observe_position(self, color, position):
+        if self.known_colors and color in self.remaining and position in (0, 1, 2):
+            self.anchor = (self.known_colors.index(color)+position*self.step) % 3
 
     def confirm_pick(self):
         """阶段一：确认已抓到近点物块，出队（on_near_block 返回 "pick" 后调用）。"""
@@ -129,9 +144,12 @@ class PickMachine:
         if not self.remaining:
             return "done"
         if found:
+            self.misses = 0
             self.remaining.pop(0)
             self.grabbed += 1
             return "done" if not self.remaining else "next"
+        self.misses += 1
+        self.anchor = (self.anchor+1) % 3
         return "chase"
 
     # ---- 查询 ----

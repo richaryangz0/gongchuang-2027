@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""无硬件的工位闭环回归。使用同一套正解、图像投影和 Pi 检测器。"""
+import math
+from pathlib import Path
+import sys
+import unittest
+
+import cv2
+import numpy as np
+
+SIM = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(SIM), str(SIM.parent/"motion"), str(SIM.parent/"vision/detect")]
+import geometry as G
+from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL, plane_board
+from competition import Competition
+from course import center, route_data
+from handling import Handling, LOOK_QR, OPEN, RAW, TRANSFER, TRAY_INDEX, above, inverse, raw_target
+from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point
+from sim_main import make_sim, map_center
+from workcell import WorkcellVision
+
+
+class MatchTests(unittest.TestCase):
+    def setUp(self):
+        cv2.setNumThreads(1)
+        self.sim = make_sim(None)
+        self.sim.pose = [0., .905, 0.]
+        self.axes = self.sim.mechanism
+        self.world = World(self.sim)
+        self.world.arrive("raw", 0.)
+        self.top = SyntheticCapture("top", G.TASK, TOP_FOCAL)
+        self.rear = SyntheticCapture("rear", G.TASK, REAR_FOCAL)
+        self.vision = WorkcellVision(self.top, self.rear, TOP_FOCAL, preview=True)
+
+    def pose(self, stamp=0., **goals):
+        self.axes.command(**goals)
+        self.axes.tick(6.)
+        self.world.tick(stamp)
+        snap = self.sim.snapshot()
+        snap.update(blocks=self.world.blocks(stamp))
+        self.top.snap = self.rear.snap = snap
+        return snap
+
+    def test_remote_qr_requires_camera_and_votes(self):
+        self.pose(tray_deg=TRAY_INDEX[0])
+        for n in range(4):
+            self.assertIsNone(self.vision.read("qr", "raw", n/10.).measure)
+        self.pose(tray_deg=LOOK_QR)
+        for n in range(2):
+            self.assertIsNone(self.vision.read("qr", "raw", .5+n/10.).measure)
+        qr = self.vision.read("qr", "raw", .7)
+        self.assertEqual(qr.measure, G.TASK)
+        u, v = self.rear.project(plane_board(80, 80)).mean(axis=0)
+        self.assertAlmostEqual(u, 640., delta=3.)
+        self.assertAlmostEqual(v, 360., delta=20.)
+        self.assertEqual(cv2.imdecode(np.frombuffer(qr.preview, np.uint8), 1).shape, (468, 416, 3))
+        self.assertLess(len(qr.preview), 65507)
+        self.rear.texture[:] = 255
+        self.vision.voter.reset()
+        for n in range(5):
+            self.assertIsNone(self.vision.read("qr", "raw", 1.+n/10.).measure)
+
+    def test_cameras_move_independently_after_qr(self):
+        def live(tray, jaw):
+            self.pose(tray_deg=tray, jaw_deg=jaw, **above(RAW))
+            obs = self.vision.read("", "raw")
+            self.assertEqual(obs.lines, [])
+            return np.vsplit(cv2.imdecode(np.frombuffer(obs.preview, np.uint8), 1), 2)
+
+        a, b = live(LOOK_QR, OPEN)
+        c, d = live(TRAY_INDEX[0], OPEN)
+        self.assertGreater(cv2.absdiff(a, c).mean(), 5)
+        self.assertLess(cv2.absdiff(b, d)[10:].mean(), .1)
+        e, f = live(TRAY_INDEX[0], 12.)
+        self.assertLess(cv2.absdiff(c, e)[:-10].mean(), .1)
+        self.assertGreater(cv2.absdiff(d, f).mean(), 2)
+        self.assertGreater(cv2.absdiff(e, f).mean(), 20)
+
+    def test_pi_can_finish_without_reading_the_virtual_screen(self):
+        nav, status = [], []
+        pi = Competition(self.axes, 1, G.start_pose(1), G.START_GIMBAL_DEG, nav.append, status.append)
+        with self.assertRaises(RuntimeError):
+            pi.start()
+        pi.on_nav("ready", 0.)
+        pi.start()
+        self.assertEqual(status[:2], ["motion_feedback 1", "indexed_pick 1"])
+        pi.station = "raw"
+        pi.preparing = True
+        pi.on_cmd(f"show_stats 1 {G.TASK} 0 0", 1.)
+        self.assertEqual(nav, [f"display {G.TASK} 0 0"])
+        with self.assertRaises(RuntimeError):
+            pi.on_cmd("pick_at 2 1 0 0", 1.1)
+        pi.on_nav("display_sent", 1.1)
+        self.assertFalse(pi.finished)
+        pi.preparing = False
+        pi.station = "home"
+        pi.on_cmd(f"show_stats 2 {G.TASK} 6 6", 2.)
+        self.assertFalse(pi.finished)
+        self.assertNotIn("quit", nav)
+        pi.on_nav("display_sent", 2.1)
+        self.assertEqual(nav[-1], "quit")
+        self.assertTrue(pi.finished)
+        with self.assertRaises(RuntimeError):
+            pi.on_nav("display_sent", 2.2)
+
+    def test_pi_refuses_to_finish_on_silent_writer(self):
+        pi = Competition(self.axes, 1, G.start_pose(1), 0., lambda _: None, lambda _: None)
+        pi.on_nav("ready", 0.)
+        pi.start()
+        pi.on_cmd(f"show_stats 1 {G.TASK} 6 6", 1.)
+        with self.assertRaisesRegex(RuntimeError, "DISPLAY"):
+            pi.tick(2.1)
+        self.assertFalse(pi.finished)
+
+    def test_lost_target_and_empty_lift_keep_slot_free(self):
+        for lost in (True, False):
+            status = []
+            pi = Competition(self.axes, 1, G.start_pose(1), 0., lambda _: None, status.append)
+            pi.on_nav("ready", 0.)
+            pi.start()
+            pi.station = pi.arm.station = "raw"
+            pi.on_cmd("pick_at 2.100 4 1 -1", 2.1)
+            for i in range(1, 90):
+                self.axes.tick(.2)
+                if not pi.arm.step:
+                    break
+                watch = pi.arm.step.watch
+                measure = {"block:4": (0., 0.), "baseline:4": None if lost else 200.,
+                           "verify": False}.get(watch)
+                pi.tick(2.1+i*.2, measure)
+            self.assertFalse(pi.arm.slots)
+            self.assertEqual(status.count("verify_ready 2.100"), int(not lost))
+            self.assertEqual(status[-1], "pick_done 2.100 0 1")
+            self.assertEqual(pi.arm.failure, "夹持前丢失" if lost else "抬升判空")
+
+    def test_no_qr_does_not_advance(self):
+        arm = Handling(self.axes)
+        arm.start(arm.prepare("raw"), 0.)
+        arm.tick(.1)
+        self.assertFalse(arm.step.watch)
+        self.axes.tick(2.)
+        arm.tick(2.)
+        arm.tick(3.)
+        self.assertEqual(arm.step.watch, "qr")
+        with self.assertRaisesRegex(RuntimeError, "远程读码"):
+            arm.tick(15.)
+
+    def test_observed_lift_and_failed_grip(self):
+        for miss in (False, True):
+            with self.subTest(miss=miss):
+                self.world = World(self.sim, fail_first=miss)
+                self.world.arrive("raw", 0.)
+                self.pose(jaw_deg=OPEN, **inverse(*RAW))
+                for n in range(5):
+                    base = self.vision.read("baseline", "raw", .05*n)
+                self.assertTrue(base.measure)
+                self.pose(.4, jaw_deg=0.)
+                self.pose(.7, lift_mm=145.)
+                for n in range(4):
+                    obs = self.vision.read("verify", "raw", .7 + n*.1)
+                self.assertEqual(bool(self.world.held), not miss)
+                self.assertEqual(obs.measure, not miss)
+                self.assertEqual(len(self.world.raw), 3 if miss else 2)
+
+    def test_recentered_far_grip_uses_same_color_and_baseline(self):
+        # 夹爪偏 3 mm，合爪带回中心约 48 px，超过跟踪器日常的 40 px 窗口。
+        x, y, z = raw_target(2)
+        self.pose(jaw_deg=OPEN, **inverse(x+3., y, z))
+        color = self.world.raw[1].color
+        for n in range(5):
+            base = self.vision.read(f"baseline:{color}", "raw", n*.05)
+        self.assertTrue(base.measure)
+        self.pose(.4, jaw_deg=0.)
+        self.assertEqual(self.world.held.color, color)
+        self.pose(.7, lift_mm=145.)
+        for n in range(6):
+            vote = self.vision.read("verify", "raw", .7+n*.1)
+        self.assertTrue(vote.measure)
+        self.assertEqual(self.vision.grip.baseline, base.measure)
+        self.assertEqual(self.vision.grip.track_px, self.vision.track_px)
+
+    def test_late_close_cannot_relearn_next_block_during_lift(self):
+        # 复现第二块空抓后，下一块转进夹爪相机并长时间停留的情形。
+        self.pose(3., jaw_deg=OPEN, **inverse(*RAW))
+        for n in range(5):
+            base = self.vision.read("baseline", "raw", 3.+n*.1)
+        self.assertTrue(base.measure)
+        self.pose(4.3, jaw_deg=0.)  # 停顿在 4 s 结束，合拢时物块已离开
+        self.assertIsNone(self.world.held)
+        for i in range(35):
+            stamp = 4.7+i*.1
+            self.pose(stamp, lift_mm=145.)
+            obs = self.vision.read("verify", "raw", stamp)
+            if i >= self.vision.grip.miss_tol:
+                self.assertIs(obs.measure, False)
+        self.assertNotEqual(obs.color, self.vision.grip_color)
+        self.assertNotEqual(obs.color, 0)
+        self.assertIsNone(self.vision.grip.baseline)
+        # 下一次夹持仍可以重新建基线。
+        self.pose(8., jaw_deg=OPEN, **inverse(*RAW))
+        for i in range(5):
+            base = self.vision.read("baseline", "raw", 8.+i*.1)
+        self.assertTrue(base.measure)
+        self.assertEqual(self.vision.grip_color, obs.color)
+
+    def test_near_color_and_ring_from_pixels(self):
+        self.pose(**above(RAW), jaw_deg=OPEN)
+        for n in range(4):
+            obs = self.vision.read("near", "raw", n/10.)
+        self.assertEqual(obs.color, 1)
+        self.assertLess(math.hypot(*obs.measure), 2.)
+        self.top.snap["blocks"] = []
+        self.assertIsNone(self.vision.read("near", "raw", .5).measure)
+        self.sim.pose = [.004, -.85, math.pi]
+        self.pose(**above((0., 275., -82.)))
+        obs = self.vision.read("ring", "rough", .6)
+        self.assertAlmostEqual(obs.measure[0], 4., delta=1.5)
+
+    def test_same_handoff_for_all_rotated_pockets(self):
+        self.sim.pose = [-.85, .004, math.pi/2]
+        for i, angle in enumerate(TRAY_INDEX):
+            snap = self.pose(**inverse(*TRANSFER), tray_deg=angle)
+            point = vehicle_point(snap["pose"], TRANSFER)
+            self.assertLess(math.dist(grip_xyz(snap), point), .02)
+            self.assertLess(math.dist(pocket_xyz(snap["pose"], angle, i), point), .02)
+            self.assertGreater(math.dist(pocket_xyz(snap["pose"], angle, (i+1)%3), point), 70.)
+
+    def test_absolute_tray_and_arbitrary_retrieval(self):
+        from itertools import permutations
+        self.assertEqual(TRAY_INDEX, (-120., 0., 120.))
+        for start in TRAY_INDEX:
+            for end in TRAY_INDEX:
+                self.axes.command(tray_deg=start)
+                self.axes.tick(4.)
+                self.axes.command(tray_deg=end)
+                self.axes.tick(abs(end-start)/180.)  # 90°/s，绝对角路径的中点
+                self.assertAlmostEqual(self.axes.snapshot()["tray_deg"]["position"], (start+end)/2.)
+        for order in permutations([1, 2, 3]):
+            arm = Handling(self.axes)
+            arm.station = "temp"
+            arm.slots = [(0, 1), (1, 2), (2, 3)]
+            for color in order:
+                steps = arm.place(color, requested_color=color)
+                self.assertEqual(next(steps).targets["tray_deg"], TRAY_INDEX[color-1])
+                arm.observation = (0., 0.)
+                list(steps)
+                self.assertNotIn((color-1, color), arm.slots)
+                arm.station = "raw"
+                load = arm.pick(color)
+                empty = min(set(range(3)) - {k for k, _ in arm.slots})
+                self.assertEqual(next(load).targets["tray_deg"], TRAY_INDEX[empty])
+                arm.station = "temp"
+            self.assertFalse(arm.slots)
+
+    def test_jaw_needs_spatial_contact(self):
+        self.pose(**above(RAW), jaw_deg=OPEN)
+        self.pose(jaw_deg=0.)
+        self.assertIsNone(self.world.held)
+        self.assertEqual(self.world.failed_attempts, 1)
+        self.assertFalse(self.world.events)
+
+    def test_nominal_start_matches_unperturbed_assembly(self):
+        for zone in (1, 2):
+            nav_start = center(G.start_pose(zone))
+            model = make_sim(zone)
+            np.testing.assert_allclose(nav_start, map_center(model), rtol=0, atol=1e-12)
+            model.pose[0] += .01
+            self.assertAlmostEqual(nav_start[0]-map_center(model)[0], .01)
+
+    def test_route_and_collision_guard(self):
+        for zone in (1, 2):
+            _, route = route_data(zone, G.start_pose(zone))
+            self.assertEqual(route["home", "raw"][-1][1], (0., 905., 0.))
+            self.assertEqual(route["temp", "home"][0], ("translate", (0., 0., 0.)))
+            self.assertEqual(route["temp", "raw"][0], ("translate", (0., 0., 0.)))
+        self.assertGreater(footprint_gap((-850, 0, 90), (-1125, 0), (75, 290)), 0)
+        with self.assertRaisesRegex(RuntimeError, "地标"):
+            self.world.clearance((-925., 0., 135.))
+        self.world.placed_xyz["test"] = (-850., 65., -82.)
+        with self.assertRaisesRegex(RuntimeError, "物料"):
+            self.world.clearance((-850., 0., 90.))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

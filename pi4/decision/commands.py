@@ -52,6 +52,11 @@ def pick(target):
     return Command(KIND_PICK, {"target": target})
 
 
+def pick_at(color, position, direction):
+    """仅由声明 indexed_pick 能力的运动端接收，position 为近/右远/左远。"""
+    return Command(KIND_PICK, dict(target=color, position=position, direction=direction))
+
+
 def place(station, ring):
     """放置动作。station='rough'|'temp'，ring 为对准的环号/码垛目标（待对齐）。"""
     return Command(KIND_PLACE, {"station": station, "ring": ring})
@@ -83,6 +88,8 @@ def fmt_cmd(cmd, t):
     if k == KIND_ALIGN:
         return "align %.3f %.2f %.2f" % (t, p["du"], p["dv"])
     if k == KIND_PICK:
+        if "position" in p:
+            return "pick_at %.3f %d %d %d" % (t, p["target"], p["position"], p["direction"])
         return "pick %.3f %s" % (t, p["target"])
     if k == KIND_PLACE:
         return "place %.3f %s %s" % (t, p["station"], p["ring"])

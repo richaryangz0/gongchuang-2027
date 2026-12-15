@@ -46,6 +46,8 @@ def classify(name):
         return "tower"
     if name in ("金属主舵盘1005-1", "物块放置圆盘1005-1"):
         return "tray"
+    if name == "夹爪相机1005-1":
+        return "tray_camera"
     if leaf.startswith("58mm全向轮-"):
         return {"1": "pod1", "2": "pod0"}[leaf[-1]]
     return "body"
@@ -126,7 +128,7 @@ def assemble(parts):
             members["jaw1"].append(name+" (镜像)")
         groups[key].append(faces)
         members[key].append(name)
-    required = {"tower", "lift", "tool", "camera", "body", "jaw0", "jaw1", "tray",
+    required = {"tower", "lift", "tool", "camera", "body", "jaw0", "jaw1", "tray", "tray_camera",
                 "wheel0", "wheel1", "wheel2", "wheel3", "pod0", "pod1"}
     if set(groups) != required or TOWER+"夹抓1005改-1" not in parts:
         raise ValueError(f"运动件不全，检查装配体与显示状态 {required-set(groups)}")

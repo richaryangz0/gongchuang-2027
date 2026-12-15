@@ -19,7 +19,8 @@ import random
 import struct
 import time
 
-from mechanism import Mechanism
+from mechanism import AXES, Mechanism
+from geometry import POD_YAW_MM, TRAY_CAD_ZERO
 
 # ---------------------------------------------------------------- 帧常量（契约）
 
@@ -30,6 +31,9 @@ TYPE_STATUS = 0x11
 TYPE_SESSION_CMD = 0x12
 TYPE_IMU = 0x13
 TYPE_ENCODER = 0x14
+TYPE_AXES_TARGET = 0x16
+TYPE_AXES_STATE = 0x17
+AXIS_NAMES = ("gimbal_deg", "lift_mm", "extend_mm", "jaw_deg", "tray_deg")
 
 STATUS_LEN = 40
 IMU_LEN = 20
@@ -39,6 +43,7 @@ SESSION_CMD_LEN = 20
 STATE_DISARMED, STATE_READY, STATE_ARMED, STATE_FAULT = 0, 1, 2, 3
 CAP_BENCH = 0x01
 CAP_IMU = 0x02
+CAP_AXES = 0x08
 
 # ---------------------------------------------------------------- 换算参数（单点）
 
@@ -106,6 +111,7 @@ class SimF407:
 
     def __init__(self, boot_id=None, mechanism=None):
         self.mechanism = mechanism if mechanism is not None else Mechanism()
+        self.display = None
         self.boot_id = boot_id if boot_id is not None else random.getrandbits(32)
         self._nonce = self.boot_id
         self.rx_buf = b""
@@ -122,13 +128,19 @@ class SimF407:
         self._zero_us = None
         self.last_session_seq = None
         self.targets = [0, 0, 0, 0]           # 接受的目标等效步/s（i16）
-        self.capabilities = CAP_BENCH | CAP_IMU
+        self.capabilities = CAP_BENCH | CAP_IMU | CAP_AXES
+        self.axis_id = 0
 
         # ---- 理想执行元件状态 ----
         self.wheel_steps = [0, 0, 0, 0]       # 当前实际步/s（理想：跟随 targets）
         # 非理想参数位（Issue：实测后启用）：
         #   time_constant_s: 一阶响应时间常数；默认 0 = 理想（立即跟随）
         self.time_constant_s = 0.0
+        self.slip = 0.0
+        self.imu_offset_us = 0
+        self.gyro_bias_dps = 0.0
+        self.gyro_noise_dps = 0.0
+        self.sensor_rng = random.Random(0)
 
         # ---- 世界模型（理想积分）----
         # 车体系速度（m/s, rad/s）—— 由 wheel_steps 经麦轮 FK 反解
@@ -149,7 +161,17 @@ class SimF407:
 
     # ------------------------------------------------------------ 接收
 
+    def _apply_axes(self, command_id, goals):
+        if command_id == self.axis_id:
+            return
+        if command_id:
+            self.mechanism.command(**{k: v/1000 for k, v in zip(AXIS_NAMES, goals)})
+        else:
+            self.mechanism.hold()
+        self.axis_id = command_id
+
     def _disarm(self):
+        self._apply_axes(0, ())
         self.targets = [0] * 4
         self.token = 0
         self.last_session_us = self.last_session_seq = self._zero_us = None
@@ -197,6 +219,24 @@ class SimF407:
             self.rx_buf = self.rx_buf[n+8:]
 
     def _accept(self, ftype, seq, payload, now_us):
+        if ftype == TYPE_AXES_TARGET:
+            if len(payload) != 28 or self.state != STATE_ARMED or self.faults:
+                return False
+            token, cmd_id, *goals = struct.unpack("<II5i", payload)
+            if not token or token != self.token or cmd_id != self.axis_id + 1:
+                return False
+            if any(not AXES[k].minimum <= v/1000 <= AXES[k].maximum
+                   for k, v in zip(AXIS_NAMES, goals)):
+                return False
+            self._apply_axes(cmd_id, goals)
+            return True
+        if ftype == 0x15 and len(payload) == 20:
+            code, picked, placed = struct.unpack("<16sHH", payload)
+            code = code.split(b"\0", 1)[0]
+            if any(ch not in b"0123456789+" for ch in code):
+                return False
+            self.display = [code.decode("ascii"), picked, placed]
+            return True
         # 对齐 407/Core/safety.c。模型没有外设 live_faults。
         if ftype == TYPE_CONTROL and len(payload) == 8:
             op, version, reserved, token = struct.unpack("<BBHI", payload)
@@ -250,11 +290,12 @@ class SimF407:
 
     def tick(self, now, dt):
         """推进一步（秒）。返回要回发的帧字节列表。"""
-        self.mechanism.tick(dt)
         out = []
 
         now_us = round(now * 1e6)
         self._expire(now_us)
+
+        self.mechanism.tick(dt)
 
         # 理想执行元件：实际轮速立即跟随目标（非理想参数位：time_constant_s）
         if self.time_constant_s > 0.0 and dt > 0:
@@ -273,6 +314,9 @@ class SimF407:
         vx = r * (wheel_w[0] + wheel_w[1] + wheel_w[2] + wheel_w[3]) / 4.0
         vy = r * (-wheel_w[0] + wheel_w[1] + wheel_w[2] - wheel_w[3]) / 4.0
         w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
+        # 驱动轮空转部分保留在轮角上，从动测量轮只感受真实车体位移。
+        scale = 1.0-self.slip
+        vx, vy, w = vx*scale, vy*scale, w*scale
         self.body_v = [vx, vy, w]
 
         # 位姿积分（装配系 z 朝上、绕 z 右手系）：
@@ -294,8 +338,9 @@ class SimF407:
 
         # OPS9 编码器：位移沿滚动轴积分 → tot（counts）
         if dt > 0:
-            self.pod_disp[0] += self.body_v[0] * dt * 1000.0     # mm
-            self.pod_disp[1] += self.body_v[1] * dt * 1000.0     # 横向 → pod2
+            # 测量轮在各自接地点滚动。原地转动也有行程，取实际车体角速度。
+            self.pod_disp[0] += (vx * 1000.0 + POD_YAW_MM[0] * w) * dt
+            self.pod_disp[1] += (vy * 1000.0 + POD_YAW_MM[1] * w) * dt
 
         # ---- 遥测 ----
         # 绝对节拍防止轮询抖动逐拍累积。错过采样只跳号，不补发重复测量。
@@ -309,14 +354,37 @@ class SimF407:
             self._next_fast_us += (skipped + 1) * fast_us
             self.enc_seq += skipped
             self.imu_seq += skipped
-            out.append(self._enc_frame(now_us))
-            out.append(self._imu_frame(now_us))
+            out.extend(self._fast_frames(now_us))
         if now_us >= self._next_status_us:
             self._next_status_us += ((now_us - self._next_status_us) // status_us + 1) * status_us
             out.append(self._status_frame(now_us))
+            if self.axis_id:
+                out.append(self._axis_frame(now_us, self._axis_sample()))
+                self.tx_seq += 1
         return out
 
     # ------------------------------------------------------------ 帧构造
+
+    def _axis_sample(self):
+        # 只有虚拟机构提供五路绝对位置及已回零标志。实机不能从目标反推反馈。
+        axes = [self.mechanism.axes[k].feedback() for k in AXIS_NAMES]
+        masks = [sum(1 << i for i, a in enumerate(axes) if getattr(a, key))
+                 for key in ("reached", "lower", "upper")]
+        return struct.pack("<5i6B", *(round(a.position*1000) for a in axes),
+                           31, 31, *masks, 0)
+
+    def _axis_frame(self, now_us, sample):
+        header = struct.pack("<III", self.token, self.axis_id, now_us & 0xffffffff)
+        return build_frame(TYPE_AXES_STATE, self.tx_seq, header + sample)
+
+    def _fast_frames(self, now_us):
+        return self._enc_frame(now_us), self._imu_frame(now_us + self.imu_offset_us)
+
+    def _gyro_raw(self):
+        dps = math.degrees(self.body_v[2]) + self.gyro_bias_dps
+        if self.gyro_noise_dps:
+            dps += self.sensor_rng.gauss(0., self.gyro_noise_dps)
+        return max(-32768, min(32767, round(dps*65.5)))
 
     def _enc_frame(self, now_us):
         # 按 i32 的补码位模式写入，累计量跨过 ±2^31 时仍可差分。
@@ -333,7 +401,7 @@ class SimF407:
 
     def _imu_frame(self, now_us):
         ts = now_us & 0xffffffff
-        gz_raw = round(math.degrees(self.body_v[2]) * 65.5)
+        gz_raw = self._gyro_raw()
         p = struct.pack("<I hhh hhh h H",
                         ts, 0, 0, 8192,                   # accel：z 1g（理想水平）
                         0, 0, gz_raw,                     # gyro：偏航角速度
@@ -370,6 +438,8 @@ class SimF407:
         """
         return {
             "joints": self.mechanism.snapshot(),
+            "tray_zero_deg": TRAY_CAD_ZERO,
+            "display": self.display,
             "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
                      math.degrees(self.pose[2])],
             "wheel_deg": [t / STEPS_PER_MOTOR_REV * 360.0

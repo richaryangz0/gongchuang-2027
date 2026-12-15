@@ -90,6 +90,22 @@ def test_nav_resets_arrived():
     dm.close()
 
 
+def test_motion_feedback():
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_host="127.0.0.1", cmd_port=1)
+    dm.handle_status_line("motion_feedback 1")
+    dm.engine.state = State.PICK_ROUGH
+    dm.handle_status_line("grasp_found 1")
+    first = dm.tick_and_send(1.0)
+    check("抓回进入等待", first == ["pick 1.000 0"] and dm.build_snapshot(1.).motion_busy)
+    dm.handle_status_line("action_done 0.500")
+    dm.handle_status_line("grasp_found 1")
+    check("旧回执和定时不能跳过动作", not dm.tick_and_send(10.))
+    dm.handle_status_line("action_done 1.000")
+    dm.handle_status_line("grasp_found 1")
+    check("对应回执后继续", dm.tick_and_send(10.1) == ["pick 10.100 1"])
+    dm.close()
+
+
 def test_grasp_frames_from_socket_parser():
     from unittest.mock import patch
     from engine import GraspAction
@@ -154,7 +170,7 @@ def test_e2e_demo():
                         cmd_host="127.0.0.1", cmd_port=mot.port, hz=20)
     # batch2 的颜色观测改由循环供给（时长驱动后 batch2 PICK 起点在数秒后，
     # 一次性脚本早已耗尽）；grasp_ok 是视觉观测行，同走循环（VERIFY 消费）。
-    # 每次循环都独立打戳，VERIFY 窗口内需收到多条新观测。
+    # 循环顺序把 grasp_ok 放首位，保证 VERIFY 窗口 1s 内能拿到 2 帧一致结论。
     vis = M.FakeVision(dm.obs_port_actual,
                        loop_lines=["grasp_ok 20.0 1 0.95",
                                    "block 20.5 2 1 1 0.9",
@@ -179,16 +195,82 @@ def test_e2e_demo():
     check("收到 pick", "pick" in kinds)
     check("收到 place", "place" in kinds)
     check("收到 show_stats", "show_stats" in kinds)
-    check("两批 nav 总数正确（6 次）", kinds.count("nav") == 6,
+    displays = [ln.split()[2:] for ln in cmds if ln.startswith("show_stats ")]
+    check("读码立即显示，回场显示计数",
+          displays == [["452+321+254+312", "0", "0"], ["452+321+254+312", "6", "6"]])
+    check("两批 nav 总数正确（7 次）", kinds.count("nav") == 7,
           "nav=%d" % kinds.count("nav"))
     if FAIL:
         print("  指令序列: %s" % cmds[:40])
 
 
+def test_indexed_pick_feedback():
+    from unittest.mock import patch
+    for direction, sign, position in (("cw", -1, 1), ("ccw", 1, 2)):
+        dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_port=1)
+        dm.handle_status_line("motion_feedback 1")
+        dm.handle_status_line("indexed_pick 1")
+        dm.engine.state = State.NAV_READ
+        dm.handle_status_line("arrived 1")
+        dm.handle_obs_line("qr 0.0 452+321+254+312")
+        dm.tick_and_send(0.)
+        dm.handle_obs_line("block 0.1 5 0 0 0.9")
+        dm.handle_status_line("grasp_found 1")
+        assert not dm.tick_and_send(.1)
+        dm.handle_obs_line("block 0.2 2 0 0 0.9")
+        dm.handle_status_line("grasp_found 1")
+        dm.handle_obs_line(f"turntable 0.2 1 {direction} 0.9")
+        assert dm.tick_and_send(.2)[0].startswith("align ")
+        assert dm.tick_and_send(1.3) == [f"pick_at 1.300 4 {position} {sign}"]
+        dm.tick_and_send(4.)
+        for line in ("action_done 1.300", "verify_ready 1.000", "pick_done 1.300 1 1"):
+            dm.handle_status_line(line)
+        dm.handle_obs_line("grasp_ok 4.0 1 1.0")
+        assert dm.pending_action and dm.build_snapshot(4.).grasp_ok is None
+        dm.handle_status_line("verify_ready 1.300")
+        dm.handle_status_line("pick_done 1.300 0 1")
+        assert not dm.tick_and_send(4.1)
+        assert dm.engine.pick.remaining == [4, 5, 2]
+        assert dm.tick_and_send(6.2)[0].startswith("align ")
+        assert dm.tick_and_send(7.3) == [f"pick_at 7.300 4 0 {sign}"]
+        dm.tick_and_send(10.)
+        dm.handle_status_line("verify_ready 7.300")
+        for t in (10.1, 10.2, 10.3):
+            with patch.object(M.time, "monotonic", return_value=t):
+                dm.handle_obs_line(f"grasp_ok {t} 1 1.0")
+            dm.tick_and_send(t)
+        assert dm.engine.pick.grabbed == 0
+        dm.handle_status_line("pick_done 1.300 1 0")
+        assert dm.pending_action
+        dm.handle_status_line("pick_done 7.300 1 2")
+        dm.tick_and_send(10.4)
+        assert dm.engine.pick.remaining == [5, 2]
+        assert dm.engine.stats["picked_correct"] == 1
+        dm.close()
+    check("双向追盘和抬升门控，旧动作、提前成功和空抓不出队", True)
+
+
+def test_lost_handoff_does_not_cause_second_pick():
+    from engine import GraspAction
+    params = MatchParams()
+    action = GraspAction(0., params, 5, (1, -1))
+    action.drive(1.1, Snapshot(now=1.1), params)
+    action.drive(1.2, Snapshot(now=1.2, motion_busy=True), params)
+    try:
+        action.drive(40., Snapshot(now=40., motion_busy=True), params)
+    except RuntimeError as exc:
+        check("缺少交接回执时中止而不重复抓取", "回执超时" in str(exc))
+    else:
+        check("缺少交接回执时中止而不重复抓取", False)
+
+
 def main():
+    test_indexed_pick_feedback()
+    test_lost_handoff_does_not_cause_second_pick()
     test_fmt_cmd()
     test_snapshot_mapping()
     test_nav_resets_arrived()
+    test_motion_feedback()
     test_grasp_frames_from_socket_parser()
     test_e2e_demo()
     print("")

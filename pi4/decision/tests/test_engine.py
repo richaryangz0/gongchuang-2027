@@ -181,9 +181,8 @@ def test_place_pacing_three_places():
     check("3 块各占一个时长窗口", place_ticks == [0, 2, 4],
           "place_ticks=%s" % place_ticks)
     check("放满转 PICK_ROUGH", eng.state == State.PICK_ROUGH)
-    # 总耗时口径：最后一块发出即转状态（不等自身窗口收尾），3 块耗时 = 2×place_s
-    check("3 块耗时 ≥ 2×place_s", (t - 1.0) >= 2 * 2.0,
-          "last_place_at=%.1f" % (t - 1.0))
+    check("等最后一块完成后再抓回", (t - 1.0) >= 3 * 2.0,
+          "finish_at=%.1f" % (t - 1.0))
 
 
 def _drive_place(eng, clock, n=3):
@@ -191,6 +190,7 @@ def _drive_place(eng, clock, n=3):
     for _ in range(n):
         eng.tick(snap(now=clock[0], ring_idx=2, pose_arrived=True))
         clock[0] += 2.5
+    eng.tick(snap(now=clock[0]))
 
 
 def _drive_pick_back(eng, clock, n=3):
@@ -198,6 +198,7 @@ def _drive_pick_back(eng, clock, n=3):
     for _ in range(n):
         eng.tick(snap(now=clock[0], grasp_found=True))
         clock[0] += 2.5
+    eng.tick(snap(now=clock[0]))
 
 
 def test_full_two_batch_flow():
@@ -223,7 +224,10 @@ def test_full_two_batch_flow():
     eng.tick(snap(now=clock[0], pose_arrived=True))
     check("到暂存 -> PLACE_TEMP", eng.state == State.PLACE_TEMP)
     _drive_place(eng, clock)
-    check("batch1 放满 -> 回 PICK(batch2)", eng.state == State.PICK and eng.batch == 2)
+    check("batch1 放满 -> 返回原料区", eng.state == State.NAV_READ and eng.batch == 2)
+    clock[0] += 1.0
+    eng.tick(snap(now=clock[0], pose_arrived=True))
+    check("回到原料区 -> PICK(batch2)", eng.state == State.PICK)
 
     _drive_pick(eng, clock)
     clock[0] += 1.0
@@ -237,6 +241,22 @@ def test_full_two_batch_flow():
     clock[0] += 1.0
     eng.tick(snap(now=clock[0], pose_arrived=True))
     check("回启停区 -> SHOW_STATS", eng.state == State.SHOW_STATS)
+    check("两批正确数 6/6", eng.stats == {"picked_correct": 6, "placed_correct": 6})
+
+
+def test_cached_grasp_observation_is_not_recounted():
+    eng = new_engine()
+    eng.state = State.NAV_READ
+    eng.tick(snap(now=0.0, qr_text="452+321+254+312", pose_arrived=True))
+    eng.tick(snap(now=1.0, near_block_color=4))
+    eng.tick(snap(now=2.0))
+    eng.tick(snap(now=4.5))
+    for now in (4.6, 4.7, 4.8, 4.9):
+        eng.tick(snap(now=now, grasp_ok=True, grasp_stamp=42.0, grasp_received=4.4))
+    check("窗口前帧不计数", eng.grasp_action.count == 0)
+    for now in (5.0, 5.1, 5.2, 5.3):
+        eng.tick(snap(now=now, grasp_ok=True, grasp_stamp=43.0, grasp_received=4.95))
+    check("同一视觉帧只计一次", eng.grasp_action.count == 1 and eng.pick.grabbed == 0)
 
 
 def main():
@@ -247,6 +267,7 @@ def main():
     test_place_pacing_blocks_without_time()
     test_place_pacing_three_places()
     test_full_two_batch_flow()
+    test_cached_grasp_observation_is_not_recounted()
     print("")
     if FAIL:
         print("=== 失败 %d 项: %s ===" % (len(FAIL), ", ".join(FAIL)))

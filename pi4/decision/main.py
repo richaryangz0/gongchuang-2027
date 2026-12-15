@@ -11,13 +11,16 @@
 
 指令行（出，唯一序列化实现 commands.fmt_cmd，冻结前标暂定）：
     nav <t> <x> <y> <theta> | align <t> <du> <dv> | pick <t> <target>
+    pick_at <t> <color> <position> <direction>  （需协商 indexed_pick）
     place <t> <station> <ring> | show_stats <t> <task_code> <picked> <placed>
 
 状态行（入，骨架占位，待与运动解算/控制信号方冻结）：
     arrived <0|1>       到达当前导航目标（电平；本进程发出 nav 后自动清 0）
     f407 <STATE>        407 状态转发：DISARMED/READY/ARMED/FAULT
     start               一键启动（置位后保持）
-    grasp_found <0|1>   去推算位置是否找到目标（事件量，每 tick 消费后清空）
+    grasp_found <0|1>   目标观测事件，每 tick 消费后清空
+    motion_feedback 1 | indexed_pick 1  依次协商动作回执和三位置抓取
+    action_done <t> | verify_ready <t> | pick_done <t> <ok> <position>
 
 薄壳纪律：本文件不写任何决策逻辑；状态流转在 engine.py，抓取在 pick.py，
 解析在 observations.py，序列化在 commands.py。main 只负责 socket 收发与
@@ -27,6 +30,8 @@ Snapshot 打包。到达 SHOW_STATS 终态自动退出。
     python3 main.py --demo --seconds 12
 """
 import argparse
+from dataclasses import asdict
+import json
 import select
 import socket
 import sys
@@ -60,12 +65,18 @@ class DecisionMain:
     """
 
     def __init__(self, params=None, obs_port=6002,
-                 cmd_host="127.0.0.1", cmd_port=7000, hz=20.0):
+                 cmd_host="127.0.0.1", cmd_port=7000, hz=20.0, obs_host="0.0.0.0"):
         self.engine = DecisionEngine(params=params or match_params.load())
         self.cmd_host, self.cmd_port = cmd_host, cmd_port
         self.period = 1.0 / max(hz, 0.1)
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
         self.grasp_received = None
+        self.motion_feedback = False
+        self.indexed_pick = False
+        self.pending_indexed = self.verify_ready = False
+        self.pick_result = self.pick_position = None
+        self.pending_action = None
+        self.trace = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
                        "start": False, "grasp_found": None}
@@ -73,7 +84,7 @@ class DecisionMain:
         # 观测监听：bind 时就定端口（port=0 时由系统分配，测试用）
         self.obs_listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.obs_listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.obs_listen.bind(("0.0.0.0", obs_port))
+        self.obs_listen.bind((obs_host, obs_port))
         self.obs_listen.listen(1)
         self.obs_port_actual = self.obs_listen.getsockname()[1]
         self.obs_conn = None
@@ -89,7 +100,12 @@ class DecisionMain:
         """观测行 → latest 表（按 kind 存最新值）。坏行静默丢弃。"""
         kind, t, fields = observations.parse_obs_line(line)
         if kind is not None:
+            if kind == "lost":
+                self.latest.pop(fields["what"], None)
+                return
             if kind == "grasp_ok":
+                if self.indexed_pick and not (self.pending_indexed and self.verify_ready):
+                    return
                 previous = self.latest.get(kind)
                 if fields["conf"] <= 0 or (previous is not None and t <= previous[0]):
                     return
@@ -110,11 +126,32 @@ class DecisionMain:
             self.status["start"] = True
         elif head == "grasp_found" and len(parts) == 2:
             self.status["grasp_found"] = parts[1] == "1"
+        elif parts == ["motion_feedback", "1"]:
+            self.motion_feedback = True
+        elif parts == ["indexed_pick", "1"] and self.motion_feedback:
+            self.indexed_pick = True
+        elif self.pending_indexed and parts == ["verify_ready", self.pending_action]:
+            self.verify_ready = True
+        elif (head == "pick_done" and self.pending_indexed and len(parts) == 4
+              and (self.verify_ready or parts[2] == "0")
+              and parts[1] == self.pending_action and parts[2] in ("0", "1")
+              and parts[3] in ("0", "1", "2")):
+            self.pick_result = parts[2] == "1"
+            self.pick_position = int(parts[3])
+            self.pending_action = None
+            self.pending_indexed = self.verify_ready = False
+        elif (not self.pending_indexed and head == "action_done"
+              and len(parts) == 2 and parts[1] == self.pending_action):
+            self.pending_action = None
         # 未知状态行忽略（不进控制环）
 
     def build_snapshot(self, now):
         """latest + status → Snapshot（引擎唯一输入）。"""
         s = Snapshot(now=now)
+        s.motion_busy = self.pending_action is not None
+        s.motion_feedback = self.motion_feedback
+        s.indexed_pick = self.indexed_pick
+        s.pick_result, s.pick_position = self.pick_result, self.pick_position
         qr = self.latest.get("qr")
         if qr:
             s.qr_text = qr[1]["text"]
@@ -142,13 +179,21 @@ class DecisionMain:
 
     def tick_and_send(self, now, on_command=None):
         """打一拍：Snapshot → engine.tick → 指令行发出。返回发出的行列表。"""
-        cmds = self.engine.tick(self.build_snapshot(now))
+        snapshot = self.build_snapshot(now)
+        cmds = self.engine.tick(snapshot)
         lines = []
         for c in cmds:
             line = C.fmt_cmd(c, now)
             lines.append(line)
             print("[decision] send: %s" % line, file=sys.stderr)
             self._send_cmd(line)
+            if self.motion_feedback and c.kind in (C.KIND_PICK, C.KIND_PLACE):
+                self.pending_action = line.split()[1]
+                self.pending_indexed = line.startswith("pick_at ")
+                self.verify_ready = False
+                self.pick_result = self.pick_position = None
+                self.latest.pop("grasp_ok", None)
+                self.latest.pop("block", None)
             if on_command:
                 on_command(line)
         # 薄壳层语义（占位，冻结时与运动解算对齐）：
@@ -156,7 +201,12 @@ class DecisionMain:
         #   grasp_found 是事件量，消费后清空，避免一个事件被重复消费。
         if any(c.kind == C.KIND_NAV for c in cmds):
             self.status["arrived"] = False
+            if self.motion_feedback:
+                for name in ("block", "ring", "turntable", "grasp_ok"):
+                    self.latest.pop(name, None)
         self.status["grasp_found"] = None
+        if self.trace is not None:
+            print(json.dumps([asdict(snapshot), lines]), file=self.trace)
         return lines
 
     # ---------------------------------------------------- socket
@@ -209,6 +259,8 @@ class DecisionMain:
                     pass
             self.obs_conn = conn
             self.obs_buf = b""
+            self.latest.pop("grasp_ok", None)
+            self.grasp_received = None
             print("[decision] 观测链路已连接 %r" % (addr,), file=sys.stderr)
         except (OSError, BlockingIOError):
             pass
@@ -442,6 +494,9 @@ def main():
     ap = argparse.ArgumentParser(description="决策层进程入口（薄壳）")
     ap.add_argument("--obs-port", type=int, default=6002,
                     help="观测监听端口（视觉连这里）")
+    ap.add_argument("--obs-host", default="0.0.0.0", help="观测监听地址")
+    ap.add_argument("--params", default=match_params.DEFAULT_YAML, help="比赛参数文件")
+    ap.add_argument("--trace", help="记录决策输入与输出供离线复算，不覆盖旧文件")
     ap.add_argument("--cmd-host", default="127.0.0.1", help="运动解算地址")
     ap.add_argument("--cmd-port", type=int, default=7000, help="运动解算指令端口")
     ap.add_argument("--hz", type=float, default=20.0, help="tick 频率")
@@ -454,11 +509,18 @@ def main():
     if args.demo:
         run_demo(args.seconds or 12.0)
         return 0
-    dm = DecisionMain(obs_port=args.obs_port, cmd_host=args.cmd_host,
-                      cmd_port=args.cmd_port, hz=args.hz)
+    dm = DecisionMain(params=match_params.load(args.params), obs_port=args.obs_port,
+                      cmd_host=args.cmd_host, cmd_port=args.cmd_port, hz=args.hz,
+                      obs_host=args.obs_host)
+    if args.obs_port == 0:
+        print(dm.obs_port_actual, flush=True)
     print("[decision] obs 监听 %d，cmd -> %s:%d"
           % (dm.obs_port_actual, args.cmd_host, args.cmd_port), file=sys.stderr)
-    dm.run(args.seconds)
+    if args.trace:
+        with open(args.trace, "x", encoding="utf-8", buffering=1) as dm.trace:
+            dm.run(args.seconds)
+    else:
+        dm.run(args.seconds)
     return 0
 
 

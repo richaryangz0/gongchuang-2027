@@ -21,11 +21,11 @@ NAV_BIN = Path(__file__).resolve().parents[1] / "motion" / "build" / "sim_nav_v2
 DEMO = [(0.415, 1.2, 0.), (1.34, 1.2, 0.)]
 
 
-def make_sim(zone):
+def make_sim(zone, factory=SimF407):
     if zone is None:
-        return SimF407()
+        return factory()
     x, y, heading = G.start_pose(zone)
-    sim = SimF407(mechanism=Mechanism(gimbal_deg=G.START_GIMBAL_DEG))
+    sim = factory(mechanism=Mechanism(gimbal_deg=G.START_GIMBAL_DEG))
     sim.pose = [x/1000, y/1000, math.radians(heading)]
     return sim
 
@@ -106,7 +106,8 @@ def main():
                 targets = [",".join(map(str, p)) for p in goals]
                 initial = ",".join(map(str, map_center(sim)))
                 start_mode = "--depart-zone" if args.demo else "--start-center"
-                proc = subprocess.Popen([NAV_BIN, str(link.master), start_mode, initial, *targets],
+                proc = subprocess.Popen([NAV_BIN, str(link.master), start_mode, initial, *targets,
+                                         G.pod_option(G.POD_YAW_MM)],
                                         pass_fds=(link.master,), stdout=subprocess.PIPE, text=True)
         else:
             link = stack.enter_context(closing(TcpServer(9000 if args.tcp is None else args.tcp)))

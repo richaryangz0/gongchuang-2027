@@ -15,7 +15,7 @@
 #include <motion/protocol.h>
 #include <motion/kinematics.h>
 #include <motion/config.h>
-#include "../sim/odom_v2.h"
+#include <motion/odom_v2.h>
 
 // ---- 极简测试框架 ----
 static int g_checks = 0;
@@ -417,9 +417,9 @@ TEST(v2_encoder_known_bytes_and_rejection) {
 }
 
 TEST(v2_sim_odom_sample_time_wrap_and_axes) {
-    CHECK(sim_v2::countDelta(INT32_MIN, INT32_MAX) == 1);
-    CHECK(sim_v2::countDelta(INT32_MAX, INT32_MIN) == -1);
-    sim_v2::Odom o;
+    CHECK(motion::odom_v2::countDelta(INT32_MIN, INT32_MAX) == 1);
+    CHECK(motion::odom_v2::countDelta(INT32_MAX, INT32_MIN) == -1);
+    motion::odom_v2::Odom o;
     motion::EncoderMsg e{};
     motion::ImuMsg m{};
     m.ts_us = e.ts_us = UINT32_MAX - 2499;
