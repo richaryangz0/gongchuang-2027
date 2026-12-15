@@ -478,53 +478,8 @@ static void can_service(PD42Sched *s, Safety *safety) {
 #endif
 
 #if BOARD_LCD_ENABLE
-/* u16 → 十进制字符串（写回 p，返回写后指针）。picked/placed 最大 65535（5 位）。 */
-static char *lcd_put_u16(char *p, uint16_t v) {
-    char t[5];
-    int n = 0;
-    do {
-        t[n++] = (char)('0' + v % 10u);
-        v /= 10u;
-    } while (v);
-    while (n)
-        *p++ = t[--n];
-    return p;
-}
-/* 收到 DISPLAY 帧（task_code[16] + picked u16 + placed u16），拼淘晶驰指令发屏。
- * 屏侧布局（上位机工程需对齐，见接口契约 DISPLAY 15h）：
- *   t0 = 文本控件，显示任务码原文（如 "452+321+254+312"）
- *   n0 = 数字控件，显示正确抓取数
- *   n1 = 数字控件，显示正确放置数
- * 中文标签（"正确抓取数："等）由屏侧工程写死，F407 只发数字与任务码（ASCII），
- * 避免 F407 侧 GB2312 编码耦合。 */
-static void lcd_show_display(const WireFrame *f) {
-    char cmd[40];
-    char *p;
-    unsigned i;
-    uint16_t picked = wire_u16(f->data + 16);
-    uint16_t placed = wire_u16(f->data + 18);
-    /* 1. 任务码：t0.txt="<task_code>" */
-    memcpy(cmd, "t0.txt=\"", 8u);
-    p = cmd + 8;
-    for (i = 0; i < 16u && f->data[i]; i++)
-        *p++ = (char)f->data[i];
-    *p++ = '"';
-    *p = 0;
-    board_lcd_send_cmd(cmd);
-    /* 2. 正确抓取数：n0.val=<picked> */
-    memcpy(cmd, "n0.val=", 7u);
-    p = cmd + 7;
-    p = lcd_put_u16(p, picked);
-    *p = 0;
-    board_lcd_send_cmd(cmd);
-    /* 3. 正确放置数：n1.val=<placed> */
-    memcpy(cmd, "n1.val=", 7u);
-    p = cmd + 7;
-    p = lcd_put_u16(p, placed);
-    *p = 0;
-    board_lcd_send_cmd(cmd);
-}
-#endif /* BOARD_LCD_ENABLE */
+#include "lcd_display.h"
+#endif
 
 int main(void) {
     Safety safety;
@@ -537,6 +492,9 @@ int main(void) {
     uint8_t byte, caps;
     unsigned budget, i;
     int tx;
+#if BOARD_LCD_ENABLE
+    static LcdDisplay lcd;
+#endif
 #if BOARD_CAN_SCHED_ENABLE
     PD42Sched sched;
 #endif
@@ -604,8 +562,8 @@ int main(void) {
             last_rx = board_micros();
             if (wire_feed(&parser, byte, &in)) {
 #if BOARD_LCD_ENABLE
-                if (in.type == MSG_DISPLAY && in.len == 20u)
-                    lcd_show_display(&in);
+                if (in.type == MSG_DISPLAY && in.len == LCD_DISPLAY_LEN)
+                    lcd_display_submit(&lcd, in.data);
                 else
 #endif
                     safety_receive(&safety, &in, board_micros(), board_live_faults());
@@ -683,6 +641,9 @@ int main(void) {
         (void)i;
 #endif
         now = board_micros();
+#if BOARD_LCD_ENABLE
+        lcd_display_tick(&lcd, now, board_lcd_try_write, board_lcd_tx_idle);
+#endif
         safety_tick(&safety, now);
         if ((uint32_t)(now - loop_start) < 10000u)
             board_watchdog_feed();

@@ -3,7 +3,17 @@ project(f407_core_tests C)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 option(ENABLE_SANITIZERS "Address and undefined behavior sanitizers" OFF)
-add_library(f407_core ../Core/wire.c ../Core/safety.c ../Core/axes.c ../Core/pd42.c ../Core/pd42_sched.c ../Core/mpu6050.c ../Core/encoder.c ../Core/servo.c)
+add_library(f407_core
+  ../Core/wire.c
+  ../Core/safety.c
+  ../Core/axes.c
+  ../Core/pd42.c
+  ../Core/pd42_sched.c
+  ../Core/mpu6050.c
+  ../Core/encoder.c
+  ../Core/servo.c
+  ../Core/lcd_display.c
+)
 target_include_directories(f407_core PUBLIC ../Core)
 add_compile_options(-Wall -Wextra -Werror -Wpedantic)
 target_compile_options(f407_core PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -14,9 +24,12 @@ if(ENABLE_SANITIZERS)
 endif()
 add_executable(core_tests core_tests.c)
 target_link_libraries(core_tests PRIVATE f407_core)
+add_executable(lcd_tests lcd_tests.c)
+target_link_libraries(lcd_tests PRIVATE f407_core)
 add_executable(bench_peer bench_peer.c)
 target_link_libraries(bench_peer PRIVATE f407_core)
 enable_testing()
 add_test(NAME firmware_core COMMAND core_tests)
+add_test(NAME firmware_lcd COMMAND lcd_tests)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME firmware_stream COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_link.py $<TARGET_FILE:bench_peer>)

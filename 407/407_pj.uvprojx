@@ -721,6 +721,7 @@
         <Group>
           <GroupName>Project core</GroupName>
           <Files>
+            <File><FileName>lcd_display.c</FileName><FileType>1</FileType><FilePath>.\Core\lcd_display.c</FilePath></File>
             <File><FileName>wire.c</FileName><FileType>1</FileType><FilePath>.\Core\wire.c</FilePath></File>
             <File><FileName>safety.c</FileName><FileType>1</FileType><FilePath>.\Core\safety.c</FilePath></File>
             <File><FileName>axes.c</FileName><FileType>1</FileType><FilePath>.\Core\axes.c</FilePath></File>

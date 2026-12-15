@@ -325,9 +325,7 @@ void board_bt_set_baud(uint32_t baud) {
 
 #if BOARD_LCD_ENABLE
 /* ---- 屏幕（UART4 PC10=TX / PC11=RX，AF8，9600-8-N-1，纯输出）----
- * 只配 TX：非触摸屏不回数据（bkcmd=2 只回错误码，合法指令静默），不配 RX 中断。
- * 淘晶驰指令 = ASCII 字符串 + 3 个 0xFF 结束符，阻塞发送（9600 下 1ms/字节，
- * 一条显示指令几十字节 = 几十 ms，低频显示可接受，正式提速再改中断/DMA）。 */
+ * 本链路只配置 TX。LCD 状态机按 TXE 拆字节发送，不在主循环等待串口。 */
 void board_lcd_init(void) {
     USART_InitTypeDef u;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
@@ -339,18 +337,14 @@ void board_lcd_init(void) {
     USART_Init(BOARD_LCD_UART, &u);
     USART_Cmd(BOARD_LCD_UART, ENABLE);
 }
-void board_lcd_send_cmd(const char *s) {
-    int i;
-    while (*s) {
-        while (!(BOARD_LCD_UART->SR & USART_SR_TXE)) {
-        }
-        BOARD_LCD_UART->DR = (uint8_t)*s++;
-    }
-    for (i = 0; i < 3; i++) {
-        while (!(BOARD_LCD_UART->SR & USART_SR_TXE)) {
-        }
-        BOARD_LCD_UART->DR = 0xFFu;
-    }
+int board_lcd_try_write(uint8_t byte) {
+    if (!(BOARD_LCD_UART->SR & USART_SR_TXE))
+        return 0;
+    BOARD_LCD_UART->DR = byte;
+    return 1;
+}
+int board_lcd_tx_idle(void) {
+    return (BOARD_LCD_UART->SR & USART_SR_TC) != 0u;
 }
 #endif /* BOARD_LCD_ENABLE */
 

@@ -212,7 +212,8 @@ void board_bt_set_baud(uint32_t baud);
 #if BOARD_LCD_ENABLE
 /* ---- 屏幕（UART4 → 淘晶驰 TJC）---- */
 void board_lcd_init(void);              /* 初始化 UART4（9600-8-N-1，只 TX），board_init 之后调用 */
-void board_lcd_send_cmd(const char *s); /* 发一条淘晶驰指令：ASCII 字符串 + 3 个 0xFF 结束符（阻塞） */
+int board_lcd_try_write(uint8_t byte);  /* TXE 可写才发送一个字节，返回 1 */
+int board_lcd_tx_idle(void);            /* TC，最后一位已发完 */
 #endif
 
 #if BOARD_USB_ENABLE
