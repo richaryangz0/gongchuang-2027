@@ -15,6 +15,7 @@
 #include <motion/protocol.h>
 #include <motion/kinematics.h>
 #include <motion/config.h>
+#include "../sim/odom_v2.h"
 
 // ---- 极简测试框架 ----
 static int g_checks = 0;
@@ -397,6 +398,49 @@ TEST(v2_imu_accel_before_gyro) {
     motion::unpackImu(p.lastPayload, out);
     CHECK(out.ts_us == in.ts_us && out.temp == in.temp && out.sample_seq == in.sample_seq);
     for (int i = 0; i < 3; ++i) { CHECK(out.accel[i] == in.accel[i]); CHECK(out.gyro[i] == in.gyro[i]); }
+}
+
+TEST(v2_encoder_known_bytes_and_rejection) {
+    CHECK(motion::TYPE_ENCODER == 0x14 && motion::ENCODER_PAYLOAD_LEN == 24);
+    uint8_t p[] = {0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0x00, 0x80,
+                   0xfe, 0xff, 0xff, 0xff, 0x01, 0x00, 0x00, 0x80,
+                   0xef, 0xcd, 0xab, 0x89, 0xcd, 0xab, 0x00, 0x00, 0x00};
+    motion::EncoderMsg m{};
+    CHECK(motion::unpackEncoder(p, 24, m));
+    CHECK(m.ts_us == 0x12345678u && m.enc_seq == 0xabcdu);
+    CHECK(m.tot[0] == INT32_MIN && m.tot[1] == -2);
+    CHECK(m.z[0] == 0x80000001u && m.z[1] == 0x89abcdefu);
+    CHECK(!motion::unpackEncoder(p, 23, m));
+    CHECK(!motion::unpackEncoder(p, 25, m));
+    p[23] = 1;
+    CHECK(!motion::unpackEncoder(p, 24, m));
+}
+
+TEST(v2_sim_odom_sample_time_wrap_and_axes) {
+    CHECK(sim_v2::countDelta(INT32_MIN, INT32_MAX) == 1);
+    CHECK(sim_v2::countDelta(INT32_MAX, INT32_MIN) == -1);
+    sim_v2::Odom o;
+    motion::EncoderMsg e{};
+    motion::ImuMsg m{};
+    m.ts_us = e.ts_us = UINT32_MAX - 2499;
+    e.tot[0] = INT32_MAX;
+    CHECK(o.update(e, m));
+    CHECK(!o.update(e, m)); // 同拍重放
+    e.ts_us = 2500;
+    e.tot[0] = INT32_MIN;
+    e.tot[1] = -4096;
+    CHECK(!o.update(e, m)); // 不同采样时刻
+    m.ts_us = e.ts_us;
+    CHECK(o.update(e, m));
+    CHECK_NEAR(o.x, 1.382212374, 1e-8);
+    CHECK_NEAR(o.y, 1.200044487, 1e-8);
+    CHECK_NEAR(o.laserPose().y, 1.340044487, 1e-6);
+    m.gyro[2] = 6550; // 0 → 100°/s 的 100ms 梯形积分应增加 5°
+    m.ts_us = e.ts_us = 102500;
+    CHECK(o.update(e, m));
+    CHECK_NEAR(o.theta, 1.65806279, 1e-7);
+    m.ts_us = e.ts_us = 402500;
+    CHECK(!o.update(e, m)); // 300ms 空洞不外推
 }
 
 TEST(v2_status_layout_and_roundtrip) {

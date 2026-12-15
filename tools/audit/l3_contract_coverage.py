@@ -89,6 +89,11 @@ INVENTORY = [
         "clause": "V2 grasp 观测行：8 字段，相机系 mm，du/dv 像素，conf 0..1",
         "anchors": ["parseGraspLine", "formatGraspLine"],
     },
+    {
+        "id": "C-14",
+        "clause": "v2 ENCODER 0x14 载荷 24B，双路有符号累计计数，reserved 必须为零",
+        "anchors": ["ENCODER_PAYLOAD_LEN == 24", "m.tot[0] == INT32_MIN", "!motion::unpackEncoder"],
+    },
 ]
 
 TEST_GLOBS = ["407/tests/*", "pi4/tests/*", "pi4/motion/tests/*"]

@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""f407sim.py -- 仿真 F407：v2 协议端点 + 理想执行元件 + 遥测生成
+
+对 Pi 侧 serial_node_v2 而言，本进程扮演一块"虚拟 407"：
+    * 收 CONTROL（HELLO/ARM/DISARM/CLEAR）→ 会话状态机
+    * 收 SESSION_CMD（mode=1 目标轮速）→ 理想执行元件立即跟随（响应时间常数=0，
+      非理想参数位已留：time_constant_s，实测后填）
+    * 发 STATUS 50Hz / ENCODER 0x14 200Hz / IMU 0x13 200Hz
+
+帧格式与 docs/接口契约.md 逐字段一致（AA 55 TYPE LEN SEQ payload CRC16-CCITT-FALSE，
+CRC 覆盖 TYPE..payload，小端）。换算参数（步数/轮径/减速比）单点在本文件顶部，
+标注口径来源；v2 模型用直连，保留 v1 仿真占位值（Issue #51 待冻结）。
+
+通信：TCP server（Pi 侧用 socat pty 桥接，serial_node_v2 打开 pty 当真串口）。
+"""
+import math
+import random
+import struct
+import time
+
+from mechanism import Mechanism
+
+# ---------------------------------------------------------------- 帧常量（契约）
+
+FRAME_HEAD0, FRAME_HEAD1 = 0xAA, 0x55
+TYPE_CMD = 0x01
+TYPE_CONTROL = 0x10
+TYPE_STATUS = 0x11
+TYPE_SESSION_CMD = 0x12
+TYPE_IMU = 0x13
+TYPE_ENCODER = 0x14
+
+STATUS_LEN = 40
+IMU_LEN = 20
+ENCODER_LEN = 24
+SESSION_CMD_LEN = 20
+
+STATE_DISARMED, STATE_READY, STATE_ARMED, STATE_FAULT = 0, 1, 2, 3
+CAP_BENCH = 0x01
+CAP_IMU = 0x02
+
+# ---------------------------------------------------------------- 换算参数（单点）
+
+# 电机步数→轮角速度的换算。口径：**v2 契约"无减速比"，电机轴直连轮**
+# （4000 步/s ÷ 3200 步/转 × 0.251m = 0.313 m/s ≈ V_MAX，与契约速度上限自洽）。
+# v1 仿真链路的 GEAR_RATIO=30 占位口径是 Issue #51 待冻结项 —— 仿真器按契约
+# 口径实现，#51 冻结结论与此不一致时回填此处。
+STEPS_PER_MOTOR_REV = 3200.0     # [待实测] 200 整步 × 16 细分，与驱动器核对
+GEAR_RATIO = 1.0                 # [契约] 电机直连轮，无减速比（#51）
+WHEEL_RADIUS_M = 0.040           # [契约] 麦轮 80mm 直径
+HALF_TRACK_M = 0.12476           # [契约] 轮位 X±124.76
+HALF_WHEELBASE_M = 0.117         # [契约] 轮位 Y±117
+
+# 理想正交编码器：轴 1 前向、轴 2 右向，均过车中心。实物符号和杆臂待标定。
+POD_WHEEL_DIAMETER_MM = 58.0     # [实测] 58mm 全向轮
+POD_COUNTS_PER_REV = 4096.0      # [契约] 1024 线 × 4 四倍频
+POD_MM_PER_COUNT = (math.pi * POD_WHEEL_DIAMETER_MM) / POD_COUNTS_PER_REV
+
+MAX_WHEEL_STEPS = 4000           # [契约] 软件输入包络
+
+TELEM_STATUS_HZ = 50.0
+TELEM_FAST_HZ = 200.0            # ENCODER 与 IMU 同拍（各自独立 5ms 调度）
+
+SESSION_DEADLINE_US = 200_000
+ARM_ZERO_AGE_US = 100_000
+
+
+def crc16_ccitt_false(data):
+    """CRC16-CCITT-FALSE（poly 0x1021, init 0xFFFF）—— 与 407 固件 wire.h 一致。"""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def build_frame(ftype, seq, payload):
+    """AA 55 TYPE LEN SEQ(2,LE) payload CRC(2,LE，覆盖 TYPE..payload)。"""
+    n = len(payload)
+    if n > 64:
+        raise ValueError("payload 超过 64 字节")
+    frame = bytearray(4 + 2 + n + 2)
+    frame[0], frame[1] = FRAME_HEAD0, FRAME_HEAD1
+    frame[2], frame[3] = ftype, n
+    frame[4], frame[5] = seq & 0xFF, (seq >> 8) & 0xFF
+    frame[6:6 + n] = payload
+    crc = crc16_ccitt_false(frame[2:6 + n])
+    frame[6 + n] = crc & 0xFF
+    frame[7 + n] = (crc >> 8) & 0xFF
+    return bytes(frame)
+
+
+# ---------------------------------------------------------------- 仿真 F407
+
+class SimF407:
+    """虚拟 407：会话状态机 + 理想执行元件 + 遥测帧生成。
+
+    用法（仿真器主循环驱动）：
+        sim = SimF407()
+        sim.feed(rx_bytes)                    # 喂 Pi 发来的字节流
+        frames = sim.tick(now, dt)            # 推进一步，拿回要回发的帧列表
+        tx_bytes = b"".join(frames)           # 回发到虚拟串口
+    """
+
+    def __init__(self, boot_id=None, mechanism=None):
+        self.mechanism = mechanism if mechanism is not None else Mechanism()
+        self.boot_id = boot_id if boot_id is not None else random.getrandbits(32)
+        self._nonce = self.boot_id
+        self.rx_buf = b""
+        self.tx_seq = 0
+        self.enc_seq = 0
+        self.imu_seq = 0
+        self.token = 0                        # 0 = 无会话
+        self.state = STATE_DISARMED
+        self.faults = 0                       # bit: timeout1 rx2 can4 platform8
+        self.reject_count = 0
+        self.bad_frame_count = 0
+        self.stop_epoch = 0
+        self.last_session_us = None           # 最后合法指令时刻（未截断的单调 us）
+        self._zero_us = None
+        self.last_session_seq = None
+        self.targets = [0, 0, 0, 0]           # 接受的目标等效步/s（i16）
+        self.capabilities = CAP_BENCH | CAP_IMU
+
+        # ---- 理想执行元件状态 ----
+        self.wheel_steps = [0, 0, 0, 0]       # 当前实际步/s（理想：跟随 targets）
+        # 非理想参数位（Issue：实测后启用）：
+        #   time_constant_s: 一阶响应时间常数；默认 0 = 理想（立即跟随）
+        self.time_constant_s = 0.0
+
+        # ---- 世界模型（理想积分）----
+        # 车体系速度（m/s, rad/s）—— 由 wheel_steps 经麦轮 FK 反解
+        self.body_v = [0.0, 0.0, 0.0]         # vx(车头), vy(横向), w
+        # 装配系位姿 [x_m, y_m, theta_rad]，与 geometry.py（SW 装配系）对齐：
+        #   地面平面 = x/y，z 朝上；theta=0 车头 = SW 装配朝向（云台侧 +y），
+        #   车体 y+ 向右、z 向下，故地图正 w 对应 SW 航向减小。
+        self.pose = [0.0, 0.0, 0.0]
+        # 四轮累计转过的步数（viewer 换轮自转角用）
+        self.wheel_travel = [0.0, 0.0, 0.0, 0.0]
+        # OPS9 编码器 tot（mm 位移沿各自滚动轴积分 → counts）
+        self.pod_disp = [0.0, 0.0]            # 前向、右向 mm
+
+        # 遥测节拍
+        self._next_status_us = None
+        self._next_fast_us = None
+        self._last_byte_us = None
+
+    # ------------------------------------------------------------ 接收
+
+    def _disarm(self):
+        self.targets = [0] * 4
+        self.token = 0
+        self.last_session_us = self.last_session_seq = self._zero_us = None
+        self.state = STATE_FAULT if self.faults else STATE_DISARMED
+        self.stop_epoch += 1
+
+    def _expire(self, now_us):
+        if self.rx_buf and now_us - self._last_byte_us >= 5000:
+            self.rx_buf = b""
+            self.bad_frame_count += 1
+        if self._zero_us is not None and now_us - self._zero_us > ARM_ZERO_AGE_US:
+            self._zero_us = None
+        if (self.state == STATE_ARMED and
+                now_us - self.last_session_us >= SESSION_DEADLINE_US):
+            self.faults |= 1
+            self._disarm()
+
+    def feed(self, data, now=None):
+        """now 与 tick 共用单调秒。先检查超时，迟到的帧不能救活旧会话。"""
+        now_us = round((time.monotonic() if now is None else now) * 1e6)
+        self._expire(now_us)
+        if not data:
+            return
+        self._last_byte_us = now_us
+        self.rx_buf += data
+        while True:
+            i = self.rx_buf.find(b"\xaa\x55")
+            if i < 0:
+                self.rx_buf = b"\xaa" if self.rx_buf.endswith(b"\xaa") else b""
+                return
+            self.rx_buf = self.rx_buf[i:]
+            if len(self.rx_buf) < 4:
+                return
+            n = self.rx_buf[3]
+            if n <= 64 and len(self.rx_buf) < n + 8:
+                return
+            if (n > 64 or crc16_ccitt_false(self.rx_buf[2:6+n]) !=
+                    struct.unpack_from("<H", self.rx_buf, 6+n)[0]):
+                self.bad_frame_count += 1
+                self.rx_buf = self.rx_buf[1:]
+                continue
+            seq = struct.unpack_from("<H", self.rx_buf, 4)[0]
+            if not self._accept(self.rx_buf[2], seq, self.rx_buf[6:6+n], now_us):
+                self.reject_count += 1
+            self.rx_buf = self.rx_buf[n+8:]
+
+    def _accept(self, ftype, seq, payload, now_us):
+        # 对齐 407/Core/safety.c。模型没有外设 live_faults。
+        if ftype == TYPE_CONTROL and len(payload) == 8:
+            op, version, reserved, token = struct.unpack("<BBHI", payload)
+            if version != 2 or reserved:
+                return False
+            if op == 1 and token == 0 and not self.faults:
+                self._disarm()
+                self._nonce = ((self._nonce + 0x9e3779b9) & 0xffffffff) or 1
+                self.token = self._nonce
+                self.state = STATE_READY
+            elif (op == 2 and self.state == STATE_READY and token == self.token
+                  and self._zero_us is not None):
+                self.state = STATE_ARMED
+                self.last_session_us = now_us
+            elif op == 3:
+                self._disarm()
+            elif op == 4 and token == 0 and self.state == STATE_FAULT:
+                self.faults = 0
+                self._disarm()
+            else:
+                return False
+            return True
+        if ftype == TYPE_CMD and len(payload) == 16 and payload[:2] == b"\0\0":
+            self._disarm()
+            return True
+        if ftype != TYPE_SESSION_CMD or len(payload) != SESSION_CMD_LEN:
+            return False
+        token, mode, flags, *wheel = struct.unpack_from("<IBB4h", payload)
+        if (mode > 1 or flags or any(payload[14:]) or
+                any(abs(w) > MAX_WHEEL_STEPS for w in wheel)):
+            return False
+        if mode == 0:
+            self._disarm()
+            return True
+        if token != self.token or self.state not in (STATE_READY, STATE_ARMED):
+            return False
+        if self.last_session_seq is not None:
+            delta = (seq - self.last_session_seq) & 0xffff
+            if not 0 < delta < 0x8000:
+                return False
+        if self.state == STATE_READY:
+            if any(wheel):
+                return False
+            self._zero_us = now_us
+        self.targets = wheel
+        self.last_session_us = now_us
+        self.last_session_seq = seq
+        return True
+
+    # ------------------------------------------------------------ 步进
+
+    def tick(self, now, dt):
+        """推进一步（秒）。返回要回发的帧字节列表。"""
+        self.mechanism.tick(dt)
+        out = []
+
+        now_us = round(now * 1e6)
+        self._expire(now_us)
+
+        # 理想执行元件：实际轮速立即跟随目标（非理想参数位：time_constant_s）
+        if self.time_constant_s > 0.0 and dt > 0:
+            k = dt / self.time_constant_s
+            self.wheel_steps = [s + (t - s) * min(1.0, k)
+                                for s, t in zip(self.wheel_steps, self.targets)]
+        else:
+            self.wheel_steps = list(self.targets)
+
+        # 麦轮 FK（理想）：步/s → 轮角速度 → 车体系速度
+        wheel_w = [w / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
+                   for w in self.wheel_steps]             # rad/s（轮）
+        r = WHEEL_RADIUS_M
+        a, b = HALF_TRACK_M, HALF_WHEELBASE_M
+        denom = 4.0 * (a + b)
+        vx = r * (wheel_w[0] + wheel_w[1] + wheel_w[2] + wheel_w[3]) / 4.0
+        vy = r * (-wheel_w[0] + wheel_w[1] + wheel_w[2] - wheel_w[3]) / 4.0
+        w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
+        self.body_v = [vx, vy, w]
+
+        # 位姿积分（装配系 z 朝上、绕 z 右手系）：
+        #   车头 (-sinθ, cosθ)，车右 (cosθ, sinθ)。恒定车体速度按圆弧精确积分。
+        if dt > 0:
+            half = -0.5 * w * dt
+            th = self.pose[2] + half
+            c, s = math.cos(th), math.sin(th)
+            scale = dt * (math.sin(half) / half if half else 1.0)
+            self.pose[0] += (-s * vx + c * vy) * scale
+            self.pose[1] += (c * vx + s * vy) * scale
+            self.pose[2] += 2 * half
+
+        # 轮子累计行程（步）→ viewer 轮自转角
+        if dt > 0:
+            self.wheel_travel = [t + w * dt
+                                 for t, w in zip(self.wheel_travel,
+                                                 self.wheel_steps)]
+
+        # OPS9 编码器：位移沿滚动轴积分 → tot（counts）
+        if dt > 0:
+            self.pod_disp[0] += self.body_v[0] * dt * 1000.0     # mm
+            self.pod_disp[1] += self.body_v[1] * dt * 1000.0     # 横向 → pod2
+
+        # ---- 遥测 ----
+        # 绝对节拍防止轮询抖动逐拍累积。错过采样只跳号，不补发重复测量。
+        fast_us = round(1e6 / TELEM_FAST_HZ)
+        status_us = round(1e6 / TELEM_STATUS_HZ)
+        if self._next_fast_us is None:
+            self._next_fast_us = now_us + fast_us
+            self._next_status_us = now_us + status_us
+        if now_us >= self._next_fast_us:
+            skipped = (now_us - self._next_fast_us) // fast_us
+            self._next_fast_us += (skipped + 1) * fast_us
+            self.enc_seq += skipped
+            self.imu_seq += skipped
+            out.append(self._enc_frame(now_us))
+            out.append(self._imu_frame(now_us))
+        if now_us >= self._next_status_us:
+            self._next_status_us += ((now_us - self._next_status_us) // status_us + 1) * status_us
+            out.append(self._status_frame(now_us))
+        return out
+
+    # ------------------------------------------------------------ 帧构造
+
+    def _enc_frame(self, now_us):
+        # 按 i32 的补码位模式写入，累计量跨过 ±2^31 时仍可差分。
+        p = struct.pack("<IIIIIHH",
+                        now_us & 0xffffffff,
+                        round(self.pod_disp[0] / POD_MM_PER_COUNT) & 0xffffffff,
+                        round(self.pod_disp[1] / POD_MM_PER_COUNT) & 0xffffffff,
+                        0, 0,                              # Z 相累计（仿真无 Z）
+                        self.enc_seq & 0xFFFF, 0)
+        self.enc_seq += 1
+        f = build_frame(TYPE_ENCODER, self.tx_seq, p)
+        self.tx_seq += 1
+        return f
+
+    def _imu_frame(self, now_us):
+        ts = now_us & 0xffffffff
+        gz_raw = round(math.degrees(self.body_v[2]) * 65.5)
+        p = struct.pack("<I hhh hhh h H",
+                        ts, 0, 0, 8192,                   # accel：z 1g（理想水平）
+                        0, 0, gz_raw,                     # gyro：偏航角速度
+                        round((25 - 36.53) * 340),
+                        self.imu_seq & 0xFFFF)
+        self.imu_seq += 1
+        f = build_frame(TYPE_IMU, self.tx_seq, p)
+        self.tx_seq += 1
+        return f
+
+    def _status_frame(self, now_us):
+        since = (0xFFFFFFFF if self.last_session_us is None
+                 else now_us - self.last_session_us)
+        p = struct.pack("<BBH II I H BB III 4h",
+                        2, self.state, self.faults & 0xFFFF,
+                        self.token, self.boot_id,
+                        since & 0xFFFFFFFF,
+                        (self.last_session_seq or 0) & 0xFFFF,
+                        self.capabilities, 0,
+                        self.reject_count & 0xFFFFFFFF,
+                        self.bad_frame_count & 0xFFFFFFFF,
+                        self.stop_epoch & 0xFFFFFFFF,
+                        *[max(-32768, min(32767, t)) for t in self.targets])
+        f = build_frame(TYPE_STATUS, self.tx_seq, p)
+        self.tx_seq += 1
+        return f
+
+    # ------------------------------------------------------------ viewer 快照
+
+    def snapshot(self):
+        """viewer 联动用状态快照（装配系 mm / deg，可直接渲染）。
+
+        pose 为车中心，轮角是累计量。joints 仅供仿真观测，v2 保留字段不变。
+        """
+        return {
+            "joints": self.mechanism.snapshot(),
+            "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
+                     math.degrees(self.pose[2])],
+            "wheel_deg": [t / STEPS_PER_MOTOR_REV * 360.0
+                          for t in self.wheel_travel],
+            "pod_deg": [d / (POD_WHEEL_DIAMETER_MM / 2.0) * 180.0 / math.pi
+                        for d in self.pod_disp],
+        }

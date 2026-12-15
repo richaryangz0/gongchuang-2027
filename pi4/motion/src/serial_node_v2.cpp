@@ -19,9 +19,9 @@ static constexpr int  RX_TIMEOUT_MS = 5;
 
 SerialNodeV2::SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                            Mailbox<ImuMsg>& imu_out, std::string device,
-                           EventLog* evlog)
-    : mb_cmd_(cmd_in), mb_status_(status_out), mb_imu_(imu_out), dev_(std::move(device)),
-      evlog_(evlog) {
+                           EventLog* evlog, Mailbox<EncoderMsg>* encoder_out)
+    : mb_cmd_(cmd_in), mb_status_(status_out), mb_imu_(imu_out), mb_encoder_(encoder_out),
+      dev_(std::move(device)), evlog_(evlog) {
     last_cmd_time_ = clock_::now();
     next_tx_   = last_cmd_time_ + TX_PERIOD;
     next_ctrl_ = last_cmd_time_;
@@ -138,6 +138,10 @@ void SerialNodeV2::handleStatusFrame() {
                          s.age_us / 1000, s.wheel);
     }
 
+    if (hs_ == Hs::STOPPING) {
+        token_ = s.token;
+        return;
+    }
     switch (s.state) {
     case STATE_READY:
         if (s.token != 0 && hs_ == Hs::HELLO) {
@@ -224,7 +228,13 @@ void SerialNodeV2::step() {
     }
 
     // ---- 会话控制 / 下行节拍 ----
+    if (ending_ && hs_ != Hs::STOPPING) {
+        hs_ = Hs::STOPPING;
+        sendControl(CTRL_DISARM, 0);
+    }
     switch (hs_) {
+    case Hs::STOPPING:
+        break;
     case Hs::HELLO:
         if (now >= next_ctrl_) {
             next_ctrl_ = now + CTRL_PERIOD;
@@ -281,6 +291,16 @@ void SerialNodeV2::step() {
                     handleStatusFrame();
                 else if (parser_.lastType == TYPE_IMU && parser_.lastLen == IMU_PAYLOAD_LEN)
                     handleImuFrame();
+                else if (parser_.lastType == TYPE_ENCODER) {
+                    EncoderMsg m{};
+                    if (unpackEncoder(parser_.lastPayload, parser_.lastLen, m)) {
+                        m.seq = parser_.lastSeq;
+                        ++st_.rx_encoder;
+                        if (mb_encoder_) mb_encoder_->publish(m);
+                    } else {
+                        ++st_.bad_encoder;
+                    }
+                }
             }
         }
         st_.crc_errors = parser_.crcErrors();

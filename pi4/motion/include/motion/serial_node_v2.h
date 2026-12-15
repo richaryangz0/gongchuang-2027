@@ -4,11 +4,12 @@
 //
 // 握手流程：CONTROL HELLO(0x10,op=1) → STATUS READY(token) → SESSION_CMD 零速确认
 //           → CONTROL ARM(op=2,带token) → STATUS ARMED → 100Hz SESSION_CMD
-// 上行：STATUS(0x11) + IMU(0x13)；下行：CONTROL(0x10) + SESSION_CMD(0x12)
+// 上行：STATUS(0x11) + IMU(0x13) + ENCODER(0x14)；下行：CONTROL + SESSION_CMD
 #include <motion/mailbox.h>
 #include <motion/messages.h>
 #include <motion/node.h>
 #include <motion/protocol.h>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -21,12 +22,14 @@ class SerialNodeV2 : public NodeBase {
 public:
     SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                  Mailbox<ImuMsg>& imu_out, std::string device,
-                 EventLog* evlog = nullptr);
+                 EventLog* evlog = nullptr, Mailbox<EncoderMsg>* encoder_out = nullptr);
     ~SerialNodeV2() override;   // 先 stop() 线程再关 fd
 
     struct Stats {
         uint32_t rx_status  = 0;  // 合法 STATUS 帧
         uint32_t rx_imu     = 0;  // 合法 IMU 帧
+        uint32_t rx_encoder = 0;
+        uint32_t bad_encoder = 0; // 长度或保留字段不符合契约
         uint32_t crc_errors = 0;  // FrameParser 坏帧计数
         uint32_t tx_session = 0;  // 发出的 SESSION_CMD 帧
         uint32_t tx_control = 0;  // 发出的 CONTROL 帧
@@ -35,6 +38,10 @@ public:
     const Stats& stats() const { return st_; }
 
     double lastRxAgeSec() const;
+
+    // 结束本节点的会话。串口线程发 DISARM 后只收反馈，调用方等确认再 stop()。
+    // 单向操作，避免对端撤销成功后与自动重握手竞争。
+    void endSession() { ending_ = true; }
 
     // 会话状态快照（主线程查询）
     uint8_t  state() const { return state_; }
@@ -45,7 +52,7 @@ protected:
     void step() override;
 
 private:
-    enum class Hs : uint8_t { HELLO, READY, ARM, ARMED, FAULT };
+    enum class Hs : uint8_t { HELLO, READY, ARM, ARMED, FAULT, STOPPING };
 
     bool tryOpen();
     void closeFd();
@@ -59,6 +66,7 @@ private:
     Mailbox<CmdMsg>&    mb_cmd_;
     Mailbox<StatusMsg>& mb_status_;
     Mailbox<ImuMsg>&    mb_imu_;
+    Mailbox<EncoderMsg>* mb_encoder_;
     std::string dev_;
     EventLog*   evlog_ = nullptr;
     int  fd_ = -1;
@@ -67,6 +75,7 @@ private:
     Stats       st_;
 
     Hs       hs_    = Hs::HELLO;
+    std::atomic<bool> ending_{false};
     uint8_t  state_ = STATE_DISARMED;
     uint32_t token_ = 0;
     bool     hello_logged_ = false;   // 每次重连只记一条 HELLO

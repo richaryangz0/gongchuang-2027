@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""总装 1005 运动副检查与比赛场景。3D 只消费反馈，闭环不依赖窗口。"""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+
+import numpy as np
+import open3d as o3d
+from open3d.visualization import gui, rendering
+
+import field
+import geometry as G
+from mechanism import AXES, JointDemo
+from rig import forward
+from sim_main import make_sim
+
+ROOT = Path(__file__).resolve().parents[2]
+NAMES = {"gimbal_deg": "云台", "lift_mm": "升降", "extend_mm": "伸缩",
+         "jaw_deg": "夹爪", "tray_deg": "后盘"}
+COLORS = {
+    "body": (.38, .48, .60), "tower": (.10, .38, .75),
+    "lift": (.16, .64, .72), "tool": (.91, .52, .10), "camera": (.08, .11, .18),
+    "jaw0": (.94, .21, .10), "jaw1": (.94, .21, .10), "tray": (.39, .30, .69),
+    "wheel": (.12, .16, .21), "pod": (.14, .60, .39),
+}
+
+
+def load_rig(path):
+    meshes = {}
+    with np.load(path, allow_pickle=False) as data:
+        for name in json.loads(data["members"].item()):
+            mesh = o3d.geometry.TriangleMesh(
+                o3d.utility.Vector3dVector(data[name+"_v"].astype(float)),
+                o3d.utility.Vector3iVector(data[name+"_f"]))
+            color = COLORS[name] if name in COLORS else COLORS[name[:-1]]
+            meshes[name] = mesh.paint_uniform_color(color).compute_vertex_normals()
+    return meshes
+
+
+def transforms(snap):
+    positions = {k: v["position"] for k, v in snap["joints"].items()}
+    return forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], positions)
+
+
+def material(shader):
+    m = rendering.MaterialRecord()
+    m.shader = shader
+    m.base_roughness = .65
+    return m
+
+
+class Scene:
+    def __init__(self, window, snap):
+        self.widget = gui.SceneWidget()
+        self.scene = rendering.Open3DScene(window.renderer)
+        self.widget.scene = self.scene
+        self.scene.set_background([.055, .075, .105, 1.])
+        self.scene.set_lighting(self.scene.NO_SHADOWS, [-.4, .5, -1.])
+        flat, lit = material("defaultUnlit"), material("defaultLit")
+        self.scene.add_geometry("field", field.surface(), flat)
+        self.scene.add_geometry("qr", field.board(), flat)
+        self.scene.add_geometry("raw", field.raw_station(), lit)
+        meshes = load_rig(G.RIG_PATH)
+        if meshes.keys() != transforms(snap).keys():
+            raise ValueError("模型分组与运动副不符，请重新导出")
+        for key, mesh in meshes.items():
+            self.scene.add_geometry(key, mesh, lit)
+        self.track = []
+        self.update(snap, trace=False)
+        self.widget.setup_camera(50., self.scene.bounding_box, np.zeros(3))
+        self.widget.set_on_mouse(self.mouse)
+        self.overhead = False
+        self.zoom = 1.
+
+    def projection(self):
+        rect = self.widget.frame
+        aspect = rect.width/rect.height if rect.width and rect.height else 1.
+        if self.overhead:
+            # 正投影下，启停区边界可与高处横梁直接比较。
+            h = max(1420., 1320./aspect) / self.zoom
+            self.scene.camera.set_projection(rendering.Camera.Projection.Ortho,
+                                             -h*aspect, h*aspect, -h, h, 1., 10000.)
+        else:
+            self.scene.camera.set_projection(50., aspect, 1., 10000., rendering.Camera.FovType.Vertical)
+
+    def mouse(self, event):
+        if self.overhead and event.type == gui.MouseEvent.WHEEL:
+            self.zoom = max(.5, min(30., self.zoom*1.12**event.wheel_dy))
+            self.projection()
+            self.widget.force_redraw()
+            return gui.Widget.EventCallbackResult.CONSUMED
+        return gui.Widget.EventCallbackResult.IGNORED
+
+    def update(self, snap, trace):
+        self.matrices = transforms(snap)
+        for name, matrix in self.matrices.items():
+            self.scene.set_geometry_transform(name, matrix)
+        if trace:
+            self.draw_track(snap["pose"])
+        self.widget.force_redraw()
+
+    def view(self, kind):
+        # 仅在手动选择视角时定位，刷新数据不会抢走当前鼠标视角。
+        self.overhead = kind == "field"
+        self.zoom = 1.
+        if kind == "field":
+            center = np.array([0., 100., G.GROUND_Z])
+            offset, up = (0., 0., 3100.), (0., 1., 0.)
+        elif kind == "tool":
+            center = (self.matrices["tool"] @ [*G.TOOL_CENTER, 1])[:3]
+            offset = self.matrices["tool"][:3, :3] @ [200., -295., -80.]
+            up = (0., 0., 1.)
+        else:
+            center = (self.matrices["body"] @ [0., 60., 100., 1])[:3]
+            offset = self.matrices["body"][:3, :3] @ [970., -195., 450.]
+            up = (0., 0., 1.)
+        self.widget.look_at(center, center+offset, np.array(up))
+        self.widget.center_of_rotation = center
+        self.projection()
+
+    def draw_track(self, pose):
+        p = [*pose[:2], G.GROUND_Z+2]
+        if self.track and math.dist(p, self.track[-1]) < 6:
+            return
+        self.track.append(p)
+        self.track = self.track[-1201:]
+        if len(self.track) < 2:
+            return
+        if self.scene.has_geometry("track"):
+            self.scene.remove_geometry("track")
+        # 12 mm 宽的地面条带。unlitLine 在部分驱动的正交相机下不可见。
+        points = np.asarray(self.track)
+        delta = np.diff(points, axis=0)
+        normal = np.cross([0, 0, 1], delta)
+        normal *= 6 / np.linalg.norm(normal, axis=1, keepdims=True)
+        v = np.stack((points[:-1]+normal, points[:-1]-normal,
+                      points[1:]+normal, points[1:]-normal), axis=1)
+        f = 4*np.arange(len(delta))[:, None]+[0, 1, 2, 2, 1, 3]
+        mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(v.reshape(-1, 3)),
+                                         o3d.utility.Vector3iVector(f.reshape(-1, 3)))
+        mesh.paint_uniform_color((.01, .52, .36))
+        self.scene.add_geometry("track", mesh, material("defaultUnlit"))
+
+
+class UdpState:
+    def __init__(self, port):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.setblocking(False)
+        self.latest = None
+
+    def poll(self):
+        try:
+            while True:
+                data = self.sock.recv(65536)
+                snap = json.loads(data)
+                # 兼容仅含底盘的旧版观察包，关节保持 CAD 参考位。
+                if "joints" not in snap:
+                    snap["joints"] = make_sim(None).mechanism.snapshot()
+                self.latest = snap
+        except BlockingIOError:
+            return self.latest
+
+
+def drive_command(port, zone):
+    prefix = (["wsl.exe", "-d", "Ubuntu-24.04", "--cd", str(ROOT), "--exec"]
+              if os.name == "nt" else [])
+    subprocess.run(prefix + ["cmake", "-S", "pi4/motion", "-B", "pi4/motion/build",
+                             "-DCMAKE_BUILD_TYPE=Release"], cwd=ROOT, check=True)
+    subprocess.run(prefix + ["cmake", "--build", "pi4/motion/build", "--target",
+                             "sim_nav_v2", "--parallel", "2"], cwd=ROOT, check=True)
+    return prefix + ["python3", "pi4/sim/sim_main.py", "--demo", "--zone", str(zone),
+                     "--viewer-port", str(port), "--seconds", "60"]
+
+
+class Inspector:
+    def __init__(self, args):
+        self.args = args
+        self.zone = args.zone or (1 if args.drive else None)
+        self.sim = make_sim(self.zone)
+        self.plant = self.sim.mechanism
+        self.demo = JointDemo(self.plant) if args.demo else None
+        self.live = args.tcp or args.drive
+        self.rx = self.command = self.proc = self.error = None
+        self.finished = False
+        self.snap = self.sim.snapshot()
+        self.window = gui.Application.instance.create_window("Gongchuang 2027  /  1005", 1220, 780)
+        self.model = Scene(self.window, self.snap)
+        self.window.add_child(self.model.widget)
+        self.make_panel()
+        self.window.add_child(self.panel)
+        self.window.set_on_layout(self.layout)
+        self.window.set_on_tick_event(self.tick)
+        self.window.set_on_key(self.key)
+        self.model.view("field" if self.live else "robot")
+        self.refresh(self.snap)
+        self.last = time.monotonic()
+
+    def layout(self, ctx):
+        rect = self.window.content_rect
+        w = min(int(18*ctx.theme.font_size), rect.width//2)
+        self.model.widget.frame = gui.Rect(rect.x, rect.y, rect.width-w, rect.height)
+        self.model.projection()
+        self.panel.frame = gui.Rect(rect.get_right()-w, rect.y, w, rect.height)
+
+    def key(self, event):
+        if event.key == gui.KeyName.ESCAPE:
+            self.window.close()
+            return True
+        return False
+
+    def make_panel(self):
+        em = self.window.theme.font_size
+        self.panel = gui.ScrollableVert(.28*em, gui.Margins(em, em, em, em))
+
+        def buttons(items):
+            row = gui.Horiz(.35*em)
+            for text, fn in items:
+                button = gui.Button(text)
+                button.horizontal_padding_em = .5
+                button.set_on_clicked(fn)
+                row.add_child(button)
+            self.panel.add_child(row)
+
+        self.mode = gui.Label("")
+        self.mode.text_color = gui.Color(.28, .82, .78)
+        self.panel.add_child(self.mode)
+        buttons([("全场", lambda: self.model.view("field")),
+                 ("整车", lambda: self.model.view("robot")),
+                 ("末端", lambda: self.model.view("tool"))])
+        self.panel.add_child(gui.Label("左键旋转   右键平移   滚轮缩放"))
+        self.pose = gui.Label("")
+        self.panel.add_child(self.pose)
+        self.panel.add_fixed(.4*em)
+        self.panel.add_child(gui.Label("运动副      反馈 / 目标      状态"))
+        self.sliders, self.readouts = {}, {}
+        for name, spec in AXES.items():
+            label = gui.Label("")
+            slider = gui.Slider(gui.Slider.DOUBLE)
+            slider.set_limits(spec.minimum, spec.maximum)
+            slider.enabled = not self.live
+            slider.set_on_value_changed(lambda v, k=name: self.command_axis(k, v))
+            self.panel.add_child(label)
+            self.panel.add_child(slider)
+            self.sliders[name], self.readouts[name] = slider, label
+        if not self.live:
+            buttons([("联动演示", self.start_demo), ("保持", self.hold), ("装配位", self.reset)])
+        self.panel.add_child(gui.Label("角度与速度为仿真假设\n升降 0–145 mm    伸缩 0–190 mm"))
+        self.wheels = gui.Label("")
+        self.panel.add_child(self.wheels)
+
+    def hold(self):
+        self.demo = None
+        self.plant.hold()
+        self.refresh(self.sim.snapshot())
+
+    def command_axis(self, key, value):
+        if self.demo:
+            self.hold()
+        self.plant.command(**{key: value})
+
+    def start_demo(self):
+        self.hold()
+        self.demo = JointDemo(self.plant)
+        self.refresh(self.sim.snapshot())
+
+    def reset(self):
+        self.hold()
+        self.plant.command(**{k: s.reference for k, s in AXES.items()})
+
+    def refresh(self, snap):
+        if self.live:
+            title = "闭环结束" if self.finished else ("正在接收" if self.rx and self.rx.latest else "等待反馈")
+        else:
+            title = "联动演示" if self.demo else "手动检查"
+        source = "UDP" if self.args.tcp else (f"启停区 {self.zone}" if self.zone else "场心")
+        self.mode.text = f"1005   /   {title}   /   {source}"
+        x, y, a = snap["pose"]
+        self.pose.text = f"SW   X {x:.1f}   Y {y:.1f} mm\n车头   {a:.1f}°"
+        for name, fb in snap["joints"].items():
+            unit = "°" if name.endswith("deg") else " mm"
+            state = ("运动" if not fb["reached"] else "上限" if fb["upper"] else
+                     "下限" if fb["lower"] else "到位")
+            self.readouts[name].text = (f"{NAMES[name]}    {fb['position']:.1f} / "
+                                        f"{fb['target']:.1f}{unit}    {state}")
+            self.sliders[name].double_value = fb["target"]
+        fl, fr, rl, rr = snap["wheel_deg"]
+        fwd, right = snap["pod_deg"]
+        self.wheels.text = (f"FL {fl:.1f}°     FR {fr:.1f}°\nRL {rl:.1f}°     RR {rr:.1f}°\n"
+                            f"测量轮   前 {fwd:.1f}°   右 {right:.1f}°")
+        self.window.set_needs_layout()
+
+    def tick(self):
+        now = time.monotonic()
+        dt = now-self.last
+        if dt < 1/self.args.hz or self.finished:
+            return False
+        self.last = now
+        try:
+            if self.live:
+                if self.command and not self.proc:
+                    self.proc = subprocess.Popen(self.command, cwd=ROOT)
+                snap = self.rx.poll()
+                if self.proc and self.proc.poll() is not None:
+                    if self.proc.returncode or not snap:
+                        raise RuntimeError("闭环失败或没有收到 UDP 状态，请检查终端日志")
+                    self.finished = True
+            else:
+                (self.demo or self.plant).tick(dt*self.args.speed)
+                snap = self.sim.snapshot()
+            if not snap or (snap == self.snap and not self.finished):
+                return False
+            self.model.update(snap, self.live)
+            self.snap = snap
+            self.refresh(snap)
+            return True
+        except Exception as exc:
+            self.error = exc
+            self.window.close()
+            return False
+
+    def run(self):
+        try:
+            if self.live:
+                port = self.args.state_port
+                self.rx = UdpState(port if port is not None else (0 if self.args.drive else 9100))
+                port = self.rx.sock.getsockname()[1]
+                print(f"[viewer] UDP 127.0.0.1:{port}", flush=True)
+                if self.args.drive:
+                    self.command = drive_command(port, self.zone)
+            gui.Application.instance.run()
+            if self.error:
+                raise self.error
+        finally:
+            if self.rx:
+                self.rx.sock.close()
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                self.proc.wait()
+
+
+def init_gui():
+    app = gui.Application.instance
+    app.initialize()
+    fonts = ["C:/Windows/Fonts/msyh.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+    for file in fonts:
+        if Path(file).exists():
+            font = gui.FontDescription()
+            chars = {ord(c) for c in Path(__file__).read_text(encoding="utf-8") if ord(c)>127}
+            font.add_typeface_for_code_points(file, sorted(chars))
+            app.set_font(app.DEFAULT_FONT_ID, font)
+            break
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--joints", action="store_true", help="手动检查运动副（默认）")
+    mode.add_argument("--demo", action="store_true", help="按反馈循环演示机构")
+    mode.add_argument("--drive", action="store_true", help="启动 C++ 和虚拟 407")
+    mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
+    ap.add_argument("--speed", type=float, default=1., help="本地机构时间倍速")
+    ap.add_argument("--zone", type=int, choices=(1, 2), help="启停区，drive 默认 1")
+    ap.add_argument("--state-port", type=int, help="UDP 观察端口")
+    ap.add_argument("--hz", type=float, default=30.)
+    args = ap.parse_args()
+    if not all(math.isfinite(v) and v > 0 for v in (args.hz, args.speed)):
+        ap.error("hz 与 speed 必须为正数")
+    if not G.RIG_PATH.is_file():
+        ap.error(f"缺少 {G.RIG_PATH}，请用 sw_joint_export.py 从总装 1005 导出")
+    init_gui()
+    Inspector(args).run()
+
+
+if __name__ == "__main__":
+    main()

@@ -111,6 +111,9 @@ void   unpackStatus(const uint8_t* p, struct StatusMsg& s);
 size_t packImu(const struct ImuMsg& m, uint8_t out[IMU_PAYLOAD_LEN]);
 void   unpackImu(const uint8_t* p, struct ImuMsg& m);
 
+// ---- v2 ENCODER (0x14)：只接收精确 24B 且 reserved=0 的载荷 ----
+bool unpackEncoder(const uint8_t* p, size_t len, struct EncoderMsg& m);
+
 // ---- v2 DISPLAY (0x15)：Pi→F407 屏幕显示 ----
 size_t packDisplay(const struct DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]);
 void   unpackDisplay(const uint8_t* p, struct DisplayMsg& d);
