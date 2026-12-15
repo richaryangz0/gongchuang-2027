@@ -74,6 +74,7 @@ run_py "$VISION/tests/test_ring_synthetic.py"
 run_py "$VISION/tests/test_ring_ladder.py"
 run_py "$VISION/tests/test_ring_radial.py"
 run_py "$VISION/tests/test_qr_synthetic.py"
+run_py "$VISION/tests/test_qr_bench.py"
 run_py "$VISION/tests/test_geo.py"
 # 内参标定自检：合成图按已知内参渲染 -> 反推必须回到真值。
 # 2026-12-09 前它从未进过 CI，红了两套环境没人发现（见 PR #43）。
