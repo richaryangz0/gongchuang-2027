@@ -63,6 +63,7 @@ run_py "$VISION/tests/test_block_synthetic.py"
 run_py "$VISION/tests/test_grasp_geom.py"
 run_py "$VISION/tests/test_placement_geom.py"
 run_py "$VISION/tests/test_obs_lines.py"
+run_py "$VISION/tests/test_qr_sampling.py"
 run_py "$VISION/tests/test_stop_detect.py"
 run_py "$VISION/tests/test_turntable.py"
 # 抓取校验（grasp_ok）：抬升窗口物块面积一致性判定（Issue #62）
