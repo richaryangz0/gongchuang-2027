@@ -6,6 +6,7 @@ import math
 import os
 import random
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 import socket
@@ -274,13 +275,40 @@ def random_scene(rng):
     return task, shuffle(first)+"+"+shuffle(first), rng.randrange(2)
 
 
+def start_backend(command, recording=None):
+    # pythonw 无控制台。WSL 仍需要有效的 stdout/stderr，否则首次 flush 就会退出。
+    # 日志与录制目录同级，目录本身由 Recorder 独占创建。
+    if recording:
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        with recording.with_suffix(".log").open("xb") as log:
+            return subprocess.Popen(command, cwd=ROOT, creationflags=PROCESS_FLAGS,
+                                    stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+    output = subprocess.DEVNULL if sys.stdout is None else None
+    return subprocess.Popen(command, cwd=ROOT, creationflags=PROCESS_FLAGS,
+                            stdout=output, stderr=output)
+
+
+def stop_backend(proc):
+    if proc and proc.stdin:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=6.)
+        except subprocess.TimeoutExpired:
+            pass
+    if proc and proc.poll() is None:
+        proc.terminate()
+        proc.wait()
+
+
 def drive_command(port, zone, match=False):
     prefix = (["wsl.exe", "-d", "Ubuntu-24.04", "--cd", str(ROOT), "--exec"]
               if os.name == "nt" else [])
-    subprocess.run(prefix + ["cmake", "-S", "pi4/motion", "-B", "pi4/motion/build",
-                             "-DCMAKE_BUILD_TYPE=Release"], cwd=ROOT, check=True, creationflags=PROCESS_FLAGS)
-    subprocess.run(prefix + ["cmake", "--build", "pi4/motion/build", "--target",
-                             "sim_nav_v2", "--parallel", "2"], cwd=ROOT, check=True, creationflags=PROCESS_FLAGS)
+    build = (["cmake", "-S", "pi4/motion", "-B", "pi4/motion/build", "-DCMAKE_BUILD_TYPE=Release"],
+             ["cmake", "--build", "pi4/motion/build", "--target", "sim_nav_v2", "--parallel", "2"])
+    for step in build:
+        subprocess.run(prefix + step, cwd=ROOT, check=True, creationflags=PROCESS_FLAGS,
+                       stdout=subprocess.PIPE if sys.stdout is None else None,
+                       stderr=subprocess.STDOUT if sys.stdout is None else None)
     if match:
         return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port), "--watch-viewer"]
     return prefix + ["python3", "pi4/sim/sim_main.py", "--demo", "--zone", str(zone),
@@ -326,7 +354,7 @@ class Inspector:
         self.live = args.tcp or self.starts_process or bool(self.record)
         self.rx = self.command = self.proc = self.error = None
         self.finished = False
-        self.recording = None
+        self.recording = self.build = None
         self.snap = self.sim.snapshot()
         title = "Gongchuang 2027  /  1005"
         if self.record:
@@ -517,8 +545,13 @@ class Inspector:
         row = gui.Horiz(4)
         row.add_child(self.history)
         row.add_child(self.restore)
+        self.log_button = gui.Button("日志")
+        self.log_button.horizontal_padding_em = .3
+        self.log_button.set_on_clicked(self.open_log)
+        row.add_child(self.log_button)
         self.setup.add_child(row)
         self.unlocked(True)
+        self.history.set_on_selection_changed(lambda *_: self.select_log())
         self.zone_box.set_on_selection_changed(lambda *_: self.preview_scene())
         self.layout_box.set_on_value_changed(lambda _: self.preview_scene())
         self.code_box.set_on_value_changed(lambda _: self.preview_scene())
@@ -579,6 +612,22 @@ class Inspector:
         self.speed_box.selected_index = self.speeds.index(speed)
         self.preview_scene()
 
+    def select_log(self, path=None):
+        if path is None and self.recordings and self.history.selected_index >= 0:
+            path = self.recordings[self.history.selected_index]
+        self.log_path = path.with_suffix(".log") if path else None
+        self.log_button.enabled = bool(self.log_path and self.log_path.is_file())
+
+    def open_log(self):
+        try:
+            path = self.log_path
+            if os.name == "nt":
+                os.startfile(path)
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except OSError as exc:
+            self.hint.text = str(exc)[:32]
+
     def unlocked(self, enabled):
         for control in self.controls:
             control.enabled = enabled
@@ -608,6 +657,13 @@ class Inspector:
                                            if self.recording in self.recordings else 0)
         active = enabled and bool(self.recordings)
         self.history.enabled = self.restore.enabled = self.review_button.enabled = active
+        if enabled:
+            # 即使后台在创建录像前退出，本次运行的日志也能打开。
+            self.select_log(self.recording)
+        else:
+            self.log_button.enabled = False
+        self.window.set_needs_layout()
+        self.window.post_redraw()
 
     def jump(self, key):
         self.seek(self.record.chapters[key])
@@ -781,6 +837,31 @@ class Inspector:
             self.match_status.text = text
         self.window.set_needs_layout()
 
+    def check_build(self):
+        # 只在 GUI 线程更新控件，构建期间仍可预览和修改场景。
+        if not self.build.done():
+            return False
+        build, self.build = self.build, None
+        try:
+            self.runner = build.result()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            self.recording = ROOT/".local"/"runs"/datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            self.recording.parent.mkdir(parents=True, exist_ok=True)
+            self.recording.with_suffix(".log").write_bytes(
+                (str(exc) + "\n").encode() + (getattr(exc, "stdout", None) or b""))
+            self.select_log(self.recording)
+            self.again.text = "构建失败"
+            self.mode.text = "构建失败，请查看日志"
+            self.hint.text = "检查 WSL 和 CMake 后重启窗口"
+            self.window.set_needs_layout()
+            return True
+        self.again.enabled = True
+        self.again.text = "开始比赛"
+        self.window.set_needs_layout()
+        if self.args.autostart:
+            self.restart()
+        return True
+
     def tick(self):
         if self.first_view and self.laid_out and self.model.widget.frame.height > 0:
             self.model.view(self.first_view)
@@ -803,17 +884,20 @@ class Inspector:
                         self.playing = False
                 return self.seek(self.record.at(self.elapsed), manual=False)
             if self.live:
+                if self.build is not None:
+                    return self.check_build()
                 if self.args.match and not self.command:
                     return False
                 if self.command and not self.proc:
-                    self.proc = subprocess.Popen(self.command, cwd=ROOT, creationflags=PROCESS_FLAGS,
-                                                 stdin=subprocess.PIPE if self.args.match else None)
+                    self.proc = start_backend(self.command, self.recording)
                 snap = self.rx.poll()
                 if self.proc and self.proc.poll() is not None:
                     if self.proc.stdin:
                         self.proc.stdin.close()
                     if self.proc.returncode or not snap or (self.args.match and not self.frames):
-                        raise RuntimeError("闭环失败或没有收到 UDP 状态，请检查终端日志")
+                        if self.proc.returncode:
+                            raise RuntimeError(f"进程退出码 {self.proc.returncode}")
+                        raise RuntimeError("未收到比赛数据")
                     self.finished = True
                     if self.args.match:
                         self.unlocked(True)
@@ -834,43 +918,39 @@ class Inspector:
             self.error = exc
             self.finished = True
             if self.args.match:
+                stop_backend(self.proc)
                 self.unlocked(True)
-                self.hint.text = "流程中断   可检查录制或重新开赛"
-            self.mode.text = "闭环中止，请检查终端日志"
+                self.hint.text = ("可查看日志或重新开赛" if self.log_button.enabled
+                                  else "启动失败，请检查运行目录")
+            self.mode.text = f"闭环中止 · {str(exc)[:24]}"
             self.mode.text_color = gui.Color(1., .36, .26)
             print(exc, flush=True)
             return True
 
     def run(self):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            self.run_window(worker)
+
+    def run_window(self, worker):
         try:
             if self.live and not self.record:
                 port = self.args.state_port
                 self.rx = UdpState(port if port is not None else (0 if self.starts_process else 9100))
                 port = self.rx.sock.getsockname()[1]
                 print(f"[viewer] UDP 127.0.0.1:{port}", flush=True)
-                if self.starts_process:
-                    cmd = drive_command(port, self.zone, self.args.match)
-                    if self.args.match:
-                        self.runner = cmd
-                        if self.args.autostart:
-                            self.restart()
-                    else:
-                        self.command = cmd
+                if self.args.match:
+                    self.again.enabled = False
+                    self.again.text = "构建中"
+                    self.build = worker.submit(drive_command, port, self.zone, True)
+                elif self.args.drive:
+                    self.command = drive_command(port, self.zone)
             gui.Application.instance.run()
             if self.error:
                 raise self.error
         finally:
             if self.rx:
                 self.rx.sock.close()
-            if self.proc and self.proc.stdin:
-                self.proc.stdin.close()
-                try:
-                    self.proc.wait(timeout=6.)
-                except subprocess.TimeoutExpired:
-                    pass
-            if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
-                self.proc.wait()
+            stop_backend(self.proc)
 
 
 def init_gui():

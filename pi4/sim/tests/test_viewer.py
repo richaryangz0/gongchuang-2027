@@ -27,6 +27,54 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
+    def test_window_backend_keeps_logs_and_stdin(self):
+        import tempfile
+        from viewer import start_backend, stop_backend
+        with tempfile.TemporaryDirectory() as tmp:
+            recording = Path(tmp)/"runs"/"test"
+            script = ("import sys; print('out', flush=True); print('err', file=sys.stderr); "
+                      "sys.stdin.read(); sys.exit(7)")
+            proc = start_backend([sys.executable, "-c", script], recording)
+            stop_backend(proc)
+            self.assertEqual(proc.returncode, 7)
+            self.assertFalse(recording.exists())
+            self.assertEqual(recording.with_suffix(".log").read_text().splitlines(), ["out", "err"])
+
+    def test_background_build_and_history_log(self):
+        from concurrent.futures import Future
+        import tempfile
+        from unittest.mock import Mock, patch
+        import viewer
+        inspector = viewer.Inspector.__new__(viewer.Inspector)
+        inspector.build = Future()
+        inspector.again = Mock(enabled=False)
+        inspector.args = SimpleNamespace(autostart=True)
+        inspector.log_button = Mock()
+        inspector.window = inspector.mode = inspector.hint = Mock()
+        inspector.restart = Mock()
+        self.assertFalse(inspector.check_build())
+        inspector.restart.assert_not_called()
+        inspector.build.set_result(["run"])
+        self.assertTrue(inspector.check_build())
+        self.assertEqual(inspector.runner, ["run"])
+        self.assertTrue(inspector.again.enabled)
+        inspector.restart.assert_called_once()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(viewer, "ROOT", Path(tmp)):
+            inspector.again.enabled = False
+            inspector.build = Future()
+            inspector.build.set_exception(viewer.subprocess.CalledProcessError(2, ["cmake"], b"failed"))
+            self.assertTrue(inspector.check_build())
+            self.assertFalse(inspector.again.enabled)
+            self.assertTrue(inspector.log_button.enabled)
+            self.assertIn(b"failed", inspector.log_path.read_bytes())
+            inspector.recordings = [Path(tmp)/"old", inspector.recording]
+            inspector.history = SimpleNamespace(selected_index=0)
+            inspector.select_log()
+            self.assertFalse(inspector.log_button.enabled)
+            inspector.history.selected_index = 1
+            inspector.select_log()
+            self.assertTrue(inspector.log_button.enabled)
+
     def test_editor_round_trip(self):
         import random
         from viewer import layout_colors, layout_order, random_scene
