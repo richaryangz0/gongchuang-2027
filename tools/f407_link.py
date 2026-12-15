@@ -211,13 +211,13 @@ def bench_test(c):
                           final=s), ensure_ascii=False))
 
 
-def match_inputs(c, seconds):
+def match_inputs(c, seconds, chassis=False):
     """PC acts as Pi for the input-only match profile. Never send ARM or SESSION_CMD."""
     c.expect(lambda _: True)
     initial = c.latest
-    if (initial['capabilities'] & 5 != 1 or initial['state'] not in (0, 3) or
+    if (initial['capabilities'] & 13 != (5 if chassis else 1) or initial['state'] not in (0, 3) or
             initial['token'] or any(initial['wheel'])):
-        raise RuntimeError('Expected idle bench firmware without CAP_MOTION')
+        raise RuntimeError('Expected idle firmware matching the selected input profile')
     boot_id = initial['boot_id']
     counts = {'status': 0, 'encoder': 0, 'imu': 0}
     first, last = {}, {}
@@ -362,20 +362,21 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--bench-test', action='store_true', help='logical arm with zero commands, CAP_BENCH firmware only')
     mode.add_argument('--match-inputs', action='store_true', help='test HELLO/DISARM, encoders, IMU and display, without ARM')
+    mode.add_argument('--chassis-inputs', action='store_true', help='same test on the four-wheel build, without ARM')
     mode.add_argument('--encoders', action='store_true', help='read-only ENCODER 0x14 monitor, never transmits')
     ap.add_argument('--seconds', type=float, default=5.0, help='monitor duration or display hold per page')
     args = ap.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         ap.error('--seconds must be positive and finite')
-    if args.match_inputs and not args.port:
+    if (args.match_inputs or args.chassis_inputs) and not args.port:
         ap.error('--match-inputs requires a real port')
     transport = Peer(args.peer) if args.peer else SerialPort(args.port)
     try:
         c = Client(transport)
         if args.bench_test:
             bench_test(c)
-        elif args.match_inputs:
-            if not match_inputs(c, args.seconds):
+        elif args.match_inputs or args.chassis_inputs:
+            if not match_inputs(c, args.seconds, args.chassis_inputs):
                 raise SystemExit(1)
         elif args.encoders:
             if not encoders(c, args.seconds):

@@ -21,8 +21,9 @@
 #include "pd42.h"
 #include "mpu6050.h"
 #include "encoder.h"
-/* No actuator output path in this bench image. Production needs reviewed
- * addresses, units, signs and independent enable/stop hardware. */
+#ifndef BOARD_CHASSIS_ENABLE
+#define BOARD_CHASSIS_ENABLE 0
+#endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
@@ -138,6 +139,9 @@
 #endif
 #ifndef BOARD_USB_TEST
 #define BOARD_USB_TEST 0
+#endif
+#if BOARD_CHASSIS_ENABLE && (BOARD_USB_TEST || BOARD_CAN_SCHED_ENABLE || BOARD_SERVO_ENABLE || BOARD_BT_ENABLE || !BOARD_USB_ENABLE || !BOARD_IMU_ENABLE || !BOARD_LCD_ENABLE || !BOARD_ENC_ENABLE)
+#error "Chassis requires USB, IMU, LCD, encoder and exclusive ownership of CAN1"
 #endif
 #if BOARD_USB_TEST && !BOARD_USB_ENABLE
 #error "BOARD_USB_TEST requires BOARD_USB_ENABLE=1"

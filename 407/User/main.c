@@ -1,10 +1,34 @@
-/* 比赛固件主循环。本阶段只接 Pi 通信、传感器与屏幕。 */
+/* 比赛共用主循环。只有底盘联调目标启用四轮输出。 */
 #include "board.h"
 
 #if !BOARD_USB_TEST
 #include "match_peripherals.h"
 #include "safety.h"
 #include "pd42_sched.h"
+
+#if BOARD_CHASSIS_ENABLE
+#include "wheel_group.h"
+static WheelGroup wheels;
+static const WheelWiring wiring = {{1,2,3,4}, {1,1,1,1}};
+
+static void chassis_tick(Safety *s) {
+    uint32_t now = board_micros();
+    unsigned i;
+    chassis_check(s, board_usb_configured(), match_capabilities(now) & CAP_IMU);
+    wheel_group_service(&wheels, s, now);
+    for (i = 0; i < 8u; ++i) {
+        uint32_t id;
+        uint8_t data[8], len;
+        int extended, remote;
+        int result = board_can_read(&id, &extended, &remote, data, &len);
+        if (result < 0 && !(s->faults & FAULT_CAN))
+            safety_fault(s, FAULT_CAN);
+        if (result <= 0)
+            break;
+        wheel_group_receive(&wheels, s, id, extended, remote, data, len, board_micros());
+    }
+}
+#endif
 
 #if BOARD_CAN_SCHED_ENABLE
 /* 只读服务：先把 FIFO0 里的回帧分发给调度器，再推它一拍。
@@ -61,6 +85,10 @@ int main(void) {
     safety_init(&safety, board_boot_id());
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
+#if BOARD_CHASSIS_ENABLE
+    if (!board_can_init() || !wheel_group_init(&wheels, board_can_bus(), &wiring, board_micros()))
+        safety_fault(&safety, FAULT_CAN);
+#endif
 
 #if BOARD_CAN_SCHED_ENABLE
     /* 旧台架只读 RPM 轮询，当前比赛输入联测默认关闭。 */
@@ -91,23 +119,54 @@ int main(void) {
         }
         for (budget = 0; budget < 128u && board_rx_byte(&byte); budget++) {
             last_rx = board_micros();
-            if (wire_feed(&parser, byte, &in) && !match_display_receive(&in))
-                safety_receive(&safety, &in, last_rx, board_live_faults());
+            if (wire_feed(&parser, byte, &in) && !match_display_receive(&in)) {
+                uint16_t live = board_live_faults();
+#if BOARD_CHASSIS_ENABLE
+                if (wheels.latched || !wheels.configured)
+                    live |= FAULT_CAN;
+                if (!(match_capabilities(last_rx) & CAP_IMU))
+                    live |= FAULT_PLATFORM;
+                if ((wheels.latched || wheels.token) && in.type == MSG_CONTROL &&
+                    in.len == 8u && in.data[0] == CONTROL_HELLO) {
+                    ++safety.rejected;
+                    continue;
+                }
+#endif
+                safety_receive(&safety, &in, last_rx, live);
+            }
         }
+#if BOARD_CHASSIS_ENABLE
+        chassis_tick(&safety);
+#endif
 #if BOARD_CAN_SCHED_ENABLE
         if (!safety.faults)
             can_service(&sched, &safety);
 #endif
         now = board_micros();
         if ((uint32_t)(now - last_status) >= 20000u) {
+            uint8_t caps = match_capabilities(now);
+#if BOARD_CHASSIS_ENABLE
+            if (wheel_group_ready(&wheels, &safety))
+                caps |= CAP_MOTION;
+#endif
             last_status = now;
-            safety_status(&safety, &out, now, match_capabilities(now), parser.errors);
+            safety_status(&safety, &out, now, caps, parser.errors);
             publish(&out, &safety, &tx_seq);
         }
+#if BOARD_CHASSIS_ENABLE
+        /* 共用一次采样触发，避免独立的 5ms 调度器逐拍漂移到配对窗口外。 */
+        now = board_micros();
+        if (match_encoder_frame(&out, now)) {
+            publish(&out, &safety, &tx_seq);
+            if (match_imu_frame(&out, now))
+                publish(&out, &safety, &tx_seq);
+        }
+#else
         if (match_encoder_frame(&out, board_micros()))
             publish(&out, &safety, &tx_seq);
         if (match_imu_frame(&out, board_micros()))
             publish(&out, &safety, &tx_seq);
+#endif
         match_display_tick(board_micros());
 
         now = board_micros();

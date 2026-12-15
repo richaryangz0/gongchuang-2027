@@ -1,0 +1,19 @@
+{
+  "bias": {
+    "gimbal_deg": 0.0,
+    "lift_mm": 0.0,
+    "extend_mm": 0.0,
+    "jaw_deg": 0.0,
+    "tray_deg": 0.0
+  },
+  "lift_mm_s": 80,
+  "jaw_deg_s": 45,
+  "gimbal_deg_s": 75,
+  "tray_deg_s": 90,
+  "servo_settle_s": 0.06,
+  "baseline_s": 0.85,
+  "guard_s": 0.35,
+  "stop_s": 4.0,
+  "turn_s": 2.666666667,
+  "drift_s": 0.08
+}

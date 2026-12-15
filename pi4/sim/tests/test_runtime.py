@@ -20,6 +20,7 @@ import numpy as np
 SIM = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SIM), str(SIM.parent/"motion"), str(SIM.parent/"vision/detect")]
 from actuators import SerialActuators, LIMITS
+from arm_config import load_arm_config
 import devices
 import geometry as G
 import test_f407sim as contract
@@ -90,10 +91,63 @@ class ActuatorTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     port.settled()
 
+    def test_bias_applied_once_and_rejects_overtravel(self):
+        port = SerialActuators(self.sent.append, bias={"extend_mm": .2, "lift_mm": -.05})
+        port.command(**self.goals)
+        self.assertIn("144950 3471", self.sent[-1])
+        port.receive(self.state.replace("145000 3271", "144950 3471"))
+        with self.assertRaises(ValueError):
+            port.command(extend_mm=190.)
+        port.command(jaw_deg=12.)
+        self.assertIn("144950 3471 12000", self.sent[-1])
+
+    def test_estimates_begin_at_first_ack_and_require_fresh_linear_feedback(self):
+        config = load_arm_config()
+        port = SerialActuators(self.sent.append, lambda: self.now, servo_timing=config)
+        port.command(**self.goals)
+        sample = "axes 1 {} 0 145000 3271 0 0 6 6 6 0 2 0"
+        for i in range(19):
+            self.now = .2*(i+1)
+            port.receive(sample.format(i))
+            self.assertFalse(port.settled())
+        self.now = 3.9
+        port.receive(sample.format(19))
+        self.assertTrue(port.settled())
+        self.assertEqual(port.last.valid, 6)
+        self.assertEqual(port.last.reached, 6)
+        port.command(tray_deg=120.)
+        port.receive(sample.format(20).replace("axes 1", "axes 2"))
+        self.assertFalse(port.settled())
+        self.now += .31
+        with self.assertRaisesRegex(RuntimeError, "超时"):
+            port.settled()
+        for timing, masks in ((None, "6 6 6"), (config, "6 6 31"), (config, "2 2 2")):
+            port = SerialActuators(self.sent.append, servo_timing=timing)
+            port.command(**self.goals)
+            with self.assertRaises(RuntimeError):
+                port.receive(sample.format(1).replace("6 6 6", masks))
+
 
 class NativeTests(contract.SimTests):
     """两套端点复用所有可观察的协议断言。C 解析器和真实计数器另测。"""
     endpoint = Firmware407
+
+    def test_motor_requests_actually_drive_plant(self):
+        s = self.sim
+        self.arm()
+        s.feed(contract.command(self.token, 1, [-3200, 3200, 0, 5]), .001)
+        s.tick(.002, .001)
+        self.assertEqual(s.wheel_steps, [-3200, 3200, 0, 0])
+        self.assertEqual(s.drive_frames[1][2:4], b"\xf1\x01")
+        self.assertEqual(s.drive_frames[3][2], 0xfc)
+        s._apply_axes(1, (0, 97000, 40000, 0, 0))
+        self.assertEqual([int.from_bytes(s.drive_frames[i][7:11], "big") for i in (5, 6)],
+                         [51200, 51200])
+        self.assertEqual(s.mechanism.axes["lift_mm"].target, 97.)
+        self.assertEqual(s.mechanism.axes["extend_mm"].target, 40.)
+        with patch.object(s, "_request", return_value=s.drive_frames[3]):
+            with self.assertRaisesRegex(RuntimeError, "模式或方向"):
+                s._apply_axes(2, (0, 97000, 40000, 0, 0))
 
     def test_stream_recovers_from_noise_and_split_frames(self):
         s = self.sim

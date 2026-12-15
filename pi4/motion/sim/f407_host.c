@@ -2,12 +2,15 @@
  * 输入为虚拟时钟、字节流、计数器和寄存器，不打开串口或调试器。 */
 #include "wire.h"
 #include "axes.h"
+#include "drive.h"
+#include "wheel_bus.h"
 #include "encoder.h"
 #include "mpu6050.h"
 #include <string.h>
 
 typedef struct {
     Safety safety;
+    WheelBus wheels;
     AxesTarget axes;
     WireParser parser;
     Encoder enc[2];
@@ -32,6 +35,31 @@ static int reg_write(void *ctx, uint8_t address, uint8_t reg, uint8_t val) {
 
 size_t gc_host_size(void) { return sizeof(Host); }
 
+void gc_host_enable_bus(Host *h, uint8_t chassis_only, uint8_t drop_speed_ack) {
+    h->wheels.active = 1;
+    h->wheels.chassis_only = chassis_only;
+    h->wheels.drop_speed_ack = drop_speed_ack;
+}
+
+uint32_t gc_host_wheels(Host *h, int16_t *out) {
+    memcpy(out, h->wheels.applied, sizeof h->wheels.applied);
+    return h->wheels.speed_writes;
+}
+
+/* 虚拟总线专用 1..4 轮、5 升降、6 伸缩。地址和正反向未作实车分配。
+ * Python 驱动器从真实请求字节独立解码。没有访问 Board，也不等于 CAN 时序测试。 */
+size_t gc_host_drive(uint8_t addr, int32_t value, uint16_t rpm, uint8_t out[18]) {
+    PD42Request r;
+    if (!addr || addr > 6u)
+        return 0;
+    int ok = addr <= 4u ? drive_wheel(&r, addr, value, 100)
+                        : drive_linear(&r, addr, addr - 5u, value, 0, rpm, 100);
+    if (!ok)
+        return 0;
+    memcpy(out, r.bytes, r.len);
+    return r.len;
+}
+
 int gc_host_init(Host *h, uint32_t boot) {
     memset(h, 0, sizeof(*h));
     safety_init(&h->safety, boot);
@@ -49,13 +77,19 @@ int gc_host_init(Host *h, uint32_t boot) {
 }
 
 static void status(Host *h, WireFrame *out, uint32_t now) {
-    safety_status(&h->safety, out, now, CAP_BENCH | CAP_IMU | CAP_AXES, h->parser.errors);
+    uint8_t caps = CAP_BENCH | CAP_IMU;
+    if (!h->wheels.chassis_only)
+        caps |= CAP_AXES;
+    if (h->wheels.active && wheel_group_ready(&h->wheels.group, &h->safety))
+        caps |= CAP_MOTION;
+    safety_status(&h->safety, out, now, caps, h->parser.errors);
 }
 
 /* 0..39 STATUS，40..59 可选 DISPLAY，60..83 当前五轴命令号与目标。 */
 int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t out[84]) {
     WireFrame frame;
     int length = 40;
+    wheel_bus_advance(&h->wheels, &h->safety, now);
     safety_tick(&h->safety, now);
     axes_sync(&h->axes, &h->safety);
     if (h->parser.used && now-h->last_rx >= 5000u) {
@@ -68,10 +102,12 @@ int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t o
         if (frame.type == MSG_DISPLAY && frame.len == 20u) {
             memcpy(out+40, frame.data, 20);
             length = 60;
-        } else if (frame.type == MSG_AXES_TARGET) {
+        } else if (frame.type == MSG_AXES_TARGET && !h->wheels.chassis_only) {
             if (!axes_receive(&h->axes, &h->safety, &frame)) ++h->safety.rejected;
         } else {
-            safety_receive(&h->safety, &frame, now, 0);
+            safety_receive(&h->safety, &frame, now, h->wheels.group.latched ? FAULT_CAN : 0);
+            if (h->wheels.chassis_only)
+                chassis_check(&h->safety, 1, 1);
             axes_sync(&h->axes, &h->safety);
         }
     }

@@ -1,7 +1,8 @@
 #include "wheel_group.h"
 #include <string.h>
 
-enum { SPEED_MODE = 1, ENABLE, RPM, DISABLE, FAULT_STOP };
+enum { SPEED_MODE = 1, ENABLE, RPM, DISABLE, FAULT_STOP, PRE_DISABLE, BASELINE, VERIFY,
+       BRAKE, RETRY_STOP };
 
 int wheel_group_init(WheelGroup *g, PD42Bus bus, const WheelWiring *wiring, uint32_t now) {
     unsigned i, mask = 0;
@@ -27,6 +28,22 @@ static int authorized(const WheelGroup *g, const Safety *s, uint32_t now) {
            (!g->token || (s->token == g->token && s->stop_epoch == g->stop_epoch));
 }
 
+int wheel_group_ready(const WheelGroup *g, const Safety *s) {
+    return g->configured && !g->latched && !s->faults;
+}
+
+void chassis_check(Safety *s, int usb_ready, int imu_ready) {
+    unsigned i;
+    if (s->state != SAFE_ARMED)
+        return;
+    if (!usb_ready || !imu_ready)
+        safety_fault(s, FAULT_PLATFORM);
+    for (i = 0; i < 4; ++i) {
+        if (s->wheel[i] < -CHASSIS_MAX_STEPS_S || s->wheel[i] > CHASSIS_MAX_STEPS_S)
+            safety_fault(s, FAULT_PLATFORM);
+    }
+}
+
 static void reset_tx(WheelGroup *g, uint32_t now) {
     pd42_transaction_init(&g->tx, g->tx.bus, now);
     g->tx.completed_us = now; /* 成功和失败之后都遵守厂家事务间隔。 */
@@ -37,6 +54,8 @@ static void stop_group(WheelGroup *g, uint32_t now) {
     g->latched = 1;
     g->in_group = 0;
     g->stopping = 0x0fu;
+    g->stop_pass = 0;
+    g->checking = 0;
     if (g->pending)
         pd42_cancel(&g->tx, now);
     reset_tx(g, now);
@@ -62,6 +81,39 @@ static void stop_next(WheelGroup *g, uint32_t now) {
             begin(g, &r, FAULT_STOP, now);
         return;
     }
+    /* 先给所有轮发一次失能，再补救未确认的轮。每轮最多一组刹车及失能，
+     * 无论补救是否成功，第一次错误都保持锁存。 */
+    for (i = 0; i < 4; ++i) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if (!(g->disable_retry & bit) && !(g->brake_pending & bit))
+            continue;
+        g->wheel = (uint8_t)i;
+        if (g->disable_retry & bit) {
+            if (pd42_enable(&r, g->wiring.address[i], 0))
+                begin(g, &r, RETRY_STOP, now);
+        } else if (pd42_brake(&r, g->wiring.address[i])) {
+            begin(g, &r, BRAKE, now);
+        }
+        return;
+    }
+    if (!g->stop_pass) {
+        g->checking = 0x0fu;
+        g->verify_us = now;
+        g->stop_pass = 1;
+    }
+    if (g->stop_pass > 2 || now - g->verify_us < 80000u)
+        return;
+    for (i = 0; i < 4; ++i) {
+        if (!(g->checking & (1u << i)))
+            continue;
+        g->wheel = (uint8_t)i;
+        if (pd42_read_rpm(&r, g->wiring.address[i]))
+            begin(g, &r, VERIFY, now);
+        return;
+    }
+    ++g->stop_pass;
+    g->verify_us = now;
+    g->checking = g->stop_pass == 2 ? 0x0fu : 0u;
 }
 
 void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
@@ -75,15 +127,40 @@ void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
         uint8_t job = g->pending;
         uint8_t bit = (uint8_t)(1u << g->wheel);
         int ok = g->tx.state == PD42_OK;
+        int moving = ok && (job == BASELINE || job == VERIFY) && pd42_reply_rpm(g->tx.reply);
         reset_tx(g, now);
-        if (job == FAULT_STOP) {
-            if (!ok)
-                g->stop_failed |= bit;
-            else
+        if (job == BRAKE) {
+            g->brake_pending &= (uint8_t)~bit;
+            g->disable_retry |= bit;
+        } else if (job == RETRY_STOP) {
+            g->disable_retry &= (uint8_t)~bit;
+            if (ok)
                 g->enabled &= (uint8_t)~bit;
+        } else if (job == FAULT_STOP) {
+            if (!ok) {
+                g->stop_failed |= bit;
+                g->brake_pending |= bit;
+                g->retried |= bit;
+            } else {
+                g->enabled &= (uint8_t)~bit;
+            }
             g->stopping &= (uint8_t)~bit; /* 一台没应答也继续尝试其他轮。 */
-        } else if (!ok) {
+        } else if (job == VERIFY) {
+            if (!ok || moving) {
+                g->stop_failed |= bit;
+                if (!(g->retried & bit)) {
+                    g->brake_pending |= bit;
+                    g->retried |= bit;
+                }
+            }
+            g->checking &= (uint8_t)~bit;
+        } else if (!ok || moving) {
+            g->can_failed = 1;
             stop_group(g, now);
+        } else if (job == PRE_DISABLE) {
+            g->prepared |= bit;
+        } else if (job == BASELINE) {
+            g->stationary |= bit;
         } else if (job == ENABLE) {
             g->enabled |= bit;
         } else if (job == SPEED_MODE) {
@@ -106,6 +183,23 @@ void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
         g->token = s->token;
         g->stop_epoch = s->stop_epoch;
         g->last_group_us = now - WHEEL_GROUP_RATE_US;
+    }
+    /* 所有驱动器都确认失能且静止，才允许这一会话下发第一条非零速度。 */
+    if (g->stationary != 0x0fu) {
+        unsigned i;
+        for (i = 0; i < 4; ++i) {
+            if (g->stationary & (1u << i))
+                continue;
+            g->wheel = (uint8_t)i;
+            if (!(g->prepared & (1u << i))) {
+                pd42_enable(&r, g->wiring.address[i], 0);
+                begin(g, &r, PRE_DISABLE, now);
+            } else {
+                pd42_read_rpm(&r, g->wiring.address[i]);
+                begin(g, &r, BASELINE, now);
+            }
+            return;
+        }
     }
     if (!g->in_group) {
         if (now - g->last_group_us < WHEEL_GROUP_RATE_US)
@@ -144,6 +238,22 @@ void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
         return;
     }
     g->in_group = 0;
+}
+
+void wheel_group_service(WheelGroup *g, Safety *s, uint32_t now) {
+    safety_tick(s, now);
+    wheel_group_tick(g, s, now);
+    if (!g->latched)
+        return;
+    if (g->can_failed || g->stop_failed || s->state == SAFE_ARMED) {
+        if (!(s->faults & FAULT_CAN))
+            safety_fault(s, FAULT_CAN);
+        return;
+    }
+    if (g->stop_pass == 3 && s->state == SAFE_DISARMED && !s->faults) {
+        WheelWiring wiring = g->wiring;
+        wheel_group_init(g, g->tx.bus, &wiring, now);
+    }
 }
 
 void wheel_group_receive(WheelGroup *g, const Safety *s, uint32_t id, int extended, int remote,

@@ -240,7 +240,8 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
             if (r[t->request.reply_len - 1u] != 0x5c ||
                 sum(r, t->request.reply_len - 2u) != r[t->request.reply_len - 2u])
                 continue;
-            if (r[3] != 1u || ((fn == 0x62 || fn == 0xfa) && r[4] != t->request.bytes[3]) ||
+            if (r[3] != 1u || ((fn == 0x62 || fn == 0xfa || fn == 0x92) && r[4] != t->request.bytes[3]) ||
+                (fn == 0x91 && memcmp(r + 4, t->request.bytes + 3, 8) != 0) ||
                 (fn == 0x73 && memcmp(r + 4, t->request.bytes + 3, 12) != 0)) {
                 t->state = PD42_ERROR;
                 return;

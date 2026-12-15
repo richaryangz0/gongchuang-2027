@@ -220,7 +220,7 @@ class SimTests(unittest.TestCase):
 
     def test_turn_then_strafe(self):
         self.arm()
-        frames = self.drive([-1000, 1000, -1000, 1000])
+        frames = self.drive([1000, -1000, 1000, -1000])
         s = self.sim
         self.assertEqual(s.pose[:2], [0, 0])
         self.assertAlmostEqual(s.body_v[2], 0.324866877646)
@@ -230,7 +230,7 @@ class SimTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (31, 253))
         for actual, arm in zip(s.snapshot()["pod_deg"], (4.208064, 34.591477)):
             self.assertAlmostEqual(actual, math.degrees(-s.pose[2])*arm/29.)
-        frames = self.drive([-1000, 1000, 1000, -1000], 1)
+        frames = self.drive([1000, -1000, -1000, 1000], 1)
         self.assertAlmostEqual(s.pose[0], math.pi/40 * math.cos(s.pose[2]))
         self.assertAlmostEqual(s.pose[1], math.pi/40 * math.sin(s.pose[2]))
         self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (31, 2018))
@@ -240,9 +240,9 @@ class SimTests(unittest.TestCase):
 
     def test_turn_and_reverse_rolls_both_pods(self):
         self.arm()
-        frames = self.drive([1000, -1000, 1000, -1000])
+        frames = self.drive([-1000, 1000, -1000, 1000])
         self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (-31, -253))
-        frames = self.drive([-1000, 1000, -1000, 1000], 1)
+        frames = self.drive([1000, -1000, 1000, -1000], 1)
         self.assertEqual(struct.unpack_from("<ii", frames[TYPE_ENCODER], 4), (0, 0))
         for angle in self.sim.snapshot()["pod_deg"]:
             self.assertAlmostEqual(angle, 0.)

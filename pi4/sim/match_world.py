@@ -5,6 +5,7 @@ import re
 
 import geometry as G
 from rig import forward
+from finger_contact import FingerGuard
 
 # 实物 HSV 范围见 detect_block.py，颜色值为投影材质的近似。
 RGB = {1: [.88, .11, .07], 2: [.95, .77, .1], 3: [.16, .25, .66],
@@ -109,6 +110,7 @@ class World:
         self.last_pose = None
         self.min_gap = math.inf
         self.events = []
+        self.fingers = FingerGuard()
         self.colors, self.rings = [], []
         groups = task.split("+")
         for i in (0, 2):
@@ -245,16 +247,23 @@ class World:
         snap = self.sim.snapshot()
         self.clearance(snap["pose"])
         jaw = snap["joints"]["jaw_deg"]
+        # 不把检测结果反馈给控制器。检查在 close() 改变归属之前进行。
         if self.station not in ("raw", "rough", "temp"):
+            self.fingers.previous.clear()
             self.closed = jaw["position"] < 2.
             return
+        snap["station"] = self.station
+        others = [(b.name, xyz) for _, _, b, xyz in self.sources(snap, now)]
+        others.extend((b.name, self.placed_xyz[b]) for stack in self.temp.values() for b in stack)
+        grip = grip_xyz(snap)
+        self.fingers.scene(snap, grip, others)
         if self.closed and jaw["position"] >= 12.:
             self.closed = False
             if self.held:
-                self.release(snap, grip_xyz(snap))
+                self.release(snap, grip)
         elif not self.closed and jaw["position"] <= 1.:
             self.closed = True
-            self.close(snap, now, grip_xyz(snap))
+            self.close(snap, now, grip)
 
     def blocks(self, now):
         def entry(block, xyz):

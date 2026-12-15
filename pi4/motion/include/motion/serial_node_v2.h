@@ -20,6 +20,7 @@ class EventLog;   // 可选关键事件日志（docs/关键事件日志格式.md
 
 // 默认无五轴通道。只有 PTY 比赛入口接入，且对端必须声明 CAP_AXES。
 struct AxesChannel {
+    bool linear_only = false; // PTY 启动前显式选择，仅接收两直线轴位置
     Mailbox<AxesTarget> goals;
     Mailbox<AxesState> feedback;
     std::atomic<bool> failed{false};
@@ -30,7 +31,8 @@ public:
     SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                  Mailbox<ImuMsg>& imu_out, std::string device,
                  EventLog* evlog = nullptr, Mailbox<EncoderMsg>* encoder_out = nullptr,
-                 Mailbox<DisplayMsg>* display_in = nullptr, AxesChannel* axes = nullptr);
+                 Mailbox<DisplayMsg>* display_in = nullptr, AxesChannel* axes = nullptr,
+                 bool chassis = false);
     ~SerialNodeV2() override;   // 先 stop() 线程再关 fd
 
     struct Stats {
@@ -55,6 +57,8 @@ public:
     // 结束本节点的会话。串口线程发 DISARM 后只收反馈，调用方等确认再 stop()。
     // 单向操作，避免对端撤销成功后与自动重握手竞争。
     void endSession() { ending_ = true; }
+    // 实车底盘在主线程收到足量且新鲜的编码器/IMU 配对前不发 HELLO。
+    void chassisSensorsReady() { chassis_ready_ = true; }
 
     // 会话状态快照（主线程查询）
     uint8_t  state() const { return state_; }
@@ -82,6 +86,9 @@ private:
     Mailbox<EncoderMsg>* mb_encoder_;
     Mailbox<DisplayMsg>* mb_display_;
     AxesChannel* axes_;
+    bool chassis_;
+    std::atomic<bool> chassis_ready_{false};
+    uint32_t boot_id_ = 0;
     uint32_t axes_seq_ = 0;
     bool axes_enabled_ = false;
     uint32_t display_seq_ = 0;

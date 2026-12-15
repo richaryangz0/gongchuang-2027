@@ -14,6 +14,7 @@ python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
 python3 "$ROOT/pi4/sim/tests/test_mechanism.py"
 python3 "$ROOT/pi4/sim/tests/test_match.py"
 python3 "$ROOT/pi4/sim/tests/test_runtime.py"
+python3 "$ROOT/pi4/sim/tests/test_chassis.py"
 python3 "$ROOT/pi4/sim/tests/test_link.py"
 
 # ---------------------------------------------------------------- 视觉测试

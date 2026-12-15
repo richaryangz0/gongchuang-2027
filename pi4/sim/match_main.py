@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """跑真实 Pi 决策进程与 C++ 底盘闭环的整场软件冒烟。所有对端仅绑定本机。"""
 import argparse
+from dataclasses import asdict, replace
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
@@ -27,6 +28,7 @@ from transport import PtyLink
 PI = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PI / "motion"), str(PI / "vision/detect")]
 from competition_io import CompetitionIO, child, launch_decision
+from arm_config import load_arm_config
 from course import center
 from match_vision import VisionNode
 from firmware import Firmware407
@@ -43,7 +45,8 @@ class Match:
         self.world = World(sim, args.fail_first_pick, args.clockwise, args.task_code, args.raw_order)
         self.vision = VisionNode(args, obs, cmd, self.send_view)
         self.io = CompetitionIO(args.zone, G.start_pose(args.zone),
-                                G.START_GIMBAL_DEG, nav, cmd, self.observe)
+                                G.START_GIMBAL_DEG, nav, cmd, self.observe, args.calibration,
+                                args.estimate_servos)
         self.program = self.io.program
         self.arm = self.program.arm
         self.pick_log = []
@@ -171,6 +174,10 @@ class Match:
                           "display": self.result, "stacks": {
                               ring: [b.color for b in stack]
                               for ring, stack in self.world.temp.items()},
+                          "deferred_frames": self.arm.deferred,
+                          "estimate_servos": self.args.estimate_servos,
+                          "wheel_speed_writes": getattr(self.sim, "speed_writes", 0),
+                          "finger_checks": self.world.fingers.checks,
                           "failed_attempts": self.world.failed_attempts, "picks": self.pick_log,
                           "contacts": len(self.world.events), "gap_mm": round(self.world.min_gap, 2),
                           "seconds": round(now - start, 2), "nav": self.nav_result}), flush=True)
@@ -188,7 +195,7 @@ def parse_config(ap):
     opts = []
     for key, value in values.items():
         name = "--"+key.replace("_", "-")
-        if key in ("clockwise", "fail_first_pick") and type(value) is bool:
+        if key in ("clockwise", "fail_first_pick", "estimate_servos") and type(value) is bool:
             if value:
                 opts.append(name)
         else:
@@ -216,6 +223,8 @@ def main():
     ap.add_argument("--clockwise", action="store_true")
     ap.add_argument("--capture-dir", type=Path)
     ap.add_argument("--axis-rate", type=float, default=1.)
+    ap.add_argument("--arm-config", type=Path, help="Pi 机械臂标定 JSON，开赛时读取")
+    ap.add_argument("--estimate-servos", action="store_true", help="只回传两直线轴，Pi 估算三路舵机时间")
     ap.add_argument("--profile", choices=("braking", "legacy"), default="braking",
                     help="平移速度规划，legacy 保留旧版比例控制供对照")
     ap.add_argument("--rear-focal", type=float, default=REAR_FOCAL)
@@ -277,6 +286,11 @@ def main():
     with ExitStack() as stack:
         pty = stack.enter_context(closing(PtyLink()))
         args.recorder = None
+        base = load_arm_config(args.arm_config) if args.arm_config else load_arm_config()
+        args.calibration = replace(base, lift_mm_s=base.lift_mm_s*args.axis_rate,
+                                   gimbal_deg_s=base.gimbal_deg_s*args.axis_rate,
+                                   tray_deg_s=base.tray_deg_s*args.axis_rate,
+                                   jaw_deg_s=base.jaw_deg_s*args.axis_rate)
         if args.record_dir:
             options = ("backend", "zone", "seed", "firmware", "profile", "axis_rate", "slip", "gyro_bias",
                        "gyro_noise", "camera_drop", "link_delay_ms", "stall_axis", "top_focal",
@@ -284,12 +298,17 @@ def main():
                        "imu_offset_us", "pair_us")
             metadata = {k: getattr(args, k) for k in options}
             metadata["sensor_pod_yaw_mm"] = G.POD_YAW_MM
+            metadata["arm_config"] = asdict(args.calibration)
+            metadata["estimate_servos"] = args.estimate_servos
             metadata["pod_yaw_mm"] = args.pod_yaw_mm
             args.recorder = Recorder(args.record_dir, metadata)
             stack.callback(args.recorder.close)
         decision, obs, cmd = launch_decision(stack, args.zone, G.start_pose(args.zone), args.record_dir)
         sim = make_sim(args.zone, Firmware407) if args.firmware == "native" else make_sim(args.zone)
+        if args.firmware == "native":
+            sim.enable_wheel_bus()
         sim.mechanism.speed_scale = args.axis_rate
+        sim.linear_only = args.estimate_servos
         sim.mechanism.stalled = args.stall_axis
         sim.slip, sim.gyro_bias_dps = args.slip, args.gyro_bias
         sim.imu_offset_us = args.imu_offset_us
@@ -297,7 +316,8 @@ def main():
         sim.sensor_rng.seed(args.seed)
         # 导航使用赛前配置的名义起姿。模型真值只用于独立验收和绘制。
         start = ",".join(map(str, center(G.start_pose(args.zone))))
-        nav_cmd = [args.nav_bin, str(pty.master), "--stream-axes", start, str(args.pair_us)]
+        mode = "--stream-linear" if args.estimate_servos else "--stream-axes"
+        nav_cmd = [args.nav_bin, str(pty.master), mode, start, str(args.pair_us)]
         if args.profile == "braking":
             nav_cmd.append("braking")
         nav_cmd.append(G.pod_option(args.pod_yaw_mm))

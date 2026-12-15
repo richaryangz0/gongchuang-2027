@@ -16,8 +16,8 @@ ACTION_TIME = dict(align_s=.05, grasp_close_s=.1, lift_s=.1, verify_timeout_s=35
 
 class Competition:
     def __init__(self, axes, zone, home, stow_deg, send_nav, send_status,
-                 observe=lambda event, value, now: None):
-        self.arm = Handling(axes)
+                 observe=lambda event, value, now: None, calibration=None):
+        self.arm = Handling(axes, calibration)
         self.anchors, self.routes = route_data(zone, home)
         self.stow_deg = stow_deg
         self.send_nav, self.send_status, self.observe = send_nav, send_status, observe

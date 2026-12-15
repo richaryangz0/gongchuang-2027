@@ -145,12 +145,19 @@ TEST(obs_node_latest_wins) {
         "grasp 1.000 0.00 0.00 200.00 1.00 1.00 0.900\n"
         "grasp 2.000 0.00 0.00 200.00 2.00 2.00 0.900\n"
         "grasp 3.000 0.00 0.00 200.00 3.00 3.00 0.900\n"));
+    // TCP 可以分段，第一次 publish 已能唤醒 consume。等三行均已投递后，
+    // 再断言未读取的信箱只保留第三条。goodLines 在 publish 后递增。
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (node.goodLines() < 3 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(node.goodLines() == 3);
     GraspObs o;
     uint32_t seq = 0;
-    CHECK(mb.consume(o, seq, std::chrono::milliseconds(1000)));
+    CHECK(mb.consume(o, seq, std::chrono::milliseconds(0)));
+    CHECK(seq == 3);
     CHECK_NEAR(o.t, 3.0, 1e-9);
     CHECK_NEAR(o.du_px, 3.0, 1e-5);
-    CHECK(node.goodLines() >= 3);
+    CHECK(!mb.consume(o, seq, std::chrono::milliseconds(0)));
 
     ::close(fd);
     node.stop();

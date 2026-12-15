@@ -749,9 +749,13 @@ class Inspector:
             self.command.append("--clockwise")
         if self.fail_box.checked:
             self.command.append("--fail-first-pick")
+        if self.args.estimate_servos:
+            self.command.append("--estimate-servos")
         self.unlocked(False)
         turn = "顺时针" if self.turn_box.selected_index else "逆时针"
         self.hint.text = f"录制中   {turn}   机构 {self.args.speed:g}x"
+        if self.args.estimate_servos:
+            self.hint.text += "   舵机估时"
         self.rx.poll()
         self.sim = make_sim(self.zone)
         self.finished = False
@@ -979,6 +983,7 @@ def main():
     mode.add_argument("--replay", type=Path, help="本机浏览整场记录，支持拖动进度和逐帧检查")
     mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
     ap.add_argument("--clockwise", action="store_true", help="原料盘顺时针")
+    ap.add_argument("--estimate-servos", action="store_true", help="仅两直线轴回传有效位置")
     ap.add_argument("--fail-first-pick", action="store_true", help="模拟首次空抓")
     ap.add_argument("--autostart", action="store_true", help="跳过赛前设置")
     ap.add_argument("--task-code", default=G.TASK, help="整场任务码")

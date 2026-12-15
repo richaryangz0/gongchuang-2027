@@ -2,6 +2,7 @@
 #include "axes.h"
 #include "pd42.h"
 #include "pd42_sched.h"
+#include "drive.h"
 #include "wheel_bench.h"
 #include "can6_speed.h"
 #include "mpu6050.h"
@@ -239,7 +240,7 @@ typedef struct {
 } FakeCAN;
 static int send_can(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     FakeCAN *f = ctx;
-    CHECK((id == 0x1001 || id == 5) && f->sends < 4);
+    CHECK((id == 0x1001 || id == 5 || id == 6) && f->sends < 4);
     f->len[f->sends++] = n;
     memcpy(f->bytes + f->used, p, n);
     f->used += n;
@@ -726,6 +727,109 @@ static void test_can6_speed(void) {
     ++checks;
 }
 
+static void test_switch_home(uint8_t addr, uint8_t input, int stuck_high) {
+    HomeAxis axis = {0};
+    HomeConfig c = {addr, input, 1, 2, 10, 100};
+    PD42Request next;
+    PD42Transaction t;
+    FakeCAN fake = {0};
+    PD42Bus bus = {&fake, send_can, poll_can, abort_can};
+    pd42_transaction_init(&t, bus, 0);
+    CHECK(home_start(&axis, c, 0, &next));
+    for (uint32_t ms = 0; ms <= 100; ms += 10) {
+        uint32_t us = ms * 1000u;
+        uint8_t reply[18] = {0xc5, addr, next.bytes[2], 1};
+        uint8_t n = next.reply_len;
+        fake = (FakeCAN){.status = 1};
+        CHECK(pdxx_begin_standard(&t, addr, 1, &next, us));
+        for (uint32_t i = 0; i < 8 && t.state == PD42_TX; ++i)
+            pd42_tick(&t, us+i*500);
+        CHECK(t.state == PD42_ACK && fake.used == next.len);
+        if (reply[2] == 0x96) {
+            int pin_high = stuck_high || ms < 50;
+            reply[4] = pin_high ? 1 : 2;
+        } else {
+            CHECK(reply[2] == 0x91 || reply[2] == 0x92);
+            memcpy(reply+4, fake.bytes+3, n-6);
+        }
+        for (unsigned i = 0; i < n-2u; ++i)
+            reply[n-2] = (uint8_t)(reply[n-2]+reply[i]);
+        reply[n-1] = 0x5c;
+        for (unsigned i = 0; i < n; i += 8)
+            pd42_receive(&t, 1, 0, 0, reply+i, (uint8_t)(n-i > 8 ? 8 : n-i), us+4100+i);
+        CHECK(t.state == PD42_OK);
+        int send = home_step(&axis, &t, ms+5, &next);
+        if (axis.state == HOME_DONE) {
+            CHECK(!send && !stuck_high && ms == 50);
+            return;
+        }
+        CHECK(send);
+        if (axis.state == HOME_FAULT) {
+            CHECK(stuck_high && ms == 100 && next.bytes[2] == 0x93);
+            return;
+        }
+    }
+    CHECK(0);
+}
+
+static void test_drive(void) {
+    PD42Request r;
+    PD42Transaction t = {0};
+    HomeAxis h = {0};
+    HomeConfig c = {5, 2, 1, 2, 10, 5000};
+    const uint8_t example[] = {0xc5,1,0xf2,0,100,7,0xd0,0,7,0xd0,0,0xca,0x5c};
+    const uint8_t one_rev[] = {0,0,0xc8,0};
+    CHECK(pdxx_position(&r, 1, 0, 100, 2000, 512000));
+    CHECK(r.len == sizeof(example) && !memcmp(r.bytes, example, sizeof(example)));
+    CHECK(drive_linear(&r, 5, DRIVE_LIFT, 97000, 0, 100, 100));
+    CHECK(!memcmp(r.bytes+7, one_rev, 4));
+    CHECK(drive_linear(&r, 6, DRIVE_EXTEND, 40000, 1, 150, 100));
+    CHECK(r.bytes[3] == 1 && !memcmp(r.bytes+7, one_rev, 4));
+    CHECK(!drive_linear(&r, 5, DRIVE_LIFT, 145001, 0, 100, 100));
+    CHECK(!drive_linear(&r, 6, DRIVE_EXTEND, -1, 0, 100, 100));
+    CHECK(drive_wheel(&r, 1, -3200, 100) && r.bytes[2] == 0xf1 && r.bytes[3] == 1);
+    CHECK(drive_wheel(&r, 1, 5, 100) && r.bytes[2] == 0xfc);
+    CHECK(!drive_wheel(&r, 1, 4001, 100));
+    CHECK(pdxx_read_match(&r, 1, 0x30) && r.bytes[2] == 0x30 && r.reply_len == 7);
+    CHECK(!pdxx_home_config(&r, 1, 1, 0, 10));
+    CHECK(home_start(&h, c, 0, &r) && r.bytes[2] == 0x91 && r.bytes[3] == 2);
+    CHECK(!home_start(&h, c, 1, &r));
+    t.state = PD42_OK;
+    t.reply[1] = 5;
+    t.reply[2] = 0x91;
+    t.reply[3] = 1;
+    t.reply[4] = 2;
+    t.reply[5] = 1;
+    CHECK(home_step(&h, &t, 3, &r) && r.bytes[2] == 0x92);
+    t.reply[2] = 0x92;
+    CHECK(home_step(&h, &t, 6, &r) && r.bytes[2] == 0x96);
+    t.reply[2] = 0x96;
+    {
+        HomeAxis stale = h;
+        CHECK(home_step(&stale, &t, 9, &r) && stale.state == HOME_FAULT && r.bytes[2] == 0x93);
+        CHECK(!home_step(&stale, &t, 12, &r));
+    }
+    t.reply[4] = 1;
+    CHECK(home_step(&h, &t, 9, &r) && h.state == HOME_POLL && r.bytes[2] == 0x96);
+    {
+        HomeAxis jam = h;
+        t.reply[4] = 3;
+        CHECK(home_step(&jam, &t, 12, &r) && jam.state == HOME_FAULT && r.bytes[2] == 0x93);
+    }
+    t.reply[4] = 2;
+    CHECK(!home_step(&h, &t, 12, &r) && h.state == HOME_DONE);
+    memset(&h, 0, sizeof(h));
+    c.addr = 6;
+    c.input = 3;
+    CHECK(home_start(&h, c, UINT32_MAX-99, &r) && r.bytes[3] == 3);
+    CHECK(!home_step(&h, NULL, 4899, &r));
+    CHECK(home_step(&h, NULL, 4900, &r) && r.bytes[2] == 0x93 && h.state == HOME_FAULT);
+    test_switch_home(5, 2, 0);
+    test_switch_home(6, 3, 0);
+    test_switch_home(5, 2, 1);
+    ++checks;
+}
+
 int main(void) {
     test_wire();
     test_safety();
@@ -734,6 +838,7 @@ int main(void) {
     test_pdxx_match();
     test_wheel_bench();
     test_can6_speed();
+    test_drive();
     test_pd42_replies();
     test_imu();
     test_encoder();

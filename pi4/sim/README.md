@@ -2,6 +2,35 @@
 
 目标是把仓库里的 Pi 程序接到可替换的虚拟外设，用反馈和验收条件检查上层逻辑。关掉画面仍能跑闭环。
 
+## 2026-12-16 四轮、估时和空抓复测
+
+默认 native 整场由真实 Pi 侧程序通过 PTY 发送 v2 帧，在主机执行与 [Chassis 目标](../../docs/底盘联调.md) 共用的 C 轮组调度器、厂商帧构造和事务状态机。四台虚拟 PD42 逐台接收 CAN 分片，核对地址、校验、模式和使能，再解析 F1 更新车轮并回包。模拟总线以 100 µs 子步推进，末片后 1.8 ms 应答仅参考静态读数，驱动器仍理想跟随。未模拟线束、电机力矩、滑行和实车写事务时延。独立 Python 后端及部分单测保留简化模型。
+
+在 WSL 仓库根目录构建后可复现以下用例。录像路径应使用空目录，每次重跑更换目录。Windows 用 `pi4\sim\run_replay.cmd 录像目录` 检查画面。在线模式可用 `python pi4/sim/viewer.py --match --estimate-servos`。
+
+```bash
+cmake -S pi4/motion -B pi4/motion/build -DCMAKE_BUILD_TYPE=Release
+cmake --build pi4/motion/build --target chassis_v2 sim_nav_v2 --parallel 2
+python3 pi4/sim/tests/test_chassis.py
+python3 pi4/sim/match_main.py --zone 1 --axis-rate 1 --estimate-servos --seconds 720 --record-dir .local/runs/normal
+python3 pi4/sim/match_main.py --zone 1 --axis-rate 2 --fail-first-pick --task-code 461+321+164+132 --raw-order 321+213 --seconds 500 --record-dir .local/runs/retry
+python3 pi4/sim/match_main.py --zone 2 --axis-rate 4 --clockwise --fail-first-pick --task-code 234+312+423+213 --raw-order 231+312 --estimate-servos --record-dir .local/runs/reverse
+python3 pi4/sim/match_main.py --backend replay --source .local/runs/retry
+python3 pi4/sim/finger_contact.py .local/runs/retry
+```
+
+- `--estimate-servos` 只提供升降和伸缩的有效位置。Pi 用 [arm_config.json](../motion/arm_config.json) 的偏置、速度与稳定时间估算三路舵机动作，`--arm-config` 可选择本机文件。1 倍是当前模型参数，尚未实测。按 2GT 直连，升降 24 齿、伸缩 20 齿，各为 48、40 mm/转，虚拟直线轴使用 51200 单位/转的 F2 绝对目标。单轴回零代码只用替身验证，实车方向、限位电平、行程和驱动器状态仍待测。
+- 对原料盘用视觉观察停转边沿，下降前检查剩余时间是否够采样、闭合和空抓抬离。余量不足等下一个窗口，抬升判空保留空槽，连续找空后回近位重新找相位。夹指与物料用几何截面和路径插值检查。检查器只能令场景失败，不把真值传给决策。录像抽样比运行时少，无法还原缺帧之间的真实曲线。
+- 比赛车体系正方向为前、右、俯视顺时针。进麦轮逆解时转换右移和偏航符号，正解做对应转换。以轮前进为正，FL/FR/RL/RR 的前进、右移、顺转预期分别为 `++++`、`+--+`、`+-+-`，安装极性另测。短程验收的 1066 步/s 上限独立于整场仿真的 4000 步/s。
+
+| 软件场景 | 比赛计时 | 超出 180 s | 双摄帧对 | 在线夹指检查 | 录像复核采样 |
+|---|---:|---:|---:|---:|---:|
+| 1 区 1 倍，156+123+516+231，舵机估时 | 473.80 s | 293.80 s | 8998 | 59868 | 9992 |
+| 1 区 2 倍，461+321+164+132，首抓置空、全反馈 | 308.90 s | 128.90 s | 5861 | 31303 | 7883 |
+| 2 区 4 倍，234+312+423+213，顺时针、首抓置空、舵机估时 | 255.53 s | 75.53 s | 4733 | 19523 | 7370 |
+
+三场均完成抓取 6、放置 6 并回场撤销会话，CRC 错误 0，独立回放复算通过，未检出夹指干涉。旧录像 `20261215-165033-452487` 在 47.329 s 闭合时检出与物料 1-2 干涉，第二行使用相同初始参数重跑。实时调度存在抖动，三场的任务和注入条件不同，不能用耗时比例反推机构倍率。1 倍移动 101.68 s、原料区 146.26 s、粗加工区 151.03 s、暂存区 73.33 s、回场 1.50 s。1 倍、2 倍最长静止 16.76、18.01 s，均触发 15 s 提醒。三场均未达到比赛时限。
+
 ## 在 Windows 检查机构
 
 在项目根目录运行其中一条命令。

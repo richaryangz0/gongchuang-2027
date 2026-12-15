@@ -55,7 +55,8 @@ public:
             if ((f.reached & (1u << i)) && std::abs(int64_t(f.position[i])-last.goal[i]) > 1)
                 return false;
         }
-        reached = f.reached == 31;
+        // 舵机估时模式下这里只断言两直线轴，Pi 工位层另等舵机时间。
+        reached = f.reached == f.valid;
         std::printf("axes %u %u", f.id, f.ts_us);
         for (auto v : f.position) std::printf(" %d", v);
         std::printf(" %u %u %u %u %u %u\n", f.valid, f.homed, f.reached, f.lower, f.upper, f.fault);

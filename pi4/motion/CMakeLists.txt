@@ -50,6 +50,10 @@ add_executable(serial_v2_smoke src/serial_v2_smoke.cpp)
 target_link_libraries(serial_v2_smoke PRIVATE motion_core)
 target_compile_options(serial_v2_smoke PRIVATE -Wall -Wextra)
 
+add_executable(chassis_v2 src/chassis_v2.cpp)
+target_link_libraries(chassis_v2 PRIVATE motion_core)
+target_compile_options(chassis_v2 PRIVATE -Wall -Wextra)
+
 # ================================================================
 # 单元测试（判据层，risk.py gate 簇覆盖；用例数下限见 tools/audit/l0_guard.py）
 # ================================================================
@@ -120,7 +124,9 @@ set(F407_CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../407/Core")
 # Pi 运动库可独立部署。只有完整仓库的整场模拟器依赖 MCU 源码和 C 编译器。
 if(IS_DIRECTORY "${F407_CORE}")
     enable_language(C)
-    add_library(sim_f407_core SHARED sim/f407_host.c
+    add_library(sim_f407_core SHARED sim/f407_host.c sim/wheel_bus.c
+        ${F407_CORE}/wheel_group.c
+        ${F407_CORE}/drive.c ${F407_CORE}/pd42.c
         ${F407_CORE}/axes.c ${F407_CORE}/wire.c ${F407_CORE}/safety.c
         ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
     target_include_directories(sim_f407_core PRIVATE ${F407_CORE})

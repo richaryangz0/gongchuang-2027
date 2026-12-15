@@ -117,6 +117,12 @@ struct AxesState {
     uint32_t token, id, ts_us;
     int32_t position[5];
     uint8_t valid, homed, reached, lower, upper, fault;
+
+    bool healthy(bool linear_only) const {
+        const uint8_t required = linear_only ? 0x06 : 0x1f;
+        return valid == required && homed == required && !fault &&
+               !((reached | lower | upper) & ~required);
+    }
 };
 
 } // namespace motion

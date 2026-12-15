@@ -20,9 +20,9 @@ static constexpr int  RX_TIMEOUT_MS = 5;
 SerialNodeV2::SerialNodeV2(Mailbox<CmdMsg>& cmd_in, Mailbox<StatusMsg>& status_out,
                            Mailbox<ImuMsg>& imu_out, std::string device,
                            EventLog* evlog, Mailbox<EncoderMsg>* encoder_out,
-                           Mailbox<DisplayMsg>* display_in, AxesChannel* axes)
+                           Mailbox<DisplayMsg>* display_in, AxesChannel* axes, bool chassis)
     : mb_cmd_(cmd_in), mb_status_(status_out), mb_imu_(imu_out), mb_encoder_(encoder_out),
-      mb_display_(display_in), axes_(axes), dev_(std::move(device)), evlog_(evlog) {
+      mb_display_(display_in), axes_(axes), chassis_(chassis), dev_(std::move(device)), evlog_(evlog) {
     last_cmd_time_ = clock_::now();
     next_tx_   = last_cmd_time_ + TX_PERIOD;
     next_ctrl_ = last_cmd_time_;
@@ -145,6 +145,27 @@ void SerialNodeV2::handleStatusFrame() {
         token_ = s.token;
         return;
     }
+    const bool chassis_peer = (s.capabilities & CAP_MOTION) && !(s.capabilities & CAP_AXES);
+    if (chassis_) {
+        if (!boot_id_ && (s.state != STATE_DISARMED || s.token)) {
+            ending_ = true;
+            return;
+        }
+        if (!boot_id_) boot_id_ = s.boot_id;
+        if (!chassis_peer || !(s.capabilities & CAP_IMU) || !boot_id_ || s.boot_id != boot_id_ ||
+            s.version != PROTO_V2_VERSION || s.reserved || s.faults ||
+            (token_ && s.token != token_) ||
+            (hs_ == Hs::ARMED && s.state != STATE_ARMED) ||
+            (s.state == STATE_ARMED && (!token_ || !arm_logged_))) {
+            ending_ = true;
+            return;
+        }
+    } else if (chassis_peer) {
+        // 旧零速工具不会自动武装可输出的实车底盘。
+        hs_ = Hs::FAULT;
+        return;
+    }
+    if (hs_ == Hs::FAULT) return;
     switch (s.state) {
     case STATE_READY:
         if (s.token != 0 && hs_ == Hs::HELLO) {
@@ -199,6 +220,11 @@ void SerialNodeV2::handleImuFrame() {
 
 void SerialNodeV2::step() {
     if (fd_ < 0) {
+        if (chassis_ && st_.reconnects) {
+            // 原连接断开后，必须由操作者重新启动，不能重发缓存目标。
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            return;
+        }
         if (!tryOpen()) {
             auto until = clock_::now() + std::chrono::milliseconds(300);
             while (running_ && clock_::now() < until)
@@ -234,12 +260,13 @@ void SerialNodeV2::step() {
     // ---- 会话控制 / 下行节拍 ----
     if (ending_ && hs_ != Hs::STOPPING) {
         hs_ = Hs::STOPPING;
-        sendControl(CTRL_DISARM, 0);
+        if (!chassis_ || token_) sendControl(CTRL_DISARM, 0);
     }
     switch (hs_) {
     case Hs::STOPPING:
         break;
     case Hs::HELLO:
+        if (chassis_ && (!boot_id_ || !chassis_ready_)) break;
         if (now >= next_ctrl_) {
             next_ctrl_ = now + CTRL_PERIOD;
             sendControl(CTRL_HELLO, 0);
@@ -325,7 +352,7 @@ void SerialNodeV2::step() {
                 else if (parser_.lastType == TYPE_AXES_STATE && axes_enabled_) {
                     AxesState m{};
                     if (!unpackAxesState(parser_.lastPayload, parser_.lastLen, m) ||
-                        m.token != token_ || m.valid != 31 || m.homed != 31 || m.fault) {
+                        m.token != token_ || !m.healthy(axes_->linear_only)) {
                         // 即使下一帧覆盖邮箱，也不能丢失故障。
                         axes_->failed = true;
                     } else {

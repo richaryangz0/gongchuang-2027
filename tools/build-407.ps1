@@ -1,21 +1,25 @@
 [CmdletBinding()]
-param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed)
+param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed, [switch]$Chassis)
 $ErrorActionPreference = 'Stop'
 $gcRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Uv4Path) { $Uv4Path = 'D:\Keil5\UV4\UV4.exe' }
 if (-not (Test-Path -LiteralPath $Uv4Path)) { throw 'Set GC_KEIL_UV4 or pass -Uv4Path to locate UV4.exe.' }
 $gcProject = Join-Path $gcRoot '407\407_pj.uvprojx'
 $gcBuildName = 'keil-build'
-if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent) -gt 1) {
+if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent + [int]$Chassis.IsPresent) -gt 1) {
     throw 'Select one diagnostic build.'
 }
-if ($Can6 -or $WheelBench -or $Can6Speed) {
+if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis) {
     $gcConfig = [IO.File]::ReadAllText($gcProject)
     $gcDefine = '<Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>'
     if (-not $gcConfig.Contains($gcDefine)) { throw 'CAN6: expected Target 1 preprocessor options not found.' }
     $gcTest = if ($Can6Speed) { '8' } elseif ($WheelBench) { '7' } else { '6' }
     $gcOutput = if ($Can6Speed) { 'CAN6Speed' } elseif ($WheelBench) { 'CAN1wheel' } else { 'CAN6' }
     $gcFlags = ",BOARD_USB_TEST=$gcTest,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=0"
+    if ($Chassis) {
+        $gcOutput = 'Chassis'
+        $gcFlags = ',BOARD_CHASSIS_ENABLE=1,BOARD_USB_TEST=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=1,BOARD_IMU_ENABLE=1,BOARD_LCD_ENABLE=1'
+    }
     $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', "$gcFlags</Define>"))
     $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', "<OutputName>F407_$gcOutput</OutputName>")
     $gcConfig = $gcConfig.Replace('<OutputDirectory>.\Objects\', "<OutputDirectory>.\Objects\$gcOutput\")
