@@ -1,5 +1,6 @@
 # Local tools, credentials, audit scratch files and backups
 .local/
+/sw模型/仿真模型/joints1005.npz
 .env
 .env.*
 !.env.example

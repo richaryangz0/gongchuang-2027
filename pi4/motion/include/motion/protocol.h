@@ -25,6 +25,12 @@ constexpr uint8_t  TYPE_IMU         = 0x13;   // F407→Pi 原始 IMU，200Hz
 constexpr uint8_t  TYPE_ENCODER     = 0x14;   // F407→Pi 编码器原始采样，200Hz（#50）
 constexpr uint8_t  TYPE_DISPLAY     = 0x15;   // Pi→F407 屏幕显示（task_code+picked+placed）
 
+constexpr uint8_t  TYPE_AXES_TARGET = 0x16;
+constexpr uint8_t  TYPE_AXES_STATE  = 0x17;
+constexpr uint8_t  CAP_AXES         = 0x08;
+constexpr size_t   AXES_TARGET_LEN  = 28;
+constexpr size_t   AXES_STATE_LEN   = 38;
+
 constexpr uint8_t  CTRL_HELLO   = 1;   // token 必须 0，设备返回新 token
 constexpr uint8_t  CTRL_ARM     = 2;   // token 匹配
 constexpr uint8_t  CTRL_DISARM  = 3;   // token 不检查
@@ -111,8 +117,14 @@ void   unpackStatus(const uint8_t* p, struct StatusMsg& s);
 size_t packImu(const struct ImuMsg& m, uint8_t out[IMU_PAYLOAD_LEN]);
 void   unpackImu(const uint8_t* p, struct ImuMsg& m);
 
+// ---- v2 ENCODER (0x14)：只接收精确 24B 且 reserved=0 的载荷 ----
+bool unpackEncoder(const uint8_t* p, size_t len, struct EncoderMsg& m);
+
 // ---- v2 DISPLAY (0x15)：Pi→F407 屏幕显示 ----
 size_t packDisplay(const struct DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]);
 void   unpackDisplay(const uint8_t* p, struct DisplayMsg& d);
+
+void packAxesTarget(const struct AxesTarget& t, uint8_t out[AXES_TARGET_LEN]);
+bool unpackAxesState(const uint8_t* p, size_t len, struct AxesState& state);
 
 } // namespace motion

@@ -22,6 +22,8 @@
 #define MSG_IMU 0x13u          /* v2 IMU 采样 */
 #define MSG_ENC 0x14u          /* v2 编码器原始采样（tot 累计 + Z 相计数，Pi 侧差分出增量） */
 #define MSG_DISPLAY 0x15u      /* v2 屏幕显示（Pi→F407：task_code + picked + placed，F407 拼淘晶驰指令发 UART4） */
+#define MSG_AXES_TARGET 0x16u  /* 仅虚拟端点启用。独立于 SESSION_CMD */
+#define MSG_AXES_STATE  0x17u
 /* 一帧的语义表示：type=类型, len=payload 长度, seq=序号, data=payload */
 typedef struct {
     uint8_t type, len;

@@ -6,6 +6,7 @@ option(ENABLE_SANITIZERS "Address and undefined behavior sanitizers" OFF)
 add_library(f407_core
   ../Core/wire.c
   ../Core/safety.c
+  ../Core/axes.c
   ../Core/pd42.c
   ../Core/pd42_sched.c
   ../Core/mpu6050.c

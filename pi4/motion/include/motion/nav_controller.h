@@ -45,7 +45,40 @@ struct NavLimits {
     float hold_s     = 0.2f;        // 到位需持续时长
     float acc_lin    = 0.35f;       // 线加速度限幅 m/s²
     float acc_ang    = 2.0f;        // 角加速度限幅 rad/s²
+    float brake_delay_s = 0.0f;     // 0 保留原 P 控制，正值预留采样到执行的延迟
+
+    // 初赛仿真候选，实机未标定。motion_main 和其余调用者仍用原默认值。
+    static NavLimits matchProfile() {
+        NavLimits lim;
+        lim.kp_xy = 4.0f;
+        lim.brake_delay_s = 0.060f;
+        return lim;
+    }
+
+    // 车中心到目标的剩余距离 d ≥ 0 (m)。求 v·延迟 + v²/(2a) ≤ d 的正根，
+    // 与 P 控制、巡航上限取小。调用侧仍需按实际 dt 施加加减速斜坡。
+    float approachSpeed(float d) const {
+        const float target = std::min(v_max, kp_xy * d);
+        if (brake_delay_s <= 0) return target;
+        const float reserve = acc_lin * brake_delay_s;
+        return std::min(target, std::sqrt(reserve * reserve + 2 * acc_lin * d) - reserve);
+    }
 };
+
+// 定向平移。误差输入为地图系车中心差 (m)，速度输出为车体系 (m/s)。
+// 按二维速度差的模长限幅，进到位圈后继续降到零。角速度由航向控制器提供。
+inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, double dy,
+                               double heading, double dt) {
+    const double dist = std::hypot(dx, dy);
+    const double scale = dist < lim.arrive_m ? 0. : lim.approachSpeed(float(dist)) / dist;
+    const double c = std::cos(heading), s = std::sin(heading);
+    const double dvx = scale*(dx*c+dy*s) - prev.vx;
+    const double dvy = scale*(dy*c-dx*s) - prev.vy;
+    const double delta = std::hypot(dvx, dvy);
+    const double max_delta = lim.acc_lin * dt;
+    const double gain = delta > max_delta ? max_delta/delta : 1.;
+    return {float(prev.vx + gain*dvx), float(prev.vy + gain*dvy), 0};
+}
 
 // 世界系位姿（激光点口径）
 struct NavPose {
@@ -106,7 +139,7 @@ public:
         case Phase::Drive:
             if (dist >= lim_.arrive_m) {
                 w = clampW(lim_.kp_th * ebear);  // 方位实时重算：被打偏自动弯回
-                vx = dist >= lim_.deadzone_m ? clampV(lim_.kp_xy * dist) : 0.0f;
+                vx = dist >= lim_.deadzone_m ? lim_.approachSpeed(dist) : 0.0f;
                 hold_t_ = 0;
             } else {                             // 进到位圈：停轮计时（防路过误判）
                 hold_t_ += dt;
@@ -144,7 +177,6 @@ public:
     const NavLimits& limits() const { return lim_; }
 
 private:
-    float clampV(float v) const { return std::clamp(v, -lim_.v_max, lim_.v_max); }
     float clampW(float w) const { return std::clamp(w, -lim_.w_max, lim_.w_max); }
 
     NavLimits lim_;

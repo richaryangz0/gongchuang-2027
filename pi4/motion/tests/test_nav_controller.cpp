@@ -161,6 +161,55 @@ int main() {
               "Idle 零速零相位");
     }
 
+    // ---- 6. 候选平移曲线，默认参数不变。量纲 m、s，按 20 ms 步长验证。 ----
+    {
+        const auto lim = NavLimits::matchProfile();
+        check(NavLimits{}.approachSpeed(0.1f) == 0.1f && NavLimits{}.brake_delay_s == 0,
+              "默认运动控制保留原始比例");
+        bool bounded = true;
+        for (int mm = 0; mm <= 2000; ++mm) {
+            const float d = mm / 1000.f;
+            const float v = lim.approachSpeed(d);
+            bounded &= v >= 0 && v <= lim.v_max && v <= lim.kp_xy*d &&
+                       v*lim.brake_delay_s + v*v/(2*lim.acc_lin) <= d + 1e-6f;
+        }
+        check(bounded && lim.approachSpeed(.5f) == lim.v_max,
+              "预留延迟后的刹停距离不大于剩余距离，长段可巡航");
+
+        // 目标距 0.85 m。测量滞后两拍，检查实际积分轨迹和每拍命令。
+        NavController nav(lim);
+        nav.setTarget(.85f, 0, 0);
+        NavPose pose{}, history[2]{};
+        BodyVel prev{};
+        bool smooth = true;
+        int tick = 0;
+        for (; tick < 300 && !nav.arrived(); ++tick) {
+            const auto v = nav.update(history[tick%2], kDt);
+            history[tick%2] = pose;
+            smooth &= v.vx >= 0 && v.vx <= lim.v_max &&
+                      std::abs(v.vx-prev.vx) <= lim.acc_lin*kDt+1e-6;
+            simStep(pose, v, kDt);
+            prev = v;
+        }
+        check(smooth && nav.arrived() && prev.vx == 0 && std::abs(pose.x-.85f) < lim.arrive_m,
+              "带 40 ms 测量延迟，限加速度且在 5 mm 内停稳", "t="+std::to_string(tick*kDt));
+
+        // 航向 +90°，地图 (+x,+y) 对应车体 (+x,-y)，两轴共用加速度预算。
+        double dx = .125, dy = .125;
+        prev = {};
+        bool diagonal = true;
+        for (int i = 0; i < 150; ++i) {
+            const auto v = translationStep(lim, prev, dx, dy, M_PI/2, kDt);
+            diagonal &= v.vx >= 0 && v.vy <= 0 && std::hypot(v.vx, v.vy) <= lim.v_max &&
+                        std::hypot(v.vx-prev.vx, v.vy-prev.vy) <= lim.acc_lin*kDt+1e-6;
+            dx += v.vy*kDt;
+            dy -= v.vx*kDt;
+            prev = v;
+        }
+        check(diagonal && std::hypot(dx,dy) < lim.arrive_m && prev.vx == 0 && prev.vy == 0,
+              "斜向出库分量投影、合加速度和到站降速");
+    }
+
     std::printf("\n=== motion_nav: %d 通过 / %d 失败 ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -16,6 +16,10 @@
     grasp    <t> <x_mm> <y_mm> <z_mm> <du_px> <dv_px> <conf>   # 相机系 mm
     turntable <t> <0|1> <cw|ccw|na> <conf>   # 与 PR #38 视觉侧格式一致（已冻结）
                                        # rot: 0=静止 1=转动；dir: na=从未判出方向
+    grasp_ok <t> <0|1> <conf>              # 抓取校验（Issue #62）：抬升窗口内物块
+                                           # 像素面积一致性判定结论。1=抓到 0=没抓到。
+                                           # 流式发送（校验窗口内每帧发），决策层
+                                           # 连续 W 帧一致才采信，单帧不可信。
 
 纪律（与 obs_client 约定一致）：
     * t = 发送端单调秒（time.monotonic），t >= 0
@@ -41,6 +45,9 @@ FIELDS = {
     # turntable 格式已按视觉侧 PR #38 冻结：rot u8(0|1) + dir(cw/ccw/na) + conf。
     # rot=1 时 dir 不得为 na（转动却说不知道方向 = 自相矛盾，视觉侧按坏行处理）。
     "turntable": ("rot", "dir", "conf"),
+    # grasp_ok：抓取校验结论（Issue #62）。ok 整数 0|1；流式发送，单帧不可信，
+    # 决策层连续 W 帧一致才采信。
+    "grasp_ok": ("ok", "conf"),
 }
 
 
@@ -82,7 +89,7 @@ def parse_obs_line(line):
     for name, raw in zip(names, parts[2:]):
         if name in ("text", "what", "station", "dir"):
             fields[name] = raw                       # 文本字段原样保留
-        elif name in ("color", "idx", "id", "rot"):
+        elif name in ("color", "idx", "id", "rot", "ok"):
             # 整数字段：必须是整数，且不能是 1.5 这种伪装整数
             try:
                 iv = int(raw)
@@ -107,6 +114,8 @@ def parse_obs_line(line):
             return None, None, None
         if fields["rot"] == 1 and fields["dir"] == "na":
             return None, None, None
+    if kind == "grasp_ok" and fields["ok"] not in (0, 1):
+        return None, None, None
     return kind, t, fields
 
 
