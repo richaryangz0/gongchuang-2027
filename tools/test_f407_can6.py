@@ -7,6 +7,7 @@ from unittest.mock import patch
 import f407_can6
 import f407_can_load
 import f407_match_frames
+import f407_wheel_bench
 
 
 class DiagnosticPeer:
@@ -128,6 +129,24 @@ class Can6Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(peer.sent, ["LOAD?", "B 1000", "L M 025 05", "L M 050 05"])
         self.assertIn("最高通过档位 25 次/秒", output.getvalue())
+
+    def test_wheel_probe_and_run_are_separate(self):
+        class WheelPeer(DiagnosticPeer):
+            def write(self, command):
+                self.sent.append(command)
+                responses = {
+                    b"WHEEL?\n": b"WHEEL READY 1 20 600\r\n",
+                    b"WHEEL ARM\n": b"WHEEL ARMED\r\n",
+                    b"WHEEL GO\n": b"WHEEL RESULT PASS\r\n",
+                }
+                self.incoming.append(responses[command])
+        with contextlib.redirect_stdout(io.StringIO()):
+            peer = WheelPeer()
+            self.assertEqual(f407_wheel_bench.bench(peer), 0)
+            self.assertEqual(peer.sent, [b"WHEEL?\n"])
+            peer = WheelPeer()
+            self.assertEqual(f407_wheel_bench.bench(peer, run=True), 0)
+            self.assertEqual(peer.sent, [b"WHEEL?\n", b"WHEEL ARM\n", b"WHEEL GO\n"])
 
 
 if __name__ == "__main__":

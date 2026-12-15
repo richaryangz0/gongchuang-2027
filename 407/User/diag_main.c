@@ -857,6 +857,133 @@ int main(void) {
         }
     }
 }
+#elif BOARD_USB_TEST == 7
+#include "usbd_cdc_vcp.h"
+#include "wheel_bench.h"
+
+static void wheel_log(uint8_t phase, int ok, int16_t rpm) {
+    char line[56], *p = line;
+    memcpy(p, "WHEEL STEP ", 11);
+    p = put_u32(p+11, phase);
+    *p++ = ' ';
+    p = put_u32(p, ok ? 1u : 0u);
+    *p++ = ' ';
+    p = put_i32(p, rpm);
+    *p++ = '\r';
+    *p++ = '\n';
+    *p = 0;
+    vcp_tx_str(line);
+}
+
+int main(void) {
+    WheelBench wheel = {0};
+    PD42Transaction tx;
+    int ready, pending = 0, armed = 0, reported = 0;
+    uint32_t armed_at = 0;
+    unsigned length = 0;
+    char line[9];
+    board_init();
+    board_usb_init();
+    ready = board_can_init();
+    pd42_transaction_init(&tx, board_can_bus(), board_micros());
+    diag_line();
+    for (;;) {
+        unsigned i;
+        uint8_t byte;
+        uint32_t now = board_micros();
+        int cancel = !board_usb_configured();
+        board_watchdog_feed();
+        if (board_take_rx_fault()) {
+            length = sizeof(line) + 1u;
+            cancel = 1;
+        }
+        for (i = 0; i < 16u && board_rx_byte(&byte); ++i) {
+            if (byte == '\r' || byte == '\n') {
+                if (length == 6u && !memcmp(line, "WHEEL?", 6)) {
+                    vcp_tx_str(ready && wheel.phase == WHEEL_IDLE ? "WHEEL READY 1 20 600\r\n" :
+                                                                   "WHEEL UNAVAILABLE\r\n");
+                } else if (length == 9u && !memcmp(line, "WHEEL ARM", 9) &&
+                           ready && wheel.phase == WHEEL_IDLE && !cancel) {
+                    armed = 1;
+                    armed_at = now;
+                    vcp_tx_str("WHEEL ARMED\r\n");
+                } else if (length == 8u && !memcmp(line, "WHEEL GO", 8) &&
+                           armed && now-armed_at < 1000000u && wheel.phase == WHEEL_IDLE &&
+                           !cancel) {
+                    armed = 0;
+                    wheel.phase = WHEEL_BASELINE;
+                    wheel.due = now;
+                } else if (length == 1u && line[0] == 'X') {
+                    cancel = 1;
+                }
+                length = 0;
+            } else if (length < sizeof(line)) {
+                line[length++] = (char)byte;
+            } else {
+                length = sizeof(line) + 1u;
+            }
+        }
+        if (cancel)
+            armed = 0;
+        if ((cancel && wheel.phase > WHEEL_IDLE && wheel.phase < WHEEL_STOP) ||
+            (wheel.phase == WHEEL_SAMPLE && now - wheel.spin_start >= WHEEL_BENCH_US)) {
+            if (pending) {
+                pd42_cancel(&tx, now);
+                pd42_transaction_init(&tx, tx.bus, now);
+                tx.completed_us = now;
+                pending = 0;
+            }
+            if (cancel)
+                wheel_bench_abort(&wheel, now);
+            else {
+                wheel.phase = WHEEL_STOP;
+                wheel.due = now;
+            }
+        }
+        if (ready && !pending) {
+            PD42Request request;
+            if (wheel_request(&wheel, &request, now) &&
+                pd42_begin(&tx, 0x1001u, 1u, &request, now)) {
+                pending = 1;
+                if (wheel.phase == WHEEL_SPEED)
+                    wheel.spin_start = now;
+            }
+        }
+        if (pending)
+            pd42_tick(&tx, now);
+        if (ready) {
+            for (i = 0; i < 8u; ++i) {
+                uint32_t id;
+                uint8_t len, data[8];
+                int ext, remote;
+                if (board_can_read(&id, &ext, &remote, data, &len) <= 0)
+                    break;
+                if (pending)
+                    pd42_receive(&tx, id, ext, remote, data, len, board_micros());
+            }
+        }
+        if (pending && (tx.state == PD42_OK || tx.state == PD42_ERROR)) {
+            const int ok = tx.state == PD42_OK;
+            const int16_t rpm = ok && tx.request.bytes[2] == 0x29 ? pd42_reply_rpm(tx.reply) : 0;
+            const uint8_t phase = wheel.phase;
+            now = board_micros();
+            pd42_transaction_init(&tx, tx.bus, now);
+            tx.completed_us = now;
+            pending = 0;
+            wheel_result(&wheel, ok, rpm, now);
+            wheel_log(phase, ok, rpm);
+        }
+        if (!reported && wheel.phase == WHEEL_DONE) {
+            reported = 1;
+            if (wheel.stopped < 2u)
+                vcp_tx_str("WHEEL RESULT STOP_UNCONFIRMED\r\n");
+            else if (wheel.failed || !wheel.observed)
+                vcp_tx_str("WHEEL RESULT STOPPED_NO_PASS\r\n");
+            else
+                vcp_tx_str("WHEEL RESULT PASS\r\n");
+        }
+    }
+}
 #endif /* 测试模式选择 */
 
 #endif /* BOARD_USB_TEST */

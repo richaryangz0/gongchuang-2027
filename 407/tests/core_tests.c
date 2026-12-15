@@ -2,6 +2,7 @@
 #include "axes.h"
 #include "pd42.h"
 #include "pd42_sched.h"
+#include "wheel_bench.h"
 #include "mpu6050.h"
 #include "encoder.h"
 #include "servo.h"
@@ -625,12 +626,53 @@ static void test_pdxx_match(void) {
     ++checks;
 }
 
+static void test_wheel_bench(void) {
+    PD42Request r;
+    WheelBench w = {0};
+    CHECK(!wheel_request(&w, &r, 0));
+    w.phase = WHEEL_BASELINE;
+    CHECK(wheel_request(&w, &r, 0) && r.bytes[1] == 1 && r.bytes[2] == 0x29);
+    wheel_result(&w, 1, 0, 1000);
+    CHECK(wheel_request(&w, &r, 1000) && r.bytes[2] == 0xfa && r.bytes[3] == 1);
+    wheel_result(&w, 1, 0, 2000);
+    CHECK(wheel_request(&w, &r, 2000) && r.bytes[2] == 0x62 && r.bytes[3] == 1);
+    wheel_result(&w, 1, 0, 3000);
+    CHECK(wheel_request(&w, &r, 3000) && r.bytes[2] == 0xfa && r.bytes[3] == 0);
+    wheel_result(&w, 1, 0, 4000);
+    CHECK(wheel_request(&w, &r, 4000) && r.bytes[2] == 0xf1);
+    w.spin_start = 4000;
+    wheel_result(&w, 1, 0, 5000);
+    CHECK(!wheel_request(&w, &r, 104999));
+    CHECK(wheel_request(&w, &r, 105000) && r.bytes[2] == 0x29);
+    wheel_result(&w, 1, 20, 105100);
+    CHECK(w.observed && !w.failed);
+    CHECK(wheel_request(&w, &r, 604000) && r.bytes[2] == 0xfa && r.bytes[3] == 1);
+    wheel_result(&w, 1, 0, 605000);
+    CHECK(w.phase == WHEEL_VERIFY && !wheel_request(&w, &r, 684999));
+    wheel_result(&w, 1, 0, 685000);
+    wheel_result(&w, 1, 0, 765000);
+    CHECK(w.phase == WHEEL_DONE && w.stopped == 2u);
+    CHECK(!wheel_request(&w, &r, 1000000));
+    w = (WheelBench){0};
+    w.phase = WHEEL_SPEED;
+    wheel_bench_abort(&w, 100);
+    CHECK(w.failed && wheel_request(&w, &r, 100) && r.bytes[2] == 0xfa && r.bytes[3] == 1);
+    wheel_result(&w, 0, 0, 30100);
+    CHECK(wheel_request(&w, &r, 30100) && r.bytes[2] == 0xfc);
+    wheel_result(&w, 1, 0, 31000);
+    CHECK(wheel_request(&w, &r, 31000) && r.bytes[2] == 0xfa && r.bytes[3] == 1);
+    wheel_result(&w, 0, 0, 61000);
+    CHECK(w.phase == WHEEL_DONE && !w.stopped);
+    ++checks;
+}
+
 int main(void) {
     test_wire();
     test_safety();
     test_axes();
     test_pd42();
     test_pdxx_match();
+    test_wheel_bench();
     test_pd42_replies();
     test_imu();
     test_encoder();

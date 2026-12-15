@@ -1,23 +1,27 @@
 [CmdletBinding()]
-param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6)
+param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench)
 $ErrorActionPreference = 'Stop'
 $gcRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Uv4Path) { $Uv4Path = 'D:\Keil5\UV4\UV4.exe' }
 if (-not (Test-Path -LiteralPath $Uv4Path)) { throw 'Set GC_KEIL_UV4 or pass -Uv4Path to locate UV4.exe.' }
 $gcProject = Join-Path $gcRoot '407\407_pj.uvprojx'
 $gcBuildName = 'keil-build'
-if ($Can6) {
+if ($Can6 -and $WheelBench) { throw 'Select one diagnostic build.' }
+if ($Can6 -or $WheelBench) {
     $gcConfig = [IO.File]::ReadAllText($gcProject)
     $gcDefine = '<Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>'
     if (-not $gcConfig.Contains($gcDefine)) { throw 'CAN6: expected Target 1 preprocessor options not found.' }
-    $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', ',BOARD_USB_TEST=6,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=0</Define>'))
-    $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', '<OutputName>F407_CAN6</OutputName>')
-    $gcConfig = $gcConfig.Replace('<OutputDirectory>.\Objects\', '<OutputDirectory>.\Objects\CAN6\')
-    $gcConfig = $gcConfig.Replace('<ListingPath>.\Listings\', '<ListingPath>.\Listings\CAN6\')
-    $gcProject = Join-Path $gcRoot '407\F407_CAN6_local.uvprojx'
+    $gcTest = if ($WheelBench) { '7' } else { '6' }
+    $gcOutput = if ($WheelBench) { 'CAN1wheel' } else { 'CAN6' }
+    $gcFlags = ",BOARD_USB_TEST=$gcTest,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=0"
+    $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', "$gcFlags</Define>"))
+    $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', "<OutputName>F407_$gcOutput</OutputName>")
+    $gcConfig = $gcConfig.Replace('<OutputDirectory>.\Objects\', "<OutputDirectory>.\Objects\$gcOutput\")
+    $gcConfig = $gcConfig.Replace('<ListingPath>.\Listings\', "<ListingPath>.\Listings\$gcOutput\")
+    $gcProject = Join-Path $gcRoot "407\F407_${gcOutput}_local.uvprojx"
     [IO.File]::WriteAllText($gcProject, $gcConfig)
-    New-Item -ItemType Directory -Force -Path (Join-Path $gcRoot '407\Objects\CAN6'), (Join-Path $gcRoot '407\Listings\CAN6') | Out-Null
-    $gcBuildName = 'keil-build-can6'
+    New-Item -ItemType Directory -Force -Path (Join-Path $gcRoot "407\Objects\$gcOutput"), (Join-Path $gcRoot "407\Listings\$gcOutput") | Out-Null
+    $gcBuildName = "keil-build-$gcOutput"
 }
 if ($OpenProject) {
     Start-Process -FilePath $Uv4Path -ArgumentList ('"' + $gcProject + '"')
