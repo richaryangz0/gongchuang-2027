@@ -7,6 +7,7 @@ add_library(f407_core
   ../Core/wire.c
   ../Core/safety.c
   ../Core/axes.c
+  ../Core/drive.c
   ../Core/pd42.c
   ../Core/pd42_sched.c
   ../Core/wheel_group.c

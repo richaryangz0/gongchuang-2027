@@ -7,8 +7,8 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 typedef struct {
-    uint8_t packet[18], used, waiting, fail_node;
-    unsigned modes, enables, disables, speeds, aborts;
+    uint8_t packet[18], used, waiting, fail_node, moving_node;
+    unsigned modes, enables, disables, speeds, aborts, brakes, reject_disable;
     uint32_t rpm_bits[4];
 } BusFixture;
 
@@ -38,7 +38,7 @@ static void abort_tx(void *ctx, int mailbox) {
 }
 
 static void pump(WheelGroup *g, Safety *s, BusFixture *b, uint32_t now) {
-    uint8_t ack[7] = {0xc5};
+    uint8_t ack[8] = {0xc5};
     unsigned i, len = 6;
     wheel_group_tick(g, s, now);
     if (g->tx.state != PD42_ACK)
@@ -48,6 +48,11 @@ static void pump(WheelGroup *g, Safety *s, BusFixture *b, uint32_t now) {
     ack[2] = b->packet[2];
     ack[3] = ack[1] == b->fail_node && ack[2] == 0xf1 ? 0xe6 : 1;
     switch (ack[2]) {
+    case 0xfc: ++b->brakes; break;
+    case 0x29:
+        len = 8;
+        ack[5] = ack[1] == b->moving_node ? 1u : 0u;
+        break;
     case 0xf1: {
         uint32_t bits = 0;
         ++b->speeds;
@@ -60,7 +65,11 @@ static void pump(WheelGroup *g, Safety *s, BusFixture *b, uint32_t now) {
     case 0xfa:
         len = 7;
         ack[4] = b->packet[3];
-        if (ack[4]) ++b->disables;
+        if (ack[4]) {
+            ++b->disables;
+            if (ack[1] == b->reject_disable)
+                ack[3] = 0xe6;
+        }
         else ++b->enables;
         break;
     default: CHECK(0);
@@ -132,9 +141,11 @@ static void run_group(int fail_node) {
     } else {
         CHECK(fixture.speeds == 2);
     }
-    CHECK(g.latched && g.enabled == 0 && g.stop_failed == 0 && fixture.disables == 4);
+    CHECK(g.latched && g.enabled == 0 && g.stop_failed == 0 && fixture.disables == 8);
     /* 即使上游新建并武装会话，故障调度器仍无输出。 */
-    i = 230000;
+    for (; i < 500000; i += 250)
+        pump(&g, &s, &fixture, i);
+    CHECK(g.stop_pass == 3 && !g.stop_failed);
     safety_tick(&s, i);
     ctl(&s, CONTROL_CLEAR, 0, i);
     ctl(&s, CONTROL_HELLO, 0, i+1000);
@@ -145,7 +156,67 @@ static void run_group(int fail_node) {
     CHECK(!fixture.waiting && !g.pending && g.latched);
 }
 
+static void run_limits(void) {
+    Safety s;
+    unsigned fault;
+    for (fault = 0; fault < 4; ++fault) {
+        safety_init(&s, 24);
+        ctl(&s, CONTROL_HELLO, 0, 1000);
+        wheel_cmd(&s, 1, 2000, 0);
+        ctl(&s, CONTROL_ARM, s.token, 3000);
+        s.wheel[0] = -CHASSIS_MAX_STEPS_S;
+        s.wheel[3] = CHASSIS_MAX_STEPS_S;
+        chassis_check(&s, 1, 1);
+        CHECK(s.state == SAFE_ARMED);
+        if (fault == 0) --s.wheel[0];
+        if (fault == 1) ++s.wheel[3];
+        chassis_check(&s, fault != 2, fault != 3);
+        CHECK(s.state == SAFE_FAULT && s.faults == FAULT_PLATFORM && !s.token);
+        CHECK(!s.wheel[0] && !s.wheel[3]);
+    }
+}
+
+static void run_not_stationary(int startup, int reject) {
+    WheelGroup g;
+    Safety s;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    WheelWiring wiring = {{1,2,3,4}, {1,1,1,1}};
+    unsigned i;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    safety_init(&s, 24);
+    ctl(&s, CONTROL_HELLO, 0, 1000);
+    wheel_cmd(&s, 1, 2000, 0);
+    ctl(&s, CONTROL_ARM, s.token, 3000);
+    wheel_cmd(&s, 2, 4000, 1);
+    fixture.moving_node = startup ? 3 : 0;
+    for (i = 4000; i < 95000; i += 250)
+        pump(&g, &s, &fixture, i);
+    if (startup) {
+        CHECK(g.can_failed && !fixture.enables && !fixture.speeds);
+        fixture.moving_node = 0;
+    } else {
+        CHECK(fixture.speeds >= 4);
+        ctl(&s, CONTROL_DISARM, 0, i);
+        if (reject) fixture.reject_disable = 3;
+        else fixture.moving_node = 3;
+    }
+    for (; i < 400000; i += 250) {
+        pump(&g, &s, &fixture, i);
+        wheel_group_service(&g, &s, i);
+    }
+    CHECK(g.stop_pass == 3 && g.latched && !wheel_group_ready(&g, &s));
+    CHECK(g.stop_failed == (startup ? 0 : 4));
+    CHECK(fixture.brakes == (startup ? 0u : 1u));
+    if (!startup) CHECK(fixture.disables == 9);
+    CHECK(s.state == SAFE_FAULT && s.faults == FAULT_CAN);
+}
+
 int main(void) {
+    run_limits();
+    run_not_stationary(0, 0);
+    run_not_stationary(0, 1);
+    run_not_stationary(1, 0);
     run_group(0);
     run_group(2);
     puts("PASS: grouped SESSION_CMD, four PD42 setpoints and latched stop");
