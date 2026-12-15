@@ -4,6 +4,9 @@ import argparse
 import json
 import math
 import os
+import random
+import sys
+from datetime import datetime
 from pathlib import Path
 import socket
 import subprocess
@@ -19,10 +22,13 @@ from mechanism import AXES, JointDemo
 from rig import forward
 from sim_main import make_sim
 from session_log import PairIndex
+from match_world import World, validate_scene
 from match_clock import timer_text, LIMIT_S
 
 ROOT = Path(__file__).resolve().parents[2]
 CAMERA_LABEL_PX = 24
+# pythonw 从快捷方式启动时，构建和运行 WSL 子进程不另弹控制台。
+PROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.stdout is None else 0
 NAMES = {"gimbal_deg": "云台", "lift_mm": "升降", "extend_mm": "伸缩",
          "jaw_deg": "夹爪", "tray_deg": "后盘"}
 COLORS = {
@@ -54,7 +60,8 @@ def load_rig(path):
 
 def transforms(snap):
     positions = {k: v["position"] for k, v in snap["joints"].items()}
-    return forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], positions)
+    return forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], positions,
+                   snap.get("tray_zero_deg", 0.))
 
 
 def material(shader):
@@ -211,7 +218,7 @@ class Scene:
         f = 4*np.arange(len(delta))[:, None]+[0, 1, 2, 2, 1, 3]
         mesh = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(v.reshape(-1, 3)),
                                          o3d.utility.Vector3iVector(f.reshape(-1, 3)))
-        mesh.paint_uniform_color((.01, .52, .36))
+        mesh.paint_uniform_color((.01, .52, .36)).compute_vertex_normals()
         self.scene.add_geometry("track", mesh, material("defaultUnlit"))
 
 
@@ -239,16 +246,43 @@ class UdpState:
             return self.latest
 
 
-def drive_command(port, zone, match=False, speed=1.):
+def layout_colors(task, order):
+    validate_scene(task, order)
+    return "+".join("".join(batch[int(k)-1] for k in row)
+                    for batch, row in zip(task.split("+")[::2], order.split("+")))
+
+
+def layout_order(task, colors):
+    validate_scene(task, "123+123")
+    groups = colors.split("+")
+    if len(groups) != 2:
+        raise ValueError("请填写两批颜色，例如 461+164")
+    rows = []
+    for batch, row in zip(task.split("+")[::2], groups):
+        if sorted(row) != sorted(batch):
+            raise ValueError("摆盘必须与各批的三种颜色一致")
+        rows.append("".join(str(batch.index(k)+1) for k in row))
+    return "+".join(rows)
+
+
+def random_scene(rng):
+    def shuffle(chars):
+        return "".join(rng.sample(chars, 3))
+
+    first = shuffle("123456")
+    task = "+".join((first, shuffle("123"), shuffle(first), shuffle("123")))
+    return task, shuffle(first)+"+"+shuffle(first), rng.randrange(2)
+
+
+def drive_command(port, zone, match=False):
     prefix = (["wsl.exe", "-d", "Ubuntu-24.04", "--cd", str(ROOT), "--exec"]
               if os.name == "nt" else [])
     subprocess.run(prefix + ["cmake", "-S", "pi4/motion", "-B", "pi4/motion/build",
-                             "-DCMAKE_BUILD_TYPE=Release"], cwd=ROOT, check=True)
+                             "-DCMAKE_BUILD_TYPE=Release"], cwd=ROOT, check=True, creationflags=PROCESS_FLAGS)
     subprocess.run(prefix + ["cmake", "--build", "pi4/motion/build", "--target",
-                             "sim_nav_v2", "--parallel", "2"], cwd=ROOT, check=True)
+                             "sim_nav_v2", "--parallel", "2"], cwd=ROOT, check=True, creationflags=PROCESS_FLAGS)
     if match:
-        return prefix + ["python3", "pi4/sim/match_main.py", "--zone", str(zone),
-                         "--viewer-port", str(port), "--axis-rate", str(speed)]
+        return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port)]
     return prefix + ["python3", "pi4/sim/sim_main.py", "--demo", "--zone", str(zone),
                      "--viewer-port", str(port), "--seconds", "60"]
 
@@ -292,12 +326,13 @@ class Inspector:
         self.live = args.tcp or self.starts_process or bool(self.record)
         self.rx = self.command = self.proc = self.error = None
         self.finished = False
+        self.recording = None
         self.snap = self.sim.snapshot()
         title = "Gongchuang 2027  /  1005"
         if self.record:
             title += f"  /  Replay  /  {args.replay.name}"
         if args.match:
-            title += f"  /  Dual Camera  /  Zone {self.zone}  /  Axes {args.speed:g}x"
+            title += "  /  Live match"
         self.window = gui.Application.instance.create_window(title, 1380, 900)
         self.model = Scene(self.window, self.snap)
         self.window.add_child(self.model.widget)
@@ -314,6 +349,8 @@ class Inspector:
         self.last = time.monotonic()
         if self.record:
             self.seek(self.record.at(args.at))
+        if args.match:
+            self.preview_scene()
 
     def layout(self, ctx):
         rect = self.window.content_rect
@@ -371,6 +408,11 @@ class Inspector:
                      if key in self.record.chapters]
             if jumps:
                 buttons(jumps)
+            attempts = [(label, lambda key=key: self.jump(key))
+                        for label, key in (("验抓", "抬升校验"), ("追盘", "追踪下一位"),
+                                           ("首次失败", "首次失败")) if key in self.record.chapters]
+            if attempts:
+                buttons(attempts)
             self.timeline = gui.Slider(gui.Slider.INT)
             self.timeline.set_limits(0, max(1, len(self.record.stamps)-1))
             self.timeline.set_on_value_changed(lambda v: self.seek(int(v)))
@@ -378,10 +420,7 @@ class Inspector:
             self.progress = gui.Label("")
             self.panel.add_child(self.progress)
         if self.args.match:
-            self.again = gui.Button("再跑一场")
-            self.again.enabled = False
-            self.again.set_on_clicked(self.restart)
-            self.panel.add_child(self.again)
+            self.setup_match()
         self.panel.add_child(gui.Label("左键旋转   右键平移   滚轮缩放"))
         self.pose = gui.Label("")
         self.panel.add_child(self.pose)
@@ -418,9 +457,160 @@ class Inspector:
         self.wheels = gui.Label("")
         self.panel.add_child(self.wheels)
 
+    def setup_match(self):
+        self.controls = []
+        self.setup = gui.Vert(.28*self.window.theme.font_size)
+        self.panel.add_child(self.setup)
+
+        def edit(label, value):
+            self.setup.add_child(gui.Label(label))
+            box = gui.TextEdit()
+            box.text_value = value
+            self.controls.append(box)
+            self.setup.add_child(box)
+            return box
+
+        def choice(items, index):
+            box = gui.Combobox()
+            for item in items:
+                box.add_item(item)
+            box.selected_index = index
+            row.add_child(box)
+            self.controls.append(box)
+            return box
+
+        self.code_box = edit("二维码任务码", self.args.task_code)
+        self.layout_box = edit("原料颜色   近 · 左远 · 右远   两批用 + 分开",
+                               layout_colors(self.args.task_code, self.args.raw_order))
+        row = gui.Horiz(5)
+        self.zone_box = choice(("一区", "二区"), self.zone-1)
+        self.turn_box = choice(("逆时针", "顺时针"), int(self.args.clockwise))
+        self.speeds = sorted({1., 2., 4., self.args.speed})
+        self.speed_box = choice([f"机构 {v:g}x" for v in self.speeds], self.speeds.index(self.args.speed))
+        self.setup.add_child(row)
+        row = gui.Horiz(4)
+        self.fail_box = gui.Checkbox("首抓置空")
+        self.fail_box.checked = self.args.fail_first_pick
+        self.controls.append(self.fail_box)
+        row.add_child(self.fail_box)
+        for text, callback in (("随机", self.randomize), ("开始比赛", self.restart),
+                               ("回看", self.reopen)):
+            btn = gui.Button(text)
+            btn.horizontal_padding_em = .32
+            btn.set_on_clicked(callback)
+            row.add_child(btn)
+            if text == "开始比赛":
+                self.again = btn
+            elif text == "回看":
+                self.review_button = btn
+                btn.enabled = False
+            else:
+                self.controls.append(btn)
+        self.setup.add_child(row)
+        self.hint = gui.Label("开赛后自动录制双摄、位姿和决策")
+        self.hint.text_color = gui.Color(.94, .73, .34)
+        self.panel.add_child(self.hint)
+        self.history = gui.Combobox()
+        self.restore = gui.Button("复用设置")
+        self.restore.horizontal_padding_em = .3
+        self.restore.set_on_clicked(self.restore_settings)
+        row = gui.Horiz(4)
+        row.add_child(self.history)
+        row.add_child(self.restore)
+        self.setup.add_child(row)
+        self.unlocked(True)
+        self.zone_box.set_on_selection_changed(lambda *_: self.preview_scene())
+        self.layout_box.set_on_value_changed(lambda _: self.preview_scene())
+        self.code_box.set_on_value_changed(lambda _: self.preview_scene())
+
+    def clear_trace(self):
+        self.model.track.clear()
+        if self.model.scene.has_geometry("track"):
+            self.model.scene.remove_geometry("track")
+
+    def preview_scene(self):
+        if self.command and not self.finished:
+            return
+        task = self.code_box.text_value.strip()
+        try:
+            order = layout_order(task, self.layout_box.text_value.strip())
+        except ValueError as exc:
+            self.hint.text = str(exc)
+            return
+        self.zone = self.zone_box.selected_index+1
+        self.sim = make_sim(self.zone)
+        world = World(self.sim, task=task, order=order)
+        self.snap = dict(self.sim.snapshot(), task_code=task, blocks=world.blocks(0.))
+        self.clear_trace()
+        self.model.update(self.snap, False)
+        self.refresh(self.snap)
+        self.mode.text = f"1005   /   赛前设置   /   启停区 {self.zone}"
+        self.hint.text = "已预览首批摆盘 · 开赛自动录制"
+        self.match_status.text = self.timer.text = ""
+        self.window.set_needs_layout()
+
+    def randomize(self):
+        task, colors, turn = random_scene(random)
+        self.code_box.text_value = task
+        self.layout_box.text_value = colors
+        self.turn_box.selected_index = turn
+        self.preview_scene()
+
+    def reopen(self):
+        if self.recordings:
+            path = self.recordings[self.history.selected_index]
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                              "--replay", str(path)], cwd=ROOT)
+
+    def restore_settings(self):
+        if not self.recordings:
+            return
+        path = self.recordings[self.history.selected_index]
+        data = json.loads((path/"session.json").read_text(encoding="utf-8"))
+        self.code_box.text_value = data["task_code"]
+        self.layout_box.text_value = layout_colors(data["task_code"], data["raw_order"])
+        self.zone_box.selected_index = data["zone"]-1
+        self.turn_box.selected_index = int(data["clockwise"])
+        self.fail_box.checked = data["fail_first_pick"]
+        speed = data["axis_rate"]
+        if speed not in self.speeds:
+            self.speeds.append(speed)
+            self.speed_box.add_item(f"机构 {speed:g}x")
+        self.speed_box.selected_index = self.speeds.index(speed)
+        self.preview_scene()
+
+    def unlocked(self, enabled):
+        for control in self.controls:
+            control.enabled = enabled
+        self.again.enabled = self.setup.visible = enabled
+        if enabled:
+            self.history.clear_items()
+            self.recordings = []
+            for manifest in sorted((ROOT/".local"/"runs").glob("*/manifest.json"), reverse=True):
+                path = manifest.parent
+                try:
+                    if not (path/"cameras.bin").stat().st_size:
+                        continue
+                    data = json.loads((path/"session.json").read_text(encoding="utf-8"))
+                    layout_colors(data["task_code"], data["raw_order"])
+                    turn = "顺" if data["clockwise"] else "逆"
+                    label = (f"{path.name[4:8]} {path.name[9:15]}  {turn} "
+                             f"{data['task_code'][:3]}  {data['axis_rate']:g}x")
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                self.recordings.append(path)
+                self.history.add_item(label)
+            if not self.recordings:
+                self.history.add_item("暂无比赛录像")
+            self.history.selected_index = (self.recordings.index(self.recording)
+                                           if self.recording in self.recordings else 0)
+        active = enabled and bool(self.recordings)
+        self.history.enabled = self.restore.enabled = self.review_button.enabled = active
+
     def jump(self, key):
         self.seek(self.record.chapters[key])
-        self.model.view({"原地转向": "pods", "夹爪闭合": "tool"}.get(key, "robot"))
+        self.model.view({"原地转向": "pods", "夹爪闭合": "tool", "抬升校验": "tool",
+                         "首次失败": "tool"}.get(key, "robot"))
 
     def toggle_play(self):
         if not self.playing and self.index == len(self.record.stamps)-1:
@@ -482,14 +672,37 @@ class Inspector:
         self.feed.update_image(o3d.geometry.Image(rgb))
 
     def restart(self):
-        if not self.finished or not self.proc or self.proc.poll() is None:
+        if self.command and not self.finished:
             return
-        self.again.enabled = False
+        task = self.code_box.text_value.strip()
+        try:
+            order = layout_order(task, self.layout_box.text_value.strip())
+        except ValueError as exc:
+            self.hint.text = str(exc)
+            self.window.set_needs_layout()
+            return
+        self.zone = 1 + self.zone_box.selected_index
+        self.args.speed = self.speeds[self.speed_box.selected_index]
+        self.recording = ROOT / ".local" / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        self.command = self.runner + ["--zone", str(self.zone), "--axis-rate", str(self.args.speed),
+                                      "--task-code", task, "--raw-order", order,
+                                      "--record-dir", self.recording.relative_to(ROOT).as_posix()]
+        if self.turn_box.selected_index:
+            self.command.append("--clockwise")
+        if self.fail_box.checked:
+            self.command.append("--fail-first-pick")
+        self.unlocked(False)
+        turn = "顺时针" if self.turn_box.selected_index else "逆时针"
+        self.hint.text = f"录制中   {turn}   机构 {self.args.speed:g}x"
+        self.rx.poll()
+        self.sim = make_sim(self.zone)
         self.finished = False
         self.error = self.proc = self.rx.latest = self.rx.images = None
         self.frames = 0
-        self.model.track.clear()
+        self.clear_trace()
         self.model.view("field")
+        self.feed.update_image(o3d.geometry.Image(np.zeros(
+            ((self.height+CAMERA_LABEL_PX)*2, self.width, 3), dtype=np.uint8)))
         self.mode.text_color = gui.Color(.28, .82, .78)
         self.match_status.text = self.timer.text = ""
         self.snap = self.sim.snapshot()
@@ -514,6 +727,8 @@ class Inspector:
             title = "闭环结束" if self.finished else ("正在接收" if self.rx and self.rx.latest else "等待反馈")
         else:
             title = "联动演示" if self.demo else "手动检查"
+        if self.args.match and not self.command:
+            title = "赛前设置"
         source = "UDP" if self.args.tcp else (f"启停区 {self.zone}" if self.zone else "场心")
         if self.record:
             title = "回放中" if self.playing else "已暂停"
@@ -548,6 +763,13 @@ class Inspector:
             names = {"home": "启停区", "moving": "转场", "qr": "读码",
                      "raw": "原料区", "rough": "粗加工区", "temp": "暂存区"}
             text = names[snap["station"]] + "   " + snap.get("stage", "")
+            if snap.get("pick"):
+                pick = snap["pick"]
+                side = ("近", "右远", "左远")[pick["position"]]
+                direction = {1: "逆时针", -1: "顺时针", 0: "方向待定"}[pick["direction"]]
+                text += f"\n{direction}  色 {pick['color']}  {side}  换位 {pick['searches']}"
+                if pick.get("failure"):
+                    text += "\n" + pick["failure"] + "   保留目标"
             if snap.get("display"):
                 code, picked, placed = snap["display"]
                 text += f"\n{code}   抓 {picked}  放 {placed}"
@@ -579,15 +801,19 @@ class Inspector:
                         self.playing = False
                 return self.seek(self.record.at(self.elapsed), manual=False)
             if self.live:
+                if self.args.match and not self.command:
+                    return False
                 if self.command and not self.proc:
-                    self.proc = subprocess.Popen(self.command, cwd=ROOT)
+                    self.proc = subprocess.Popen(self.command, cwd=ROOT, creationflags=PROCESS_FLAGS)
                 snap = self.rx.poll()
                 if self.proc and self.proc.poll() is not None:
                     if self.proc.returncode or not snap or (self.args.match and not self.frames):
                         raise RuntimeError("闭环失败或没有收到 UDP 状态，请检查终端日志")
                     self.finished = True
                     if self.args.match:
-                        self.again.enabled = True
+                        self.unlocked(True)
+                        limit = "超时" if snap["elapsed_s"] > LIMIT_S else "限时内"
+                        self.hint.text = f"流程完成 · {limit}   可回看或重新开赛"
             else:
                 (self.demo or self.plant).tick(dt*self.args.speed)
                 snap = self.sim.snapshot()
@@ -603,7 +829,8 @@ class Inspector:
             self.error = exc
             self.finished = True
             if self.args.match:
-                self.again.enabled = True
+                self.unlocked(True)
+                self.hint.text = "流程中断   可检查录制或重新开赛"
             self.mode.text = "闭环中止，请检查终端日志"
             self.mode.text_color = gui.Color(1., .36, .26)
             print(exc, flush=True)
@@ -617,10 +844,13 @@ class Inspector:
                 port = self.rx.sock.getsockname()[1]
                 print(f"[viewer] UDP 127.0.0.1:{port}", flush=True)
                 if self.starts_process:
-                    self.command = drive_command(port, self.zone, self.args.match, self.args.speed)
+                    cmd = drive_command(port, self.zone, self.args.match)
                     if self.args.match:
-                        self.command.extend(["--task-code", self.args.task_code,
-                                             "--raw-order", self.args.raw_order])
+                        self.runner = cmd
+                        if self.args.autostart:
+                            self.restart()
+                    else:
+                        self.command = cmd
             gui.Application.instance.run()
             if self.error:
                 raise self.error
@@ -640,7 +870,8 @@ def init_gui():
         if Path(file).exists():
             font = gui.FontDescription()
             chars = {ord(c) for source in [Path(__file__), ROOT / "pi4/motion/handling.py",
-                                          ROOT / "pi4/sim/match_main.py", ROOT / "pi4/sim/match_clock.py"]
+                                          ROOT / "pi4/sim/match_main.py", ROOT / "pi4/sim/match_clock.py",
+                                          ROOT / "pi4/sim/match_world.py"]
                      for c in source.read_text(encoding="utf-8") if ord(c)>127}
             font.add_typeface_for_code_points(file, sorted(chars))
             app.set_font(app.DEFAULT_FONT_ID, font)
@@ -656,6 +887,9 @@ def main():
     mode.add_argument("--match", action="store_true", help="启动整场软件冒烟")
     mode.add_argument("--replay", type=Path, help="本机浏览整场记录，支持拖动进度和逐帧检查")
     mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
+    ap.add_argument("--clockwise", action="store_true", help="原料盘顺时针")
+    ap.add_argument("--fail-first-pick", action="store_true", help="模拟首次空抓")
+    ap.add_argument("--autostart", action="store_true", help="跳过赛前设置")
     ap.add_argument("--task-code", default=G.TASK, help="整场任务码")
     ap.add_argument("--raw-order", default="123+123", help="整场两批原料摆放次序")
     ap.add_argument("--at", type=float, default=0., help="回放起始秒数")
@@ -666,6 +900,8 @@ def main():
     args = ap.parse_args()
     if not all(math.isfinite(v) and v > 0 for v in (args.hz, args.speed)):
         ap.error("hz 与 speed 必须为正数")
+    if args.match and args.speed > 10:
+        ap.error("机构倍率不能超过 10")
     if not math.isfinite(args.at) or args.at < 0 or (args.at and not args.replay):
         ap.error("--at 需要回放模式和非负起始秒数")
     if not G.RIG_PATH.is_file():

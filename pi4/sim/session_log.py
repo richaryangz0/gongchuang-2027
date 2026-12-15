@@ -178,8 +178,10 @@ class PairIndex:
                 scene = json.loads(f.read(meta_len)).get("scene", {})
                 stage, pose = scene.get("stage"), scene.get("pose")
                 index = len(self.stamps)-1
-                if stage in ("远程读码", "夹爪闭合", "后盘换位"):
+                if stage in ("远程读码", "夹爪闭合", "后盘换位", "抬升校验", "追踪下一位"):
                     self.chapters.setdefault(stage, index)
+                if scene.get("pick", {}).get("failure"):
+                    self.chapters.setdefault("首次失败", self.at(max(0., stamp-self.stamps[0]-1.5)))
                 if (pose and last_pose and math.dist(pose[:2], last_pose[:2]) < 1. and
                         abs(math.remainder(pose[2]-last_pose[2], 360.)) > 15.*(stamp-prev)):
                     self.chapters.setdefault("原地转向", index-1)

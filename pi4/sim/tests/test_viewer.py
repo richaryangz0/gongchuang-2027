@@ -27,6 +27,20 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
+    def test_editor_round_trip(self):
+        import random
+        from viewer import layout_colors, layout_order, random_scene
+        rng = random.Random(14)
+        turns = set()
+        for _ in range(100):
+            task, colors, turn = random_scene(rng)
+            self.assertEqual(layout_colors(task, layout_order(task, colors)), colors)
+            turns.add(turn)
+        self.assertEqual(turns, {0, 1})
+        self.assertEqual(layout_order("516+231+615+321", "651+156"), "312+231")
+        with self.assertRaises(ValueError):
+            layout_order("516+231+615+321", "511+156")
+
     def test_preview_udp_and_image_widget(self):
         import cv2
         import viewer
