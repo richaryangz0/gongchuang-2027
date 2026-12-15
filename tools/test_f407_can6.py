@@ -90,7 +90,8 @@ class Can6Tests(unittest.TestCase):
         wheel = f407_match_frames.expected_preview(1, "E")
         arm = f407_match_frames.expected_preview(5, "S")
         self.assertEqual([x[2][2] for x in wheel], [0x62, 0xf1, 0xfa, 0xfa, 0xfc])
-        self.assertEqual([x[2][2] for x in arm], [0x62, 0xf2, 0x91, 0x92, 0x93, 0xfa, 0xfa, 0xfc])
+        self.assertEqual([x[2][2] for x in arm],
+                         [0x62, 0xf1, 0x62, 0xf2, 0x91, 0x92, 0x93, 0xfa, 0xfa, 0xfc])
         self.assertEqual(wheel[0][:2], ("E", 0x1001))
         self.assertEqual(arm[0][:2], ("S", 0x005))
 

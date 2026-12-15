@@ -29,6 +29,8 @@ def expected_preview(address, mode):
         can_id = 0x1000 | address
     else:
         payloads = [
+            b"\x62\x01",
+            b"\xf1\x00\x64" + struct.pack(">f", 60.),
             b"\x62\x00",
             b"\xf2\x00\x64" + struct.pack(">HI", 60, 51200),
             b"\x91\x02\x00" + struct.pack(">IH", 10, 0),

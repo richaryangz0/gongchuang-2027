@@ -558,6 +558,8 @@ static void can_preview_motor(char format, uint8_t address) {
         if (pd42_speed_mode(&r, address)) can_preview(format, &r);
         if (pd42_speed(&r, address, 60.0f, 100)) can_preview(format, &r);
     } else {
+        if (pd42_speed_mode(&r, address)) can_preview(format, &r);
+        if (pd42_speed(&r, address, 60.0f, 100)) can_preview(format, &r);
         if (pdxx_position_mode(&r, address)) can_preview(format, &r);
         if (pdxx_position(&r, address, 0, 100, 60, 51200)) can_preview(format, &r);
         if (pdxx_home_config(&r, address, 2, 0, 10)) can_preview(format, &r);
