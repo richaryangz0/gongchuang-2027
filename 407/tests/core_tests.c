@@ -258,6 +258,23 @@ static void test_pd42(void) {
     PD42Bus b = {&fake, send_can, poll_can, abort_can};
     uint8_t ack[] = {0xc5, 1, 0xf1, 1, 0xb8, 0x5c};
     uint32_t p, i, d;
+    int16_t rpm = 99;
+    uint8_t reading[] = {0xc5, 1, 0x29, 1, 0xff, 0xe1, 0xd1, 0x5c};
+    CHECK(pd42_read_rpm(&r, 1));
+    CHECK(r.len == 5u && !memcmp(r.bytes, "\xC5\x01\x29\xEF\x5C", r.len));
+    CHECK(!pd42_probe_rpm_reply(reading, 7, 1, &rpm) && rpm == 99);
+    CHECK(!pd42_probe_rpm_reply(reading, 8, 2, &rpm) && rpm == 99);
+    CHECK(!pd42_probe_rpm_reply(reading, 8, 1, &rpm) && rpm == 99);
+    reading[6] = 0xd0u;
+    CHECK(pd42_probe_rpm_reply(reading, 8, 1, &rpm) == 1 && rpm == -31);
+    CHECK(!pd42_probe_rpm_reply(reading, 8, 2, &rpm) && rpm == -31);
+    {
+        uint8_t positive[] = {0xc5, 1, 0x29, 1, 0, 0x1f, 0x0f, 0x5c};
+        CHECK(pd42_probe_rpm_reply(positive, 8, 1, &rpm) == 1 && rpm == 31);
+        --positive[3];
+        --positive[6];
+        CHECK(pd42_probe_rpm_reply(positive, 8, 1, &rpm) == -1 && rpm == 31);
+    }
     const uint8_t speed[] = {0xc5, 1, 0xf1, 0, 100, 0x44, 0x16, 0, 0, 0x75, 0x5c};
     const uint8_t pid[] = {0xc5, 1, 0x26, 1, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 0, 0xf4, 0x5c};
     CHECK(pd42_speed(&r, 1, 600, 100));

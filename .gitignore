@@ -13,6 +13,7 @@ build-ci/
 bin/
 obj/
 Objects/
+407/F407_CAN6_local.uv*
 Listings/
 Debug/
 Release/

@@ -47,6 +47,8 @@ int pd42_brake(PD42Request *r, uint8_t address);       /* 刹车 */
 /* ---- 解析回帧 ---- */
 int pd42_reply_pid(const uint8_t reply[18], uint32_t *p, uint32_t *i, uint32_t *d); /* 解析 PID 回帧 */
 int16_t pd42_reply_rpm(const uint8_t reply[8]);        /* 解析转速回帧 */
+/* 诊断口读 RPM 回包。1=成功，-1=驱动器拒绝，0=地址/格式/校验不匹配。 */
+int pd42_probe_rpm_reply(const uint8_t *p, uint8_t n, uint8_t address, int16_t *rpm);
 /* ---- 单笔 CAN 事务状态机 ---- */
 void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now); /* 初始化（重置状态） */
 int pd42_begin(PD42Transaction *t, uint32_t tx_id, uint32_t rx_id, const PD42Request *r,

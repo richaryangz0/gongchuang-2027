@@ -69,6 +69,15 @@ int pd42_reply_pid(const uint8_t r[18], uint32_t *p, uint32_t *i, uint32_t *d) {
 int16_t pd42_reply_rpm(const uint8_t r[8]) {
     return (int16_t)((uint16_t)((uint16_t)r[4] << 8) | r[5]);
 }
+int pd42_probe_rpm_reply(const uint8_t *p, uint8_t n, uint8_t address, int16_t *rpm) {
+    if (n != 8u || p[0] != 0xc5 || p[1] != address || p[2] != 0x29 ||
+        p[7] != 0x5c || sum(p, 6u) != p[6])
+        return 0;
+    if (p[3] != 1u)
+        return -1;
+    *rpm = pd42_reply_rpm(p);
+    return 1;
+}
 void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now) {
     memset(t, 0, sizeof(*t));
     t->bus = bus;

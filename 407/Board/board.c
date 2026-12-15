@@ -66,6 +66,7 @@ static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first
     GPIO_PinAFConfig(port, first, af);
     GPIO_PinAFConfig(port, last, af);
 }
+#if BOARD_ENC_ENABLE
 /* ---- 编码器接口模式：TI1 与 TI2 双沿都计数 = A/B 正交四倍频 ----
  * 滤波 3 档（84MHz 采样窗内数拍），对 2MHz 上限的编码器信号余量充足，
  * 可滤掉长线引入的窄毛刺；同时不会吃掉 11.2kHz@0.5m/s 的正常边沿。 */
@@ -89,6 +90,7 @@ static void encoder_timer(TIM_TypeDef *tim, uint32_t period) {
     TIM_SetCounter(tim, 0);
     TIM_Cmd(tim, ENABLE);
 }
+#endif
 void board_encoder_init(void) {
 #if BOARD_ENC_ENABLE
     GPIO_InitTypeDef g;
@@ -633,19 +635,36 @@ MPU6050Bus board_imu_bus(void) {
     b.write = imu_write;
     return b;
 }
-static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
+static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n) {
     CanTxMsg m;
     uint8_t mb;
-    (void)ctx;
     memset(&m, 0, sizeof(m));
-    m.ExtId = id;
-    m.IDE = CAN_Id_Extended;
+    if (extended) {
+        m.ExtId = id;
+        m.IDE = CAN_Id_Extended;
+    } else {
+        m.StdId = id;
+        m.IDE = CAN_Id_Standard;
+    }
     m.RTR = CAN_RTR_Data;
     m.DLC = n;
     memcpy(m.Data, p, n);
     mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
+static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
+    (void)ctx;
+    return can_send_data(id, 1, p, n);
+}
+#if BOARD_USB_TEST == 6
+int board_can_probe_start(uint8_t address, int extended) {
+    PD42Request request;
+    if (address > (extended ? 15u : 127u) || !pd42_read_rpm(&request, address))
+        return -1;
+    return can_send_data(extended ? (0x1000u | address) : address, extended,
+                         request.bytes, request.len);
+}
+#endif
 static int can_poll(void *ctx, int mb) {
     uint8_t s;
     (void)ctx;

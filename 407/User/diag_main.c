@@ -5,7 +5,7 @@
 
 #if BOARD_USB_TEST
 /* ---------------------------------------------------------------------------
- * USB 测试固件 + 枚举诊断（不跑安全核心/上电时序/CAN）。
+ * USB 测试固件 + 枚举诊断。只有 CAN 专项模式初始化 CAN。
  *   BOARD_USB_TEST == 1：回环测试，收什么发回什么（VCP_DataRx 内回环）。
  *   BOARD_USB_TEST == 2：舵机指令测试，模拟 Pi 经 CDC 下发指令。
  * 诊断输出走 USART1(PA9/PA10) 921600-8-N-1，每秒一行（阻塞发送）：
@@ -447,6 +447,173 @@ int main(void) {
         }
     }
 }
-#endif /* BOARD_USB_TEST */
+#elif BOARD_USB_TEST == 6
+#include "usbd_cdc_vcp.h"
+
+/* CDC 每条 R E 01 或 R S 01 只查询一个节点。收到命令前 CAN 不发送。 */
+typedef struct {
+    uint32_t started;
+    uint32_t last_finished;
+    int mailbox;
+    uint8_t address;
+    char format;
+    int active;
+} CanProbe;
+
+static unsigned hex_value(char c) {
+    if (c >= '0' && c <= '9')
+        return (unsigned)(c - '0');
+    if (c >= 'A' && c <= 'F')
+        return (unsigned)(c - 'A' + 10);
+    return 16u;
+}
+
+static char *hex_write(char *p, uint32_t value, unsigned digits) {
+    static const char hex[] = "0123456789ABCDEF";
+    while (digits)
+        *p++ = hex[(value >> (4u * --digits)) & 15u];
+    return p;
+}
+
+static char *append(char *p, const char *text) {
+    while (*text)
+        *p++ = *text++;
+    return p;
+}
+
+static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
+                       int extended, int16_t rpm, const uint8_t *data) {
+    char line[80], *p = append(line, "CAN6 ");
+    unsigned k;
+    *p++ = probe->format;
+    *p++ = ' ';
+    p = hex_write(p, probe->address, 2);
+    *p++ = ' ';
+    p = append(p, status);
+    if (data) {
+        *p++ = ' ';
+        *p++ = extended ? 'E' : 'S';
+        *p++ = ' ';
+        p = hex_write(p, id, 8);
+        *p++ = ' ';
+        p = put_i32(p, rpm);
+        *p++ = ' ';
+        for (k = 0; k < 8; ++k)
+            p = hex_write(p, data[k], 2);
+    }
+    p = append(p, "\r\n");
+    *p = 0;
+    vcp_tx_str(line);
+    probe->active = 0;
+    probe->last_finished = now;
+}
+
+static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
+    unsigned i;
+    int tx = 0;
+    if (probe->active) {
+        tx = probe->mailbox < 0 ? 1 : bus->poll(bus->ctx, probe->mailbox);
+        if (tx == 0 && now - probe->started < 30000u)
+            return; /* TX 确认前先保留 FIFO 内可能已到的驱动器响应。 */
+        if (tx > 0)
+            probe->mailbox = -1;
+    }
+    /* 空闲也清接收 FIFO，避免把积压帧用于下一笔测试。 */
+    for (i = 0; i < 8u; ++i) {
+        uint32_t id;
+        uint8_t data[8], length;
+        int extended, remote, reply;
+        int16_t rpm = 0;
+        int received = board_can_read(&id, &extended, &remote, data, &length);
+        if (received <= 0) {
+            if (received < 0 && probe->active) {
+                if (probe->mailbox >= 0)
+                    bus->abort(bus->ctx, probe->mailbox);
+                can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
+            }
+            break;
+        }
+        if (probe->active && tx > 0 && !remote) {
+            reply = pd42_probe_rpm_reply(data, length, probe->address, &rpm);
+            if (reply)
+                can_report(probe, now, reply > 0 ? "OK" : "REJECT", id, extended, rpm, data);
+        }
+    }
+    if (probe->active && (tx < 0 || now - probe->started >= 30000u)) {
+        if (probe->mailbox >= 0)
+            bus->abort(bus->ctx, probe->mailbox);
+        can_report(probe, now, tx > 0 ? "NO_REPLY" : "TX_ERROR", 0, 0, 0, 0);
+    }
+}
+
+static void can_command(CanProbe *probe, const char *line, unsigned len, int can_ready,
+                        uint32_t now) {
+    unsigned high, low, address;
+    if (len == 5u && !memcmp(line, "CAN6?", 5)) {
+        vcp_tx_str(can_ready ? "CAN6 READY 1 500\r\n" : "CAN6 INIT_ERROR\r\n");
+        return;
+    }
+    if (len != 6u || line[0] != 'R' || line[1] != ' ' || line[3] != ' ' ||
+        (line[2] != 'E' && line[2] != 'S'))
+        return;
+    high = hex_value(line[4]);
+    low = hex_value(line[5]);
+    address = high * 16u + low;
+    if (high > 15u || low > 15u || !address || address > (line[2] == 'E' ? 15u : 127u))
+        return;
+    if (probe->active || now - probe->last_finished < 2000u) {
+        vcp_tx_str("CAN6 BUSY\r\n");
+        return;
+    }
+    probe->format = line[2];
+    probe->address = (uint8_t)address;
+    if (!can_ready) {
+        can_report(probe, now, "INIT_ERROR", 0, 0, 0, 0);
+        return;
+    }
+    if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET) {
+        can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
+        return;
+    }
+    probe->mailbox = board_can_probe_start(probe->address, probe->format == 'E');
+    if (probe->mailbox < 0) {
+        can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
+        return;
+    }
+    probe->started = now;
+    probe->active = 1;
+}
+
+int main(void) {
+    CanProbe probe = {0};
+    char line[6];
+    uint8_t byte;
+    unsigned size = 0;
+    board_init();
+    board_usb_init();
+    PD42Bus bus = board_can_bus();
+    int can_ready = board_can_init();
+    probe.last_finished = board_micros() - 2000u;
+    diag_line();
+    for (;;) {
+        unsigned budget;
+        board_watchdog_feed();
+        if (can_ready)
+            can_poll_probe(&probe, &bus, board_micros());
+        if (board_take_rx_fault())
+            size = sizeof(line) + 1u; /* 不把溢出前后的命令片段拼起来。 */
+        for (budget = 16; budget && board_rx_byte(&byte); --budget) {
+            if (byte == '\r' || byte == '\n') {
+                can_command(&probe, line, size, can_ready, board_micros());
+                size = 0;
+            } else if (size < sizeof(line)) {
+                line[size++] = (char)byte;
+            } else {
+                size = sizeof(line) + 1u; /* 判废过长行，直到下一个换行。 */
+            }
+        }
+    }
+}
+#endif /* 测试模式选择 */
 
 #endif /* BOARD_USB_TEST */
