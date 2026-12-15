@@ -28,7 +28,9 @@ class DiagnosticPeer:
         address = int(value, 16)
         prefix = f"CAN6 {mode} {value}"
         if address == self.missing or (address == self.needs_ext and mode == "S"):
-            self.incoming.append(f"{prefix} NO_REPLY\r\n".encode())
+            self.incoming.extend([b"CAN6 ERR 00080030 1C000009\r\n",
+                                  f"{prefix} TX_ERROR\r\n".encode()] if address == self.missing else
+                                 [f"{prefix} NO_REPLY\r\n".encode()])
             return
         payload = bytes((0xc5, address, 0x29, 1, 0xff, 0xe1))
         checksum = (sum(payload) + int(address == self.bad_checksum)) % 256
@@ -58,6 +60,7 @@ class Can6Tests(unittest.TestCase):
         code, output = self.run_probe(DiagnosticPeer(missing=6))
         self.assertEqual(code, 1)
         self.assertIn("通过 5/6", output)
+        self.assertIn("LEC=ACK 错误 TEC=8 REC=0", output)
 
     def test_fallback_determines_format_for_later_rounds(self):
         peer = DiagnosticPeer(needs_ext=5)

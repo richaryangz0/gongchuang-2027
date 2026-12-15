@@ -481,6 +481,18 @@ static char *append(char *p, const char *text) {
     return p;
 }
 
+static void can_error_snapshot(void) {
+    const uint32_t esr = CAN1->ESR;
+    const uint32_t tsr = CAN1->TSR;
+    char line[32], *p = append(line, "CAN6 ERR ");
+    p = hex_write(p, esr, 8);
+    *p++ = ' ';
+    p = hex_write(p, tsr, 8);
+    p = append(p, "\r\n");
+    *p = 0;
+    vcp_tx_str(line);
+}
+
 static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
                        int extended, int16_t rpm, const uint8_t *data) {
     char line[80], *p = append(line, "CAN6 ");
@@ -527,6 +539,7 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
         int received = board_can_read(&id, &extended, &remote, data, &length);
         if (received <= 0) {
             if (received < 0 && probe->active) {
+                can_error_snapshot();
                 if (probe->mailbox >= 0)
                     bus->abort(bus->ctx, probe->mailbox);
                 can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
@@ -540,6 +553,7 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
         }
     }
     if (probe->active && (tx < 0 || now - probe->started >= 30000u)) {
+        can_error_snapshot();
         if (probe->mailbox >= 0)
             bus->abort(bus->ctx, probe->mailbox);
         can_report(probe, now, tx > 0 ? "NO_REPLY" : "TX_ERROR", 0, 0, 0, 0);
@@ -572,11 +586,14 @@ static void can_command(CanProbe *probe, const char *line, unsigned len, int can
         return;
     }
     if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET) {
+        can_error_snapshot();
         can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
         return;
     }
+    CAN_ClearFlag(CAN1, CAN_FLAG_LEC);
     probe->mailbox = board_can_probe_start(probe->address, probe->format == 'E');
     if (probe->mailbox < 0) {
+        can_error_snapshot();
         can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
         return;
     }

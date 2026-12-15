@@ -8,6 +8,9 @@ import time
 REPLY = re.compile(r"CAN6 ([ES]) ([0-9A-F]{2}) "
                    r"(?:(OK|REJECT) ([ES]) ([0-9A-F]{8}) (-?[0-9]+) ([0-9A-F]{16})"
                    r"|(NO_REPLY|TX_ERROR|BUS_OFF|INIT_ERROR))")
+ERROR_DETAIL = re.compile(r"CAN6 ERR ([0-9A-F]{8}) ([0-9A-F]{8})")
+LEC = ("无错误码", "填充错误", "格式错误", "ACK 错误", "隐性位错误",
+       "显性位错误", "CRC 错误", "软件写入")
 
 
 def parse_result(line, addr, mode):
@@ -39,6 +42,11 @@ def query(port, command, accept, timeout=.6):
         if pending.endswith(b"\n"):
             line = pending.decode("ascii", errors="replace").strip()
             pending.clear()
+            detail = ERROR_DETAIL.fullmatch(line)
+            if detail:
+                esr, tsr = (int(v, 16) for v in detail.groups())
+                print(f"  CAN ESR=0x{esr:08X} TSR=0x{tsr:08X} "
+                      f"LEC={LEC[(esr >> 4) & 7]} TEC={(esr >> 16) & 255} REC={(esr >> 24) & 255}")
             value = accept(line)
             if value is not None:
                 return value
