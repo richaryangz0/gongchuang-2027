@@ -16,6 +16,8 @@
    11. 参数校验               -> 非法构造参数抛 ValueError
    12. B 路径（无盘心降级）    -> 块心横向移动判向、free_sign 翻转、
                                  纵向位移不算证据、静止不误报、切路径保方向记忆
+   13. B 锁存保护              -> 车动不覆盖，TTL 到期可重锁
+   14. 时间异常                -> 重复帧、乱序帧和无效时钟不续期，正常新帧可恢复
 
 用法：python3 tests/test_turntable.py   （PASS/FAIL 逐项打印，全过返回 0）
 """
@@ -299,6 +301,44 @@ def main():
     ok &= check("free_conf_is_latched",
                 bool(confs) and all(abs(x - round(c_latch, 9)) < 1e-9 for x in confs),
                 "latch=%.3f 返回=%s" % (c_latch, sorted(confs)))
+
+    # 14 采样时刻 t 与判断 TTL 的 now 分开。旧样本不能在到达时重新投票。
+    for mode in (dt.MODE_CENTER, dt.MODE_FREE):
+        for label, offset in (("duplicate", 0.), ("reordered", -0.01)):
+            tk = dt.TurntableTracker()
+            if mode == dt.MODE_CENTER:
+                feed = tk.update
+                frames = list(stream(60., 4 / FPS))
+                fresh = stream(-60., 4 / FPS, t0=T0 + 9.)
+            else:
+                feed = tk.update_no_center
+                frames = list(free_stream(6., 4 / FPS))
+                fresh = free_stream(-6., 4 / FPS, t0=T0 + 9.)
+            for frame in frames:
+                locked = feed(*frame)
+            last, *coords = frames[-1]
+            name = f"{mode}_{label}"
+            within = feed(last + offset, *coords, now=last + 1.)
+            expired = last + tk.dir_ttl_s + .01
+            ok &= check(name + "_no_refresh",
+                        locked == (1, dt.CW, 1.) and within == (0, dt.CW, 0.)
+                        and tk.direction(expired) == dt.NA, str((locked, within)))
+            late = feed(last + offset, *coords, now=expired)
+            ok &= check(name + "_no_relatch",
+                        late == (0, dt.NA, 0.) and tk.direction(expired) == dt.NA
+                        and tk.samples == len(frames), str(late))
+            recovery = [feed(*frame) for frame in fresh]
+            ok &= check(name + "_fresh_window",
+                        recovery[:-1] == [(0, dt.NA, 0.)] * 3
+                        and recovery[-1] == (1, dt.CCW, 1.), str(recovery))
+
+    tk = dt.TurntableTracker()
+    run_free(tk, free_stream(6., 3 / FPS))
+    for bad_now in (math.nan, math.inf, -math.inf):
+        result = tk.update_no_center(T0 + .1, 664., 360., now=bad_now)
+        ok &= check(f"invalid_now_{bad_now}", result == (0, dt.NA, 0.) and tk.samples == 3)
+    ok &= check("valid_after_invalid_now",
+                tk.update_no_center(T0 + .1, 664., 360.) == (1, dt.CW, 1.))
 
     print("\n=== %s ===" % ("全部通过" if ok else "有失败项"))
     return 0 if ok else 1

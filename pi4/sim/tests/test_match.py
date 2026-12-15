@@ -203,6 +203,20 @@ class MatchTests(unittest.TestCase):
         self.assertTrue(base.measure)
         self.assertEqual(self.vision.grip_color, obs.color)
 
+    def test_raw_stale_frames_cannot_confirm_stillness(self):
+        self.pose(**above(RAW), jaw_deg=OPEN)
+        for t in (0., .1, .2):
+            obs = self.vision.read("near", "raw", t)
+        self.assertIsNotNone(obs.measure)
+        for t in (.2, .15):
+            with self.subTest(stamp=t):
+                stale = self.vision.read("near", "raw", t)
+                self.assertIsNone(stale.measure)
+                self.assertEqual(stale.lines, [])
+        fresh = self.vision.read("near", "raw", .3)
+        self.assertIsNotNone(fresh.measure)
+        self.assertEqual([line.split()[0] for line in fresh.lines], ["turntable", "block"])
+
     def test_near_color_and_ring_from_pixels(self):
         self.pose(**above(RAW), jaw_deg=OPEN)
         for n in range(4):

@@ -26,7 +26,7 @@ B. 盘心不可用（降级路径，2026-12-09 按审查意见加）
 
 输出口径（与 obs_client.fmt_turntable、C++ obs.h 逐字节一致）：
     rot   0/1        0=静止，1=转动
-    dir   cw/ccw/na  na **只**表示"从未判出过方向"；静止时保留最近方向（dir_ttl_s 内）
+    dir   cw/ccw/na  na 表示方向未知或已过期；静止时保留最近方向（dir_ttl_s 内）
     conf  0..1       本次结论的把握；样本不足时给 0，调用方按"不可用"处理
                      —— 返回"记忆方向"时，conf 是**该方向锁存时**的一致性，不是本次窗口的
                      （本次窗口可能正被车体运动污染；用它的 agree 给旧方向背书会错配）
@@ -220,7 +220,7 @@ class TurntableTracker:
         """A 路径：喂一帧（盘心 + 同一目标块心）；返回 (rot, dir, conf)。
 
         rot/dir 是"本帧结论"，conf 是把握；样本不足时 conf=0（rot 取 0，dir 取方向记忆）。
-        now 只给方向的 TTL 判断用，缺省用 t。
+        now 只给方向的 TTL 判断用，缺省用 t。两条路径均丢弃重复或倒序帧（conf=0）。
         """
         t, uc, vc, u, v = float(t), float(uc), float(vc), float(u), float(v)
         if not all(math.isfinite(x) for x in (t, uc, vc, u, v)):
@@ -242,9 +242,12 @@ class TurntableTracker:
     def _feed(self, t, x, y, uv, color, now, mode):
         now = t if now is None else float(now)
 
-        # 时间没前进（重复帧/乱序）：不推进窗口，按已有样本给结论
+        if not math.isfinite(now):
+            return 0, NA, 0.0
+
+        # 旧帧没有新证据。重算旧窗口会把锁存时间续到 now，甚至让过期方向重新生效。
         if self._last_t is not None and t <= self._last_t:
-            return self._verdict(now)
+            return 0, self.direction(now), 0.0
 
         # 换路径 / 换块 / 断流：清窗口，但保留方向记忆
         if self._mode is not None and mode != self._mode:
