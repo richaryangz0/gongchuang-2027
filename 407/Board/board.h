@@ -25,7 +25,7 @@
  * addresses, units, signs and independent enable/stop hardware. */
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
-#define BOARD_IMU_ENABLE 0 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
+#define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
 #endif
 
 /* ---- 独立里程计编码器（PD-1503-ENC ABZ，TIM 编码器接口模式四倍频）----
@@ -93,7 +93,7 @@
  * 模块复位/断电时 EN 脚随 MCU 复位浮空 → 常规模式，默认安全。
  * 工作波特率默认 9600（V3 出厂值）；进 AT 模式时经典模块锁 38400，测试固件可在线切换。 */
 #ifndef BOARD_BT_ENABLE
-#define BOARD_BT_ENABLE 1 /* 正式固件默认初始化蓝牙接口；协议未接入前主循环不消费 */
+#define BOARD_BT_ENABLE 0 /* 比赛链路不使用蓝牙。诊断模式 3 仍可显式启用。 */
 #endif
 #ifndef BOARD_BT_BAUD
 #define BOARD_BT_BAUD 9600
@@ -121,10 +121,11 @@
 /* ---- USB OTG_FS（PA11=DM / PA12=DP，AF10）----
  * 开关分两层：
  *   BOARD_USB_ENABLE —— 编译 USB CDC 驱动并作为正式主链路（默认 1）。
- *                       纯串口台架可改 0，收帧退回 USART1；USART1 定位是日志口；
+ *                       USB 未配置时等待。纯串口台架可改 0，再使用 USART1；
  *   BOARD_USB_TEST  —— 用测试 main 替换正式 main（默认 0）：
  *     1 = 回环测试（发什么收什么，验证枚举与双向通路）；
  *     2 = 舵机指令测试（模拟 Pi：CDC 收 "s<角度>\n" 驱动舵机，需 BOARD_SERVO_ENABLE=1）；
+ *     3 = 蓝牙历史测试（需 BOARD_BT_ENABLE=1）；
  *     4 = 编码器测试（CDC 每 200ms 上报两路编码器计数/Z相/里程，"r" 清零）；
  *     5 = IMU 测试（CDC 每 200ms 上报角速度/加速度/温度，直接初始化 I2C1）。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
@@ -156,14 +157,14 @@ uint32_t board_micros(void);
 /* 读本次上电的随机 ID（RNG 生成），用于识别"这次启动"，安全核心靠它防旧会话重放。 */
 uint32_t board_boot_id(void);
 
-/* ---- 收发（Pi 通信链路：USB 优先、串口退回）---- */
-/* 从接收环取一个字节：USB 枚举成功后走 USB CDC，否则退回 USART1。返回 1=取到，0=空。 */
+/* ---- 收发（USB CDC，或编译选择 USART1 台架模式）---- */
+/* 返回 1=取到，0=空或 USB 暂未配置。 */
 int board_rx_byte(uint8_t *byte);
 /* 取走并清零"接收故障"标志（溢出/帧错误/缓冲环满）。 */
 uint16_t board_take_rx_fault(void);
 /* 读当前硬件故障位（接收故障 + 平台/发送故障），只读不清零。 */
 uint16_t board_live_faults(void);
-/* 发一帧：USB 走 CDC，否则走 USART1 DMA。返回 1=成功入队，0=忙，-1=失败。 */
+/* 发一帧。返回 1=成功入队，0=忙或 USB 暂未配置，-1=发送故障。 */
 int board_tx(const WireFrame *f);
 /* 喂独立看门狗（IWDG），主循环周期性调用，防止程序卡死不复位。 */
 void board_watchdog_feed(void);

@@ -386,6 +386,16 @@
               <FilePath>.\User\main.c</FilePath>
             </File>
             <File>
+              <FileName>diag_main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\diag_main.c</FilePath>
+            </File>
+            <File>
+              <FileName>match_peripherals.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\match_peripherals.c</FilePath>
+            </File>
+            <File>
               <FileName>main.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\User\main.h</FilePath>

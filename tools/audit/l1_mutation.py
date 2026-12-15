@@ -138,8 +138,9 @@ MUTANTS = [
 def _stage(project: str, dst: Path) -> None:
     """只复制构建所需的最小树，保留相对布局。"""
     if project == "407":
-        shutil.copytree(ROOT / "407" / "Core", dst / "407" / "Core")
-        shutil.copytree(ROOT / "407" / "tests", dst / "407" / "tests")
+        # match_peripherals_tests 编译 User 实现并使用 Board 头文件。
+        for folder in ("Core", "tests", "User", "Board"):
+            shutil.copytree(ROOT / "407" / folder, dst / "407" / folder)
         (dst / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "tools" / "f407_link.py", dst / "tools" / "f407_link.py")
     else:
