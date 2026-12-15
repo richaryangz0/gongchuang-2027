@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 import time
 
-from f407sim import SimF407, POD_MM_PER_COUNT
+from f407sim import SimF407, POD_MM_PER_COUNT, STEPS_PER_MOTOR_REV
 
 
 @lru_cache(maxsize=1)
@@ -17,6 +17,9 @@ def load_core():
     ptr, u16, u32, size = ct.c_void_p, ct.c_uint16, ct.c_uint32, ct.c_size_t
     for f, ret, params in (
         (lib.gc_host_size, size, []),
+        (lib.gc_host_enable_bus, None, [ptr, ct.c_uint8, ct.c_uint8]),
+        (lib.gc_host_wheels, u32, [ptr, ptr]),
+        (lib.gc_host_drive, size, [ct.c_uint8, ct.c_int32, u16, ptr]),
         (lib.gc_host_init, ct.c_int, [ptr, u32]),
         (lib.gc_host_poll, ct.c_int, [ptr, u32, ct.c_char_p, size, ptr]),
         (lib.gc_host_axes, size, [ptr, u32, u16, ct.c_char_p, ptr]),
@@ -34,8 +37,58 @@ class Firmware407(SimF407):
         self.lib = load_core()
         self.ctx = ct.create_string_buffer(self.lib.gc_host_size())
         self.buf = ct.create_string_buffer(144)
+        self.drive_frames = {}
+        self.wheel_input = self.wheel_output = None
+        self.bus_steps = None
+        self.speed_writes = 0
         if not self.lib.gc_host_init(self.ctx, self.boot_id):
             raise RuntimeError("虚拟 MPU6050 初始化失败")
+
+    def enable_wheel_bus(self, chassis_only=False, drop_speed_ack=0):
+        self.bus_steps = (ct.c_int16 * 4)()
+        self.lib.gc_host_enable_bus(self.ctx, chassis_only, drop_speed_ack)
+
+    def _request(self, addr, value, rpm=0):
+        n = self.lib.gc_host_drive(addr, value, rpm, self.buf)
+        p = self.buf[:n]
+        if (not 5 <= n <= 18 or p[:2] != bytes((0xc5, addr)) or p[-1] != 0x5c
+                or p[-2] != sum(p[:-2]) % 256):
+            raise RuntimeError(f"虚拟 PDxxS1 请求无效，地址 {addr}")
+        self.drive_frames[addr] = p
+        return p
+
+    def _wheel_targets(self):
+        if self.bus_steps is not None:
+            self.speed_writes = self.lib.gc_host_wheels(self.ctx, self.bus_steps)
+            return list(self.bus_steps)
+        if self.wheel_input != tuple(self.targets):
+            applied = []
+            for addr, value in enumerate(self.targets, 1):
+                p = self._request(addr, value)
+                if p[2] == 0xfc and len(p) == 5:
+                    applied.append(0)
+                elif p[2] == 0xf1 and len(p) == 11 and p[3] in (0, 1):
+                    rpm = struct.unpack_from(">f", p, 5)[0] * (-1 if p[3] else 1)
+                    applied.append(round(rpm * STEPS_PER_MOTOR_REV / 60.))
+                else:
+                    raise RuntimeError("虚拟底盘电机收到非速度/刹车指令")
+            self.wheel_input, self.wheel_output = tuple(self.targets), applied
+        return self.wheel_output
+
+    def _joint_targets(self, goals):
+        targets = super()._joint_targets(goals)
+        # 机构几何与 Core 独立。F2 绝对值从上限、缩回端起算，51200 单位/转。
+        for addr, name, pitch in ((5, "lift_mm", 48.), (6, "extend_mm", 40.)):
+            axis = self.mechanism.axes[name]
+            rpm = round(axis.spec.speed * 60 / pitch)
+            p = self._request(addr, round(targets[name]*1000), rpm)
+            if len(p) != 13 or p[2:4] != b"\xf2\x00":
+                raise RuntimeError("虚拟直线电机的模式或方向不符")
+            speed, counts = struct.unpack_from(">HI", p, 5)
+            travel = counts * pitch / 51200.
+            targets[name] = round(145.-travel if addr == 5 else travel, 3)
+            axis.speed = speed * pitch / 60.
+        return targets
 
     def _poll(self, now_us, data=b""):
         n = self.lib.gc_host_poll(self.ctx, now_us, data, len(data), self.buf)
@@ -49,13 +102,14 @@ class Firmware407(SimF407):
         if self.stop_epoch != previous_epoch:
             # 同一 USB 批次内也可能换会话，新旧首条命令的 id 都是 1。
             self._apply_axes(0, ())
-        self._apply_axes(cmd_id, goals)
         if n == 60:
             code, picked, placed = struct.unpack_from("<16sHH", self.buf, 40)
             code = code.split(b"\x00", 1)[0]
             if any(ch not in b"0123456789+" for ch in code):
                 raise RuntimeError("DISPLAY 任务码含非法字符")
             self.display = [code.decode("ascii"), picked, placed]
+        # _request 复用输出缓冲区，必须先读完本次状态和 DISPLAY。
+        self._apply_axes(cmd_id, goals)
 
     def _expire(self, now_us):
         self._poll(now_us)

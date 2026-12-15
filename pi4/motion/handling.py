@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import math
 
 from actuators import Actuators
+from arm_config import load_arm_config
 
 # SW 1005 参考位。装车后按同一坐标系标定。
 GIMBAL_ZERO = 5.
@@ -60,8 +61,13 @@ class Step:
 class Handling:
     """同一入口接受位置目标与到位反馈。机构层不读取场景坐标或物块归属。"""
 
-    def __init__(self, axes: Actuators):
+    def __init__(self, axes: Actuators, calibration=None):
         self.axes = axes
+        self.config = calibration or load_arm_config()
+        self.stop_end = None
+        self.deferred = 0
+        self.probe_s = .85
+        self.reacquire = None
         self.station = "home"
         self.batch = 0
         self.slots = []
@@ -86,8 +92,8 @@ class Handling:
         self._next(now)
 
     def _next(self, now):
-        self.step = next(self.sequence, None)
         self.started = now
+        self.step = next(self.sequence, None)
         if self.step:
             self.axes.command(**self.step.targets)
         else:
@@ -101,20 +107,56 @@ class Handling:
         if not self.axes.settled():
             return
         if self.step.watch:
+            if (self.station == "raw" and self.step.watch.startswith("block:")
+                    and measurement is not None and measurement is not False):
+                dx, dy, stamp, anchor = measurement
+                self.stop_end = self.pick_window(now, stamp, anchor)
+                if self.stop_end is None:
+                    self.deferred += 1
+                    # 方向未知留在高位等下一次入场。已知时让现有追盘逻辑换位。
+                    measurement = None
+                else:
+                    measurement = (dx, dy)
+            if self.step.watch.startswith("baseline:") and (
+                    now-self.started >= self.config.baseline_s or
+                    now + self.retreat_s() >= self.stop_end):
+                measurement = False
             if measurement is None:
                 # 不把超时当成功。高位找不到按方向搜索，低位丢失先收回。
                 probing = self.direction and self.step.watch.startswith("block:")
-                if (probing or self.step.watch.startswith("baseline:")) and now-self.started >= .85:
+                if probing and now-self.started >= self.probe_s:
                     measurement = False
                 else:
                     return
             self.observation = measurement
         self._next(now)
 
+    def retreat_s(self):
+        return (OPEN/self.config.jaw_deg_s + self.lift_travel()/self.config.lift_mm_s
+                + self.config.servo_settle_s + self.config.guard_s)
+
+    @staticmethod
+    def lift_travel():
+        return STOW["lift_mm"] - inverse(*RAW)["lift_mm"]
+
+    def pick_window(self, now, stamp, anchor):
+        """视觉确认静止后才考虑外推。只认本次观测，不向场地查询相位。"""
+        if (anchor is None or not 0 <= now-stamp < .25 or
+                not math.isfinite(anchor) or anchor > stamp):
+            return None
+        c = self.config
+        cycle = c.stop_s + c.turn_s
+        periods = int((stamp-anchor)/cycle)
+        if periods > 4:
+            return None
+        end = anchor + periods*cycle + c.stop_s - periods*c.drift_s
+        return end if now + c.budget(self.lift_travel(), OPEN) < end else None
+
     def prepare(self, station):
         self.station = station
         if station == "raw":
             self.batch += 1
+            self.reacquire = None
             self.rough.clear()
             if self.batch == 1:
                 yield Step("后相机转向码板", {"tray_deg": LOOK_QR})
@@ -171,6 +213,13 @@ class Handling:
         else:
             ring, color = self.rough[target]
         self.color = color
+        # 低速机构可能每次换位都恰好落后一个槽。整圈未找到时，下次在近点重建相位。
+        waiting = raw and self.reacquire == color
+        self.reacquire = None
+        if waiting:
+            self.position = 0
+        self.probe_s = 3*(self.config.stop_s + self.config.turn_s) + .85 if waiting else .85
+        deferred = self.deferred
         while True:
             pos = raw_target(self.position) if raw else ring_target(ring)
             yield Step("接近抓取点", {**above(pos), "jaw_deg": OPEN, "tray_deg": TRAY_INDEX[slot]})
@@ -178,11 +227,23 @@ class Handling:
             if self.observation is not False:
                 pos = self.corrected(pos)
                 yield Step("视觉对准", above(pos))
-                yield from self.grasp(pos, raw)
-                break
-            if self.searches >= 2:
+                if not raw or self.started + self.config.budget(self.lift_travel(), OPEN) < self.stop_end:
+                    yield from self.grasp(pos, raw)
+                    break
+                self.deferred += 1
+                if not direction:
+                    self.accepted = False
+                    self.failure = "停盘余量不足"
+                    break
+            # 已见目标但剩余时间不足，直接在下一停位等它到来，避免高位绕盘追逐。
+            self.probe_s = (self.config.stop_s + self.config.turn_s + .85
+                            if self.deferred > deferred else .85)
+            deferred = self.deferred
+            if waiting or self.searches >= 2:
                 self.accepted = False
-                self.failure = "三处未定位"
+                self.failure = "停盘余量不足" if self.probe_s > .85 else "三处未定位"
+                if not waiting:
+                    self.reacquire = color
                 break
             self.searches += 1
             self.position = (self.position + direction) % 3

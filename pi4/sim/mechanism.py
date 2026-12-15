@@ -37,11 +37,12 @@ class Feedback:
 class Axis:
     def __init__(self, spec):
         self.spec = spec
+        self.speed = spec.speed
         self.position = self.target = spec.reference
 
     def tick(self, dt):
         delta = self.target - self.position
-        step = self.spec.speed * dt
+        step = self.speed * dt
         if abs(delta) <= step:
             self.position = self.target
         else:

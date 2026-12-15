@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from actuators import SerialActuators
+from arm_config import load_arm_config
 from competition import Competition, ACTION_TIME
 from course import route_data
 
@@ -72,15 +73,17 @@ def launch_decision(stack, zone, home, trace_dir=None):
 
 
 class CompetitionIO:
-    def __init__(self, zone, home, stow_deg, nav, cmd, observe):
+    def __init__(self, zone, home, stow_deg, nav, cmd, observe, calibration=None, estimate_servos=False):
         self.nav, self.cmd = nav, cmd
         self.nav_lines, self.cmd_lines = Lines(), Lines()
         self.cmd_open = True
         self.result = None
-        self.axes = SerialActuators(self.send_nav)
+        calibration = calibration or load_arm_config()
+        self.axes = SerialActuators(self.send_nav, bias=calibration.bias,
+                                    servo_timing=calibration if estimate_servos else None)
         self.program = Competition(self.axes, zone, home, stow_deg, self.send_nav,
                                    lambda line: cmd.sendall((line+"\n").encode("ascii")),
-                                   observe)
+                                   observe, calibration)
 
     def send_nav(self, line):
         self.nav.stdin.write((line+"\n").encode("ascii"))

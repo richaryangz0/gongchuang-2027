@@ -48,12 +48,14 @@ def replay_decision(folder):
     return dict(ticks=ticks, commands=actions, final=engine.state.value)
 
 
-def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None):
+def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_only=False):
     binary = PI/"motion/build/sim_replay_v2"
     pose = center(G.start_pose(zone)) if zone else (0., 0., 0.)
     command = [binary, *map(str, pose), str(tolerance)]
     if trajectory is not None:
         command.append("--trajectory")
+    if linear_only:
+        command.append("--linear-only")
     command.append(G.pod_option(pod_yaw_mm))
     with (folder/"wire.bin").open("rb") as data:
         result = subprocess.run(command, stdin=data, stdout=subprocess.PIPE, check=True)
@@ -172,7 +174,9 @@ def replay(args, monitor):
         report["arrival"] = arrivals(folder)
         arms = args.pod_yaw_mm if args.pod_yaw_mm is not None else meta.get("pod_yaw_mm", (0., 0.))
         trace = [] if meta.get("backend") == "sim" and meta.get("zone") else None
-        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace)
+        linear_only = meta.get("estimate_servos") is True
+        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace, linear_only)
+        report["odom"]["axes_feedback"] = "linear" if linear_only else "all"
         if trace:
             audit = PoseAudit(trace)
         report["odom"]["pod_yaw_mm"] = arms

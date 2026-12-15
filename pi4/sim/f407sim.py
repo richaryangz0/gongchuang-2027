@@ -130,6 +130,7 @@ class SimF407:
         self.targets = [0, 0, 0, 0]           # 接受的目标等效步/s（i16）
         self.capabilities = CAP_BENCH | CAP_IMU | CAP_AXES
         self.axis_id = 0
+        self.linear_only = False
 
         # ---- 理想执行元件状态 ----
         self.wheel_steps = [0, 0, 0, 0]       # 当前实际步/s（理想：跟随 targets）
@@ -165,10 +166,16 @@ class SimF407:
         if command_id == self.axis_id:
             return
         if command_id:
-            self.mechanism.command(**{k: v/1000 for k, v in zip(AXIS_NAMES, goals)})
+            self.mechanism.command(**self._joint_targets(goals))
         else:
             self.mechanism.hold()
         self.axis_id = command_id
+
+    def _joint_targets(self, goals):
+        return {k: v/1000 for k, v in zip(AXIS_NAMES, goals)}
+
+    def _wheel_targets(self):
+        return self.targets
 
     def _disarm(self):
         self._apply_axes(0, ())
@@ -298,12 +305,13 @@ class SimF407:
         self.mechanism.tick(dt)
 
         # 理想执行元件：实际轮速立即跟随目标（非理想参数位：time_constant_s）
+        applied = self._wheel_targets()
         if self.time_constant_s > 0.0 and dt > 0:
             k = dt / self.time_constant_s
             self.wheel_steps = [s + (t - s) * min(1.0, k)
-                                for s, t in zip(self.wheel_steps, self.targets)]
+                                for s, t in zip(self.wheel_steps, applied)]
         else:
-            self.wheel_steps = list(self.targets)
+            self.wheel_steps = list(applied)
 
         # 麦轮 FK（理想）：步/s → 轮角速度 → 车体系速度
         wheel_w = [w / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
@@ -312,8 +320,9 @@ class SimF407:
         a, b = HALF_TRACK_M, HALF_WHEELBASE_M
         denom = 4.0 * (a + b)
         vx = r * (wheel_w[0] + wheel_w[1] + wheel_w[2] + wheel_w[3]) / 4.0
-        vy = r * (-wheel_w[0] + wheel_w[1] + wheel_w[2] - wheel_w[3]) / 4.0
-        w = r * (-wheel_w[0] + wheel_w[1] - wheel_w[2] + wheel_w[3]) / denom
+        # 正轮速沿车头方向，右移时前左/后右向前，顺时针转时左轮向前。
+        vy = r * (wheel_w[0] - wheel_w[1] - wheel_w[2] + wheel_w[3]) / 4.0
+        w = r * (wheel_w[0] - wheel_w[1] + wheel_w[2] - wheel_w[3]) / denom
         # 驱动轮空转部分保留在轮角上，从动测量轮只感受真实车体位移。
         scale = 1.0-self.slip
         vx, vy, w = vx*scale, vy*scale, w*scale
@@ -370,8 +379,10 @@ class SimF407:
         axes = [self.mechanism.axes[k].feedback() for k in AXIS_NAMES]
         masks = [sum(1 << i for i, a in enumerate(axes) if getattr(a, key))
                  for key in ("reached", "lower", "upper")]
-        return struct.pack("<5i6B", *(round(a.position*1000) for a in axes),
-                           31, 31, *masks, 0)
+        valid = 0x06 if self.linear_only else 0x1f
+        positions = [round(a.position*1000) if valid & (1 << i) else 0
+                     for i, a in enumerate(axes)]
+        return struct.pack("<5i6B", *positions, valid, valid, *(m & valid for m in masks), 0)
 
     def _axis_frame(self, now_us, sample):
         header = struct.pack("<III", self.token, self.axis_id, now_us & 0xffffffff)

@@ -17,7 +17,8 @@ from course import center, route_data
 from handling import Handling, LOOK_QR, OPEN, RAW, TRANSFER, TRAY_INDEX, above, inverse, raw_target
 from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point
 from sim_main import make_sim, map_center
-from workcell import WorkcellVision
+from workcell import WorkcellVision, StopEdge, Observation
+from finger_contact import FingerGuard
 
 
 class MatchTests(unittest.TestCase):
@@ -125,7 +126,8 @@ class MatchTests(unittest.TestCase):
                 if not pi.arm.step:
                     break
                 watch = pi.arm.step.watch
-                measure = {"block:4": (0., 0.), "baseline:4": None if lost else 200.,
+                t = 2.1+i*.2
+                measure = {"block:4": (0., 0., t, t-.1), "baseline:4": None if lost else 200.,
                            "verify": False}.get(watch)
                 pi.tick(2.1+i*.2, measure)
             self.assertFalse(pi.arm.slots)
@@ -179,13 +181,99 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.vision.grip.baseline, base.measure)
         self.assertEqual(self.vision.grip.track_px, self.vision.track_px)
 
-    def test_late_close_cannot_relearn_next_block_during_lift(self):
+    def test_late_close_is_a_collision(self):
+        self.pose(3., jaw_deg=OPEN, **inverse(*RAW))
+        with self.assertRaisesRegex(RuntimeError, "夹指与物料 1-1 干涉"):
+            self.pose(4.3, jaw_deg=0.)
+
+    def test_sweep_between_clear_endpoints_and_overhead_clearance(self):
+        for sign in (-1, 1):
+            guard = FingerGuard()
+            def sample(y, z):
+                guard.check((0., 0., z), 0., 0., [("1-2", (0., sign*y, 8.))])
+            sample(-85., 62.)
+            sample(85., 62.)
+            sample(85., 8.)
+            with self.assertRaisesRegex(RuntimeError, "1-2"):
+                sample(-85., 8.)
+
+    def test_stop_edge_needs_motion_then_stable_view(self):
+        edge = StopEdge()
+        def sample(t, x, color=1, stable=False):
+            return edge.update(Observation(t, "near", [], (x, 0.) if stable else None,
+                                           color=color, center_mm=(x, 0.)))
+        self.assertIsNone(sample(0., 0., stable=True))
+        self.assertIsNone(sample(.1, 8., 2))
+        self.assertIsNone(sample(.5, 10.))
+        self.assertIsNone(sample(.6, 2.))
+        self.assertIsNone(sample(.6, 2., stable=True))
+        self.assertEqual(sample(.72, 2., stable=True), .5)
+
+    def test_short_window_stays_up_and_does_not_allocate_pocket(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4, 1, 1), 0.)
+        self.axes.tick(5.)
+        arm.tick(2.)
+        self.assertEqual(arm.step.watch, "block:4")
+        arm.tick(2.1, (0., 0., 2.1, 0.))
+        self.assertEqual(arm.step.watch, "block:4")
+        arm.tick(3., (0., 0., 3., 0.))
+        self.assertEqual(arm.position, 2)
+        self.assertEqual(self.axes.axes["lift_mm"].target, 145.)
+        self.assertFalse(arm.slots)
+        self.assertIsNone(arm.pick_window(3., 3., None))
+        self.assertIsNone(arm.pick_window(3., 2., 2.))
+        self.assertIsNone(arm.pick_window(3., 3., 4.))
+        self.assertIsNone(arm.pick_window(34., 34., 0.))
+        self.assertIsNotNone(arm.pick_window(3., 3., 2.9))
+
+    def test_late_baseline_forces_open_retreat(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4, 0, 1), 0.)
+        self.axes.tick(5.)
+        arm.tick(1.)
+        arm.tick(1.1, (0., 0., 1.1, .9))
+        self.axes.tick(1.)
+        arm.tick(1.2)
+        self.assertEqual(arm.step.name, "下降抓取")
+        self.axes.tick(3.)
+        arm.tick(3.4)
+        arm.tick(3.5, 225.)
+        self.assertFalse(arm.accepted)
+        self.assertEqual(arm.step.targets, {"lift_mm": 145., "jaw_deg": OPEN})
+
+    def test_after_missing_three_slots_reacquire_at_near_point(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4, 2, 1), 0.)
+        for i in range(1, 12):
+            self.axes.tick(3.)
+            arm.tick(float(i))
+            if not arm.step:
+                break
+        self.assertFalse(arm.accepted)
+        self.assertEqual(arm.reacquire, 4)
+        arm.start(arm.pick(4, 2, 1), 12.)
+        self.axes.tick(3.)
+        arm.tick(13.)
+        arm.tick(21.)
+        self.assertEqual(arm.position, 0)
+        self.assertEqual(arm.step.watch, "block:4")
+        arm.tick(22., (0., 0., 22., 21.9))
+        self.assertEqual(arm.step.name, "视觉对准")
+        self.assertIsNone(arm.reacquire)
+
+    def test_empty_grip_cannot_relearn_next_block_during_lift(self):
         # 复现第二块空抓后，下一块转进夹爪相机并长时间停留的情形。
         self.pose(3., jaw_deg=OPEN, **inverse(*RAW))
         for n in range(5):
             base = self.vision.read("baseline", "raw", 3.+n*.1)
         self.assertTrue(base.measure)
-        self.pose(4.3, jaw_deg=0.)  # 停顿在 4 s 结束，合拢时物块已离开
+        self.world.fail_first = True
+        self.pose(3.5, jaw_deg=0.)
+        self.pose(3.9, lift_mm=145.)
         self.assertIsNone(self.world.held)
         for i in range(35):
             stamp = 4.7+i*.1

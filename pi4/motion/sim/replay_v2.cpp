@@ -8,6 +8,8 @@
 int main(int argc, char** argv) {
     motion::odom_v2::Odom odom;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
+    const bool linear_only = argc > 5 && std::strcmp(argv[argc-1], "--linear-only") == 0;
+    if (linear_only) --argc;
     const bool trace = argc == 6 && std::strcmp(argv[5], "--trajectory") == 0;
     if (!trace && argc != 5) return 2;
     odom.x = std::atof(argv[1]);
@@ -52,8 +54,8 @@ int main(int argc, char** argv) {
                 group = a.id;
                 settled = false;
             }
-            if (a.valid != 31 || a.homed != 31 || a.fault) ++axes_faults;
-            else if (a.reached == 31 && !settled) {
+            if (!a.healthy(linear_only)) ++axes_faults;
+            else if (a.reached == a.valid && !settled) {
                 ++axes_reached;
                 settled = true;
             }

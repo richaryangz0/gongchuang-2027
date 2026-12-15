@@ -17,21 +17,8 @@
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-namespace {
-motion::CmdMsg wheelCmd(const motion::BodyVel& v) {
-    // v2 理想模型：直连、3200 等效步/转。#51 未实测，不复用 v1 占位减速比。
-    const auto w = motion::mecanumIK(v, {0.12476f, 0.117f, 0.04f});
-    const float radps[] = {w.fl, w.fr, w.rl, w.rr};
-    motion::CmdMsg cmd{};
-    cmd.mode = 1;
-    for (int i = 0; i < 4; ++i) {
-        const float steps = motion::wheelToSteps(radps[i], 1, 3200);
-        cmd.wheel[i] = int16_t(std::lround(std::clamp(
-            steps, -motion::MAX_WHEEL_STEPS, motion::MAX_WHEEL_STEPS)));
-    }
-    return cmd;
-}
-} // namespace
+#include <motion/drive_v2.h>
+using motion::wheelCmd;
 
 int main(int argc, char** argv) {
     char dev[128];
@@ -43,7 +30,8 @@ int main(int argc, char** argv) {
     motion::odom_v2::Odom odom;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
     if (argc < 3) return 2;
-    const bool with_axes = std::strcmp(argv[2], "--stream-axes") == 0;
+    const bool linear_only = std::strcmp(argv[2], "--stream-linear") == 0;
+    const bool with_axes = linear_only || std::strcmp(argv[2], "--stream-axes") == 0;
     const bool stream = with_axes || std::strcmp(argv[2], "--stream") == 0;
     bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
     bool wait_stow = stream;
@@ -78,6 +66,7 @@ int main(int argc, char** argv) {
     motion::Mailbox<motion::StatusMsg> status;
     motion::Mailbox<motion::DisplayMsg> display;
     motion::AxesBridge axes;
+    axes.channel.linear_only = linear_only;
     motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc, stream ? &display : nullptr,
                               with_axes ? &axes.channel : nullptr);
     motion::StatusMsg st{};
@@ -270,12 +259,13 @@ int main(int argc, char** argv) {
         }
     }
     // 停止也走真实编码链路。等 STATUS 确认撤销再关闭串口线程。
+    const bool wait_wheels = st.capabilities & motion::CAP_MOTION;
     link.endSession();
-    const auto until = Clock::now() + 250ms;
+    const auto until = Clock::now() + 800ms;
     bool stopped = false;
     while (Clock::now() < until) {
         if (status.consume(st, ss, 10ms) && st.state == motion::STATE_DISARMED &&
-            st.token == 0 && !st.faults) {
+            st.token == 0 && !st.faults && (!wait_wheels || (st.capabilities & motion::CAP_MOTION))) {
             stopped = true;
             break;
         }
