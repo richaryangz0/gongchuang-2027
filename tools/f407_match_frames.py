@@ -91,6 +91,7 @@ def check(port, nodes):
     previews = passed = total = 0
     for addr in nodes:
         mode = "E" if addr <= 4 else "S"
+        time.sleep(.015)  # 前一节点的末笔查询也受固件的 2 ms 停顿约束
         previews += check_preview(port, addr, mode)
         funcs = tuple(fn for fn in READS if fn != 0x96 or mode == "S")
         for fn in funcs:
