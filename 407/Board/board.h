@@ -127,7 +127,10 @@
  *     2 = 舵机指令测试（模拟 Pi：CDC 收 "s<角度>\n" 驱动舵机，需 BOARD_SERVO_ENABLE=1）；
  *     3 = 蓝牙历史测试（需 BOARD_BT_ENABLE=1）；
  *     4 = 编码器测试（CDC 每 200ms 上报两路编码器计数/Z相/里程，"r" 清零）；
- *     5 = IMU 测试（CDC 每 200ms 上报角速度/加速度/温度，直接初始化 I2C1）。
+ *     5 = IMU 测试（CDC 每 200ms 上报角速度/加速度/温度，直接初始化 I2C1）；
+ *     6 = PC 发起的六电机 CAN 只读通信测试；
+ *     7 = 地址 1 单台空载转速台架，显式启动一次，完成后锁定。
+ *     8 = 六电机只读/压力诊断及单次空载组转速测试。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
  * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
 #ifndef BOARD_USB_ENABLE
@@ -230,4 +233,9 @@ PD42Bus board_can_bus(void);
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+/* 私有协议只读探测。标准帧地址 1..127，扩展帧地址 1..15。 */
+int board_can_probe_start(uint8_t address, int extended, uint8_t function);
+int board_can_probe_bitrate(unsigned kbps);
+#endif
 #endif

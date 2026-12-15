@@ -66,6 +66,7 @@ static void gpio_af(GPIO_TypeDef *port, uint16_t pins, uint8_t af, uint8_t first
     GPIO_PinAFConfig(port, first, af);
     GPIO_PinAFConfig(port, last, af);
 }
+#if BOARD_ENC_ENABLE
 /* ---- 编码器接口模式：TI1 与 TI2 双沿都计数 = A/B 正交四倍频 ----
  * 滤波 3 档（84MHz 采样窗内数拍），对 2MHz 上限的编码器信号余量充足，
  * 可滤掉长线引入的窄毛刺；同时不会吃掉 11.2kHz@0.5m/s 的正常边沿。 */
@@ -89,6 +90,7 @@ static void encoder_timer(TIM_TypeDef *tim, uint32_t period) {
     TIM_SetCounter(tim, 0);
     TIM_Cmd(tim, ENABLE);
 }
+#endif
 void board_encoder_init(void) {
 #if BOARD_ENC_ENABLE
     GPIO_InitTypeDef g;
@@ -633,19 +635,40 @@ MPU6050Bus board_imu_bus(void) {
     b.write = imu_write;
     return b;
 }
-static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
+static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n) {
     CanTxMsg m;
     uint8_t mb;
-    (void)ctx;
     memset(&m, 0, sizeof(m));
-    m.ExtId = id;
-    m.IDE = CAN_Id_Extended;
+    if (extended) {
+        m.ExtId = id;
+        m.IDE = CAN_Id_Extended;
+    } else {
+        m.StdId = id;
+        m.IDE = CAN_Id_Standard;
+    }
     m.RTR = CAN_RTR_Data;
     m.DLC = n;
     memcpy(m.Data, p, n);
     mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
+static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
+    (void)ctx;
+#if BOARD_USB_TEST == 8
+    return can_send_data(id, id >= 0x1000u, p, n);
+#else
+    return can_send_data(id, 1, p, n);
+#endif
+}
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
+    PD42Request request;
+    if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
+        return -1;
+    return can_send_data(extended ? (0x1000u | address) : address, extended,
+                         request.bytes, request.len);
+}
+#endif
 static int can_poll(void *ctx, int mb) {
     uint8_t s;
     (void)ctx;
@@ -680,7 +703,7 @@ int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint
     memcpy(data, m.Data, *len);
     return 1;
 }
-int board_can_init(void) {
+static int can_init_with_prescaler(uint16_t prescaler) {
     CAN_InitTypeDef c;
     CAN_FilterInitTypeDef f;
     RCC_ClocksTypeDef clocks;
@@ -693,7 +716,7 @@ int board_can_init(void) {
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
     gpio_af(GPIOB, GPIO_Pin_8 | GPIO_Pin_9, GPIO_AF_CAN1, 8, 9);
     CAN_StructInit(&c);
-    c.CAN_Prescaler = 6;
+    c.CAN_Prescaler = prescaler;
     c.CAN_BS1 = CAN_BS1_10tq;
     c.CAN_BS2 = CAN_BS2_3tq;
     c.CAN_NART = ENABLE;
@@ -710,3 +733,15 @@ int board_can_init(void) {
     CAN_FilterInit(&f);
     return 1;
 }
+
+int board_can_init(void) { return can_init_with_prescaler(6); }
+
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+int board_can_probe_bitrate(unsigned kbps) {
+    if (kbps != 125u && kbps != 250u && kbps != 500u && kbps != 1000u)
+        return 0;
+    /* 42 MHz APB1，1 + 10 + 3 = 14 TQ。只在诊断空闲态切换 407 本地波特率。 */
+    CAN_DeInit(MOTOR_CAN);
+    return can_init_with_prescaler((uint16_t)(3000u / kbps));
+}
+#endif

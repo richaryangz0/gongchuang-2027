@@ -33,7 +33,7 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
-    uint8_t state, pos, fragment_len, rx_len, reply[18];
+    uint8_t state, pos, fragment_len, rx_len, extended, reply[18];
     int mailbox;
 } PD42Transaction;
 /* ---- 构造请求帧（返回 1=成功，0=参数非法）---- */
@@ -44,14 +44,28 @@ int pd42_write_pid(PD42Request *r, uint8_t address, uint32_t p, uint32_t i, uint
 int pd42_read_rpm(PD42Request *r, uint8_t address);    /* 读电机轴转速 */
 int pd42_enable(PD42Request *r, uint8_t address, int enable); /* 使能/失能 */
 int pd42_brake(PD42Request *r, uint8_t address);       /* 刹车 */
+int pdxx_position_mode(PD42Request *r, uint8_t address);
+int pdxx_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
+                  uint16_t rpm, uint32_t position);
+int pdxx_home_config(PD42Request *r, uint8_t address, uint8_t side, uint8_t reverse, uint32_t rpm);
+int pdxx_home_trigger(PD42Request *r, uint8_t address, uint8_t mode);
+int pdxx_home_abort(PD42Request *r, uint8_t address);
+/* 比赛台架仅开放已列出的只读功能。反馈校验后输出原厂单位。 */
+int pdxx_read_match(PD42Request *r, uint8_t address, uint8_t function);
+int pdxx_read_match_reply(const PD42Request *r, const uint8_t *data, uint8_t length,
+                          int32_t *value);
 /* ---- 解析回帧 ---- */
 int pd42_reply_pid(const uint8_t reply[18], uint32_t *p, uint32_t *i, uint32_t *d); /* 解析 PID 回帧 */
 int16_t pd42_reply_rpm(const uint8_t reply[8]);        /* 解析转速回帧 */
+/* 诊断口读 RPM 回包。1=成功，-1=驱动器拒绝，0=地址/格式/校验不匹配。 */
+int pd42_probe_rpm_reply(const uint8_t *p, uint8_t n, uint8_t address, int16_t *rpm);
 /* ---- 单笔 CAN 事务状态机 ---- */
 void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now); /* 初始化（重置状态） */
 int pd42_begin(PD42Transaction *t, uint32_t tx_id, uint32_t rx_id, const PD42Request *r,
                uint32_t now); /* 启动一笔事务，合法返回 1 */
 void pd42_tick(PD42Transaction *t, uint32_t now);      /* 推进状态机（发分片/查超时/收） */
+int pdxx_begin_standard(PD42Transaction *t, uint32_t tx_id, uint32_t rx_id,
+                        const PD42Request *r, uint32_t now);
 void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, const uint8_t *p,
                   uint8_t n, uint32_t now);            /* 喂回帧字节，匹配则置 OK */
 void pd42_cancel(PD42Transaction *t, uint32_t now);    /* 取消当前事务，置错误（锁存） */

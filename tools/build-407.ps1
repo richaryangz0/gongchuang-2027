@@ -1,17 +1,37 @@
 [CmdletBinding()]
-param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject)
+param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed)
 $ErrorActionPreference = 'Stop'
 $gcRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Uv4Path) { $Uv4Path = 'D:\Keil5\UV4\UV4.exe' }
 if (-not (Test-Path -LiteralPath $Uv4Path)) { throw 'Set GC_KEIL_UV4 or pass -Uv4Path to locate UV4.exe.' }
 $gcProject = Join-Path $gcRoot '407\407_pj.uvprojx'
+$gcBuildName = 'keil-build'
+if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent) -gt 1) {
+    throw 'Select one diagnostic build.'
+}
+if ($Can6 -or $WheelBench -or $Can6Speed) {
+    $gcConfig = [IO.File]::ReadAllText($gcProject)
+    $gcDefine = '<Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>'
+    if (-not $gcConfig.Contains($gcDefine)) { throw 'CAN6: expected Target 1 preprocessor options not found.' }
+    $gcTest = if ($Can6Speed) { '8' } elseif ($WheelBench) { '7' } else { '6' }
+    $gcOutput = if ($Can6Speed) { 'CAN6Speed' } elseif ($WheelBench) { 'CAN1wheel' } else { 'CAN6' }
+    $gcFlags = ",BOARD_USB_TEST=$gcTest,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=0"
+    $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', "$gcFlags</Define>"))
+    $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', "<OutputName>F407_$gcOutput</OutputName>")
+    $gcConfig = $gcConfig.Replace('<OutputDirectory>.\Objects\', "<OutputDirectory>.\Objects\$gcOutput\")
+    $gcConfig = $gcConfig.Replace('<ListingPath>.\Listings\', "<ListingPath>.\Listings\$gcOutput\")
+    $gcProject = Join-Path $gcRoot "407\F407_${gcOutput}_local.uvprojx"
+    [IO.File]::WriteAllText($gcProject, $gcConfig)
+    New-Item -ItemType Directory -Force -Path (Join-Path $gcRoot "407\Objects\$gcOutput"), (Join-Path $gcRoot "407\Listings\$gcOutput") | Out-Null
+    $gcBuildName = "keil-build-$gcOutput"
+}
 if ($OpenProject) {
     Start-Process -FilePath $Uv4Path -ArgumentList ('"' + $gcProject + '"')
     exit 0
 }
 $gcLogDir = Join-Path $gcRoot '.local\logs'
 New-Item -ItemType Directory -Path $gcLogDir -Force | Out-Null
-$gcLog = Join-Path $gcLogDir 'keil-build.log'
+$gcLog = Join-Path $gcLogDir "$gcBuildName.log"
 $gcArgs = @('-b', ('"' + $gcProject + '"'), '-t', '"Target 1"', '-j0', '-o', ('"' + $gcLog + '"'))
 $gcBuild = Start-Process -FilePath $Uv4Path -ArgumentList $gcArgs -WindowStyle Hidden -Wait -PassThru
 if (Test-Path -LiteralPath $gcLog) { Get-Content -LiteralPath $gcLog }

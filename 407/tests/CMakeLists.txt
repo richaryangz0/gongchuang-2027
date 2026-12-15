@@ -9,6 +9,7 @@ add_library(f407_core
   ../Core/axes.c
   ../Core/pd42.c
   ../Core/pd42_sched.c
+  ../Core/wheel_group.c
   ../Core/mpu6050.c
   ../Core/encoder.c
   ../Core/servo.c
@@ -24,6 +25,8 @@ if(ENABLE_SANITIZERS)
 endif()
 add_executable(core_tests core_tests.c)
 target_link_libraries(core_tests PRIVATE f407_core)
+add_executable(wheel_group_tests wheel_group_tests.c)
+target_link_libraries(wheel_group_tests PRIVATE f407_core)
 add_executable(lcd_tests lcd_tests.c)
 target_link_libraries(lcd_tests PRIVATE f407_core)
 add_executable(match_peripherals_tests match_peripherals_tests.c ../User/match_peripherals.c)
@@ -33,6 +36,7 @@ add_executable(bench_peer bench_peer.c)
 target_link_libraries(bench_peer PRIVATE f407_core)
 enable_testing()
 add_test(NAME firmware_core COMMAND core_tests)
+add_test(NAME firmware_wheel_group COMMAND wheel_group_tests)
 add_test(NAME firmware_lcd COMMAND lcd_tests)
 add_test(NAME firmware_match_peripherals COMMAND match_peripherals_tests)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
