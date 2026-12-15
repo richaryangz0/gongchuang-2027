@@ -370,6 +370,7 @@ def live_loop(args, sender):
 
     # 单张图只有一帧，没有"多帧投票"可言：直接采用
     voter = detect_qr.QrVoter(1, 1) if args.image else detect_qr.QrVoter(args.qr_n, args.qr_k)
+    qr_every = 1 if args.image else max(args.qr_every, 1)
     # 转盘转/停 + 方向：跨帧状态机，静止时保留最近方向（见 detect_turntable.py）
     tracker = detect_turntable.TurntableTracker(
         dir_sign=args.turntable_dir_sign, free_sign=args.turntable_free_sign)
@@ -384,6 +385,7 @@ def live_loop(args, sender):
     lost_emitted = {k: 0.0 for k in last_seen}
     t0 = time.monotonic()
     frames = 0
+    sampled_frames = 0
     period = 1.0 / max(args.hz, 1.0)
     next_t = t0
 
@@ -407,6 +409,8 @@ def live_loop(args, sender):
 
             # 相机/录像按 hz 采样；单张图只跑一次
             if args.image or now >= next_t:
+                # 60 fps 限到 30 Hz 时可能只放行奇数帧，按原始帧号每 10 帧抽一次会全部漏掉。
+                sampled_frames += 1
                 next_t = max(next_t + period, now)
                 t = time.monotonic()
 
@@ -496,8 +500,7 @@ def live_loop(args, sender):
                         sender.send(fmt_ring(t, args.station, r.idx, x, y, r.conf))
                         last_seen["ring"] = t
 
-                qr_every = 1 if args.image else max(args.qr_every, 1)
-                if "qr" in sources and frames % qr_every == 0:
+                if "qr" in sources and sampled_frames % qr_every == 0:
                     q = detect_qr.detect_qr(frame, meta)
                     stable = voter.push(q.text if q else "")
                     if stable:
@@ -577,7 +580,7 @@ def build_parser():
     ap.add_argument("--grasp-face-mm", type=float, default=30.0,
                     help="V2 grasp：物块顶面真实直径 mm（初赛 Φ30）")
     ap.add_argument("--lost-timeout", type=float, default=1.0, help="多久没观测就发 lost")
-    ap.add_argument("--qr-every", type=int, default=10, help="每 N 帧解一次 QR")
+    ap.add_argument("--qr-every", type=int, default=10, help="每 N 个通过 --hz 限频的有效帧解一次 QR")
     ap.add_argument("--qr-n", type=int, default=5)
     ap.add_argument("--qr-k", type=int, default=3)
     ap.add_argument("--disk-polarity", default="dark", choices=["dark", "bright"])
