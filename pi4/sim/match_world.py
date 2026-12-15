@@ -37,13 +37,14 @@ def vehicle_point(pose, point):
 
 
 def pocket_xyz(pose, angle, slot):
-    x, y = rotate(G.TRAY_RADIUS, 0., angle + POCKET_ANGLES[slot])
+    x, y = rotate(G.TRAY_RADIUS, 0., angle + G.TRAY_CAD_ZERO + POCKET_ANGLES[slot])
     return vehicle_point(pose, (x, y + G.TRAY_AXIS[1], G.TRAY_Z))
 
 
 def grip_xyz(snap):
     joints = {k: v["position"] for k, v in snap["joints"].items()}
-    tool = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints)["tool"]
+    tool = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints,
+                   snap.get("tray_zero_deg", 0.))["tool"]
     x, y, z, _ = tool @ [*G.TOOL_CENTER, 1.]
     return (float(x), float(y), float(z)-GRIP_HEIGHT)
 

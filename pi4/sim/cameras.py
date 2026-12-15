@@ -37,7 +37,8 @@ def plane_board(w, h):
 
 def project_pose(snap, role):
     joints = {k: v["position"] for k, v in snap["joints"].items()}
-    matrices = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints)
+    matrices = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints,
+                       snap.get("tray_zero_deg", 0.))
     if role == "rear":
         m = matrices["tray_camera"]
         eye = (m @ [*G.REAR_LENS, 1.])[:3]

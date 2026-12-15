@@ -25,7 +25,7 @@ def rotate(axis, pivot, degrees):
     return m
 
 
-def forward(pose, wheel_deg, pod_deg, joints):
+def forward(pose, wheel_deg, pod_deg, joints, tray_zero_deg=0.):
     """底盘位姿和关节必须使用同一快照。每帧从零位计算，不累乘上一帧。"""
     if (len(pose) != 3 or len(wheel_deg) != 4 or len(pod_deg) != 2 or
             not all(math.isfinite(v) for v in (*pose, *wheel_deg, *pod_deg))):
@@ -42,7 +42,7 @@ def forward(pose, wheel_deg, pod_deg, joints):
     shift = joints["extend_mm"]-AXES["extend_mm"].reference
     tool = lift @ translation(shift * np.asarray(G.EXTEND_DIR))
     jaw = joints["jaw_deg"]
-    tray = chassis @ rotate(z, G.TRAY_AXIS, joints["tray_deg"])
+    tray = chassis @ rotate(z, G.TRAY_AXIS, joints["tray_deg"]+tray_zero_deg)
     transforms = {
         "body": chassis,
         "tower": tower,

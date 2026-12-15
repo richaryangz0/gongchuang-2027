@@ -39,6 +39,9 @@ public:
     };
     const Stats& stats() const { return st_; }
 
+    // 只确认 writeAll 完成。该数值可以跨线程读，不表示 LCD 已显示。
+    uint32_t displayWritten() const { return display_written_.load(); }
+
     double lastRxAgeSec() const;
 
     // 结束本节点的会话。串口线程发 DISARM 后只收反馈，调用方等确认再 stop()。
@@ -71,6 +74,7 @@ private:
     Mailbox<EncoderMsg>* mb_encoder_;
     Mailbox<DisplayMsg>* mb_display_;
     uint32_t display_seq_ = 0;
+    std::atomic<uint32_t> display_written_{0};
     std::string dev_;
     EventLog*   evlog_ = nullptr;
     int  fd_ = -1;

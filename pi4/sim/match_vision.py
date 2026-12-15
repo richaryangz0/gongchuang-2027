@@ -1,16 +1,18 @@
 """异步双摄像头节点。单个在途帧，避免检测积压挤占串口时钟。"""
-from cameras import SyntheticCapture
-from workcell import LiftCheck, WorkcellVision, preview_pair
 import random
 
+from cameras import SyntheticCapture
+from workcell import WorkcellFeedback, WorkcellVision, preview_pair
 
-class VisionNode:
+
+class VisionNode(WorkcellFeedback):
     def __init__(self, args, obs, cmd, send_view):
-        self.args, self.obs, self.cmd = args, obs, cmd
+        self.args = args
         self.send_view = send_view
-        self.vision = WorkcellVision(SyntheticCapture("top", args.task_code, args.top_focal),
-                                     SyntheticCapture("rear", args.task_code, args.rear_focal),
-                                     args.top_focal, bool(args.viewer_port or args.capture_dir))
+        vision = WorkcellVision(SyntheticCapture("top", args.task_code, args.top_focal),
+                                 SyntheticCapture("rear", args.task_code, args.rear_focal),
+                                 args.top_focal, bool(args.viewer_port or args.capture_dir))
+        super().__init__(vision, obs, cmd)
         self.acquiring = self.detecting = None
         self.preview = None
         self.next_detection = 0.
@@ -19,10 +21,8 @@ class VisionNode:
         self.max_gap = 0.
         self.rng = random.Random(args.seed)
         self.recorder = args.recorder
-        self.lift = LiftCheck()
         self.next_image = 0.
         self.saved = set()
-        self.missed_color = None
 
     def capture(self, mode, snap, stamp):
         self.vision.top.snap = self.vision.rear.snap = snap
@@ -47,10 +47,7 @@ class VisionNode:
                     max_gap_ms=round(self.max_gap*1000, 1))
 
     def tick(self, worker, now, arm, station, snapshot):
-        mode = arm.step.watch if arm.step else ""
-        if not arm.step and (station in ("raw", "rough") or
-                             (station == "temp" and arm.batch == 2)):
-            mode = "near"
+        mode = self.mode(arm, station)
         measurement = None
         if self.detecting and self.detecting.done():
             result = self.detecting.result()
@@ -60,6 +57,8 @@ class VisionNode:
             if (mode and result.mode == mode and result.stamp >= arm.started
                     and now-result.stamp < .5):
                 measurement = self.deliver(result, station)
+                self.save(result)
+
         if self.acquiring and self.acquiring.done():
             stamp, tag, snap, top, rear, jpeg, top_jpg, rear_jpg = self.acquiring.result()
             site = snap["station"]
@@ -93,30 +92,9 @@ class VisionNode:
                 self.acquiring = worker.submit(self.capture, mode, snapshot(now), now)
         return measurement
 
-    def deliver(self, result, station):
+    def save(self, result):
         mode, measurement = result.mode, result.measure
-        # 空抓后不在同一次停顿的尾部抢抓。等近点换块或该块转出画面。
-        if mode == "near" and station == "raw" and self.missed_color:
-            if self.missed_color == result.color:
-                return None
-            self.missed_color = None
         if measurement is not None and self.args.capture_dir and mode not in self.saved:
             self.saved.add(mode)
             name = mode.replace(":", "-")
             (self.args.capture_dir / f"{name}.jpg").write_bytes(result.preview)
-        if mode == "verify":
-            publish, complete = self.lift.update(result.stamp, measurement)
-            if not publish:
-                return None
-        else:
-            self.lift.reset()
-        if mode in ("qr", "ring", "stack", "verify", "near") and result.lines:
-            self.obs.sendall(("\n".join(result.lines) + "\n").encode("ascii"))
-        if mode == "near":
-            self.cmd.sendall(f"grasp_found {int(measurement is not None)}\n".encode("ascii"))
-        if mode == "verify":
-            if not complete:
-                return None
-            if not measurement:
-                self.missed_color = self.vision.grip_color
-        return measurement

@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
     bool parking = false;
     std::string input;
     size_t arrived = 0;
+    uint32_t display_published = 0, display_sent = 0;
     bool active = false;
     const char* error = nullptr;
     const auto start = Clock::now();
@@ -163,6 +164,13 @@ int main(int argc, char** argv) {
             continue;
         }
         if (stream && arrived == goals.size()) {
+            if (display_sent != display_published) {
+                cmd.publish(wheelCmd({}));
+                if (link.displayWritten() != display_published) continue;
+                display_sent = display_published;
+                std::puts("display_sent");
+                std::fflush(stdout);
+            }
             char buf[128];
             const auto n = read(STDIN_FILENO, buf, sizeof buf);
             if (n == 0) break;
@@ -200,6 +208,7 @@ int main(int argc, char** argv) {
                 msg.picked = uint16_t(picked);
                 msg.placed = uint16_t(placed);
                 display.publish(msg);
+                ++display_published;
                 continue;
             }
             motion::NavPose p{};

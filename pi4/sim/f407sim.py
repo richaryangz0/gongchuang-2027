@@ -20,7 +20,7 @@ import struct
 import time
 
 from mechanism import Mechanism
-from geometry import POD_YAW_MM
+from geometry import POD_YAW_MM, TRAY_CAD_ZERO
 
 # ---------------------------------------------------------------- 帧常量（契约）
 
@@ -396,6 +396,7 @@ class SimF407:
         """
         return {
             "joints": self.mechanism.snapshot(),
+            "tray_zero_deg": TRAY_CAD_ZERO,
             "display": self.display,
             "pose": [self.pose[0] * 1000.0, self.pose[1] * 1000.0,
                      math.degrees(self.pose[2])],

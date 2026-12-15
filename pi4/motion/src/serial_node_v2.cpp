@@ -277,7 +277,10 @@ void SerialNodeV2::step() {
                 packDisplay(msg, payload);
                 const size_t len = buildFrame(TYPE_DISPLAY, uint16_t(st_.tx_display),
                                               payload, sizeof payload, frame);
-                if (writeAll(frame, len)) ++st_.tx_display;
+                if (writeAll(frame, len)) {
+                    ++st_.tx_display;
+                    display_written_.store(display_seq_);
+                }
             }
         }
         break;

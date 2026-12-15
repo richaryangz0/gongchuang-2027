@@ -79,6 +79,8 @@ class WorkcellVision:
         self.last_mode = ""
         # 空抓后物块留在盘面，投影半径约为近距时的 0.56 倍。持物时约为 1。
         self.grip = VerifyGraspTracker(shrink_ratio=.8)
+        self.track_px = self.grip.track_px
+        self.first_lift = False
         self.grip_color = None
 
     def read(self, mode, station, stamp=None):
@@ -95,9 +97,10 @@ class WorkcellVision:
         if mode != self.last_mode:
             self.tracker.reset()
             self.voter.reset()
-            if mode == "baseline":
+            if mode.partition(":")[0] == "baseline":
                 self.grip.reset()
                 self.grip_color = None
+            self.first_lift = mode == "verify" and self.grip.baseline is not None
             self.last_mode = mode
         if mode == "qr":
             text, corners, _, _ = decode_qr(rear)
@@ -154,7 +157,12 @@ class WorkcellVision:
             # 抬升校验只跟踪本次夹持前建立的基线。断轨后 tracker 会清基线，
             # 继续按缺失帧处理，不能在 verify 阶段拿下一块重新学习尺寸。
             tracked = [] if mode == "verify" and self.grip.baseline is None else candidates
+            # 合爪可使同色物块居中。仅首个抬升样本允许夹持偏移 9 mm 的投影，
+            # 后续帧恢复跟踪门限。基线丢失时绝不放大范围或跨颜色重建。
+            self.grip.track_px = max(self.track_px, 9.*self.focal/53.) if self.first_lift else self.track_px
             ok, confidence = self.grip.update(t, tracked, focus=focus)
+            if ok is not None or self.grip.baseline is None:
+                self.first_lift = False
             if mode == "baseline" and self.grip.baseline is not None:
                 result.measure = self.grip.baseline
             if mode == "verify" and ok is not None:
@@ -183,3 +191,44 @@ class WorkcellVision:
         if math.hypot(b.cx_mm, b.cy_mm) <= 30.:
             result.measure = (b.cx_mm, b.cy_mm)
             result.lines.append(obs_client.fmt_block(t, b.cid, b.cx_mm, b.cy_mm, b.conf))
+
+
+class WorkcellFeedback:
+    """双摄工作模式、视觉投票、发布与工位测量。只依赖 Pi 端输入和通信接口。"""
+
+    def __init__(self, vision, obs, cmd):
+        self.vision, self.obs, self.cmd = vision, obs, cmd
+        self.lift = LiftCheck()
+        self.missed_color = None
+
+    @staticmethod
+    def mode(arm, station):
+        mode = arm.step.watch if arm.step else ""
+        if not arm.step and (station in ("raw", "rough") or
+                             (station == "temp" and arm.batch == 2)):
+            mode = "near"
+        return mode
+
+    def deliver(self, result, station):
+        mode, measurement = result.mode, result.measure
+        # 空抓后不在同一次停顿的尾部抢抓。等近点换块或该块转出画面。
+        if mode == "near" and station == "raw" and self.missed_color:
+            if self.missed_color == result.color:
+                return None
+            self.missed_color = None
+        if mode == "verify":
+            publish, complete = self.lift.update(result.stamp, measurement)
+            if not publish:
+                return None
+        else:
+            self.lift.reset()
+        if mode in ("qr", "ring", "stack", "verify", "near") and result.lines:
+            self.obs.sendall(("\n".join(result.lines) + "\n").encode("ascii"))
+        if mode == "near":
+            self.cmd.sendall(f"grasp_found {int(measurement is not None)}\n".encode("ascii"))
+        if mode == "verify":
+            if not complete:
+                return None
+            if not measurement:
+                self.missed_color = self.vision.grip_color
+        return measurement
