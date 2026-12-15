@@ -1,4 +1,4 @@
-/* 可移植的五轴协议层。仅编入虚拟 407，无 GPIO、CAN 或 PWM 写入。 */
+/* 可移植的五轴协议层。仅虚拟 407 调用，无 GPIO、CAN 或 PWM 写入。 */
 #ifndef GC_AXES_H
 #define GC_AXES_H
 #include "safety.h"
