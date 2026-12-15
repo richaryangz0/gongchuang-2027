@@ -49,6 +49,9 @@ class Snapshot:
     pose_arrived: bool = False            # 是否已到达当前导航目标位姿
     motion_feedback: bool = False         # 运动层已声明支持动作完成消息
     motion_busy: bool = False
+    indexed_pick: bool = False
+    pick_result: bool = None
+    pick_position: int = None
 
     # ---- 407 ----
     f407_state: str = "DISARMED"          # DISARMED/READY/ARMED/FAULT
@@ -100,7 +103,8 @@ class GraspAction:
 
     ALIGN, EXEC, VERIFY = "align", "exec", "verify"
 
-    def __init__(self, now, params, target):
+    def __init__(self, now, params, target, planned=None):
+        self.planned = planned
         self.target = target                   # C.pick 指令用的颜色编号
         self.phase = self.ALIGN
         self.until = now + params.duration("align_s", 1.0)
@@ -123,8 +127,9 @@ class GraspAction:
             if now < self.until:
                 return False, None, None
             self.phase = self.EXEC
-            self.until = now + self.exec_s
-            return False, None, C.pick(self.target)
+            self.until = now + (0. if self.planned is not None else self.exec_s)
+            cmd = C.pick(self.target) if self.planned is None else C.pick_at(self.target, *self.planned)
+            return False, None, cmd
         if self.phase == self.EXEC:
             if now < self.until:
                 return False, None, None
@@ -134,11 +139,24 @@ class GraspAction:
             self.last = None
             self.count = 0
             return False, None, None
-        # VERIFY
-        if self.count >= self.verify_frames:
-            return not snap.motion_busy, bool(self.last), None
-        if now >= self.deadline:
-            return not snap.motion_busy, False, None
+        # 具备原料回执的端点只有抬升后才报告。定位失败可以无视觉票直接否决。
+        if self.planned is not None:
+            if snap.pick_result is False and not snap.motion_busy:
+                return True, False, None
+            if snap.pick_result is True and self.count >= self.verify_frames and not self.last:
+                raise RuntimeError("视觉判空与交接回执冲突")
+            if snap.pick_result is True and self.count >= self.verify_frames:
+                return not snap.motion_busy, True, None
+            if now >= self.deadline:
+                # 回执缺失时，不能假定空抓并重复派发可能已完成的交接。
+                if snap.pick_result is None:
+                    raise RuntimeError("原料抓取回执超时")
+                raise RuntimeError("后盘已交接但决策层缺少抬升确认")
+        else:
+            if self.count >= self.verify_frames:
+                return not snap.motion_busy, bool(self.last), None
+            if now >= self.deadline:
+                return not snap.motion_busy, False, None
         v = snap.grasp_ok
         stamp, received = snap.grasp_stamp, snap.grasp_received
         fresh_s = params.duration("verify_stale_s", 0.3)
@@ -155,6 +173,8 @@ class GraspAction:
             else:
                 self.last, self.count = v, 1
             if self.count >= self.verify_frames:
+                if self.planned is not None:
+                    return False, None, None
                 return not snap.motion_busy, bool(v), None
         return False, None, None
 
@@ -237,6 +257,7 @@ class DecisionEngine:
                 return cmds
             self.grasp_action = None
             if passed:
+                pm.observe_position(pm.current_target(), snap.pick_position)
                 self.stats["picked_correct"] += 1
                 if pm.phase == PickPhase.DIR_UNKNOWN:
                     pm.confirm_pick()                    # 阶段一：出队
@@ -259,6 +280,21 @@ class DecisionEngine:
                 return cmds
             if now < self.grasp_cooldown_until:
                 return cmds                              # 重抓冷却中
+            if snap.indexed_pick:
+                # 同一拍先纳入近点实测，再尝试判向。两个颜色本身不能区分旋向。
+                observed = snap.near_block_color if snap.grasp_found else None
+                if observed in pm.remaining:
+                    if pm.phase == PickPhase.DIR_UNKNOWN:
+                        pm.on_near_block(observed)
+                    else:
+                        pm.observe_position(observed, 0)
+                pm.on_turntable(snap.turntable_direction)
+                target = pm.current_target()
+                if pm.phase == PickPhase.DIR_KNOWN or observed == target:
+                    cmds.append(C.align(0., 0.))
+                    self.grasp_action = GraspAction(now, self.params, target,
+                                                    (pm.locate(target), pm.step))
+                return cmds
             if pm.phase == PickPhase.DIR_UNKNOWN:
                 # 阶段一：先处理方向（进阶段二优先），再按近点颜色决定抓/等
                 if snap.turntable_direction:

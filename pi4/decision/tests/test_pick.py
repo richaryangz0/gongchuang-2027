@@ -97,7 +97,31 @@ def test_phase_two():
     check("抓满3", pm.full())
 
 
+def test_all_disk_phases():
+    from itertools import permutations
+    cases = 0
+    for order in permutations((4, 5, 2)):  # 近、右远、左远
+        for direction, sign in (("cw", -1), ("ccw", 1)):
+            for first in range(3):
+                pm = pk.PickMachine([4, 5, 2])
+                pm.on_near_block(order[first])
+                assert not pm.on_turntable(direction)
+                pm.on_near_block(order[(first-sign) % 3])
+                assert not pm.on_turntable(None)
+                assert pm.on_turntable(direction)
+                expected = [(k-first+sign) % 3 for k in range(3)]
+                assert [pm.locate(c) for c in order] == expected
+                assert pm.on_predicted_result(False) == "chase"
+                assert pm.current_target() == 4 and pm.grabbed == 0
+                assert [pm.locate(c) for c in order] == [(x+sign) % 3 for x in expected]
+                pm.observe_position(order[2], 1)
+                assert [pm.locate(c) for c in order] == [2, 0, 1]
+                cases += 1
+    check("六种摆盘 × 两种旋向 × 三个初相位", cases == 36)
+
+
 def main():
+    test_all_disk_phases()
     test_infer_third_color()
     test_phase_one()
     test_same_block_multi_frame_no_dup()

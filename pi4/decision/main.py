@@ -11,13 +11,16 @@
 
 指令行（出，唯一序列化实现 commands.fmt_cmd，冻结前标暂定）：
     nav <t> <x> <y> <theta> | align <t> <du> <dv> | pick <t> <target>
+    pick_at <t> <color> <position> <direction>  （需协商 indexed_pick）
     place <t> <station> <ring> | show_stats <t> <task_code> <picked> <placed>
 
 状态行（入，骨架占位，待与运动解算/控制信号方冻结）：
     arrived <0|1>       到达当前导航目标（电平；本进程发出 nav 后自动清 0）
     f407 <STATE>        407 状态转发：DISARMED/READY/ARMED/FAULT
     start               一键启动（置位后保持）
-    grasp_found <0|1>   去推算位置是否找到目标（事件量，每 tick 消费后清空）
+    grasp_found <0|1>   目标观测事件，每 tick 消费后清空
+    motion_feedback 1 | indexed_pick 1  依次协商动作回执和三位置抓取
+    action_done <t> | verify_ready <t> | pick_done <t> <ok> <position>
 
 薄壳纪律：本文件不写任何决策逻辑；状态流转在 engine.py，抓取在 pick.py，
 解析在 observations.py，序列化在 commands.py。main 只负责 socket 收发与
@@ -69,6 +72,9 @@ class DecisionMain:
         self.latest = {}          # kind -> (t, fields)，观测行的"最新值"
         self.grasp_received = None
         self.motion_feedback = False
+        self.indexed_pick = False
+        self.pending_indexed = self.verify_ready = False
+        self.pick_result = self.pick_position = None
         self.pending_action = None
         self.trace = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
@@ -98,6 +104,8 @@ class DecisionMain:
                 self.latest.pop(fields["what"], None)
                 return
             if kind == "grasp_ok":
+                if self.indexed_pick and not (self.pending_indexed and self.verify_ready):
+                    return
                 previous = self.latest.get(kind)
                 if fields["conf"] <= 0 or (previous is not None and t <= previous[0]):
                     return
@@ -120,7 +128,20 @@ class DecisionMain:
             self.status["grasp_found"] = parts[1] == "1"
         elif parts == ["motion_feedback", "1"]:
             self.motion_feedback = True
-        elif head == "action_done" and len(parts) == 2 and parts[1] == self.pending_action:
+        elif parts == ["indexed_pick", "1"] and self.motion_feedback:
+            self.indexed_pick = True
+        elif self.pending_indexed and parts == ["verify_ready", self.pending_action]:
+            self.verify_ready = True
+        elif (head == "pick_done" and self.pending_indexed and len(parts) == 4
+              and (self.verify_ready or parts[2] == "0")
+              and parts[1] == self.pending_action and parts[2] in ("0", "1")
+              and parts[3] in ("0", "1", "2")):
+            self.pick_result = parts[2] == "1"
+            self.pick_position = int(parts[3])
+            self.pending_action = None
+            self.pending_indexed = self.verify_ready = False
+        elif (not self.pending_indexed and head == "action_done"
+              and len(parts) == 2 and parts[1] == self.pending_action):
             self.pending_action = None
         # 未知状态行忽略（不进控制环）
 
@@ -129,6 +150,8 @@ class DecisionMain:
         s = Snapshot(now=now)
         s.motion_busy = self.pending_action is not None
         s.motion_feedback = self.motion_feedback
+        s.indexed_pick = self.indexed_pick
+        s.pick_result, s.pick_position = self.pick_result, self.pick_position
         qr = self.latest.get("qr")
         if qr:
             s.qr_text = qr[1]["text"]
@@ -166,6 +189,10 @@ class DecisionMain:
             self._send_cmd(line)
             if self.motion_feedback and c.kind in (C.KIND_PICK, C.KIND_PLACE):
                 self.pending_action = line.split()[1]
+                self.pending_indexed = line.startswith("pick_at ")
+                self.verify_ready = False
+                self.pick_result = self.pick_position = None
+                self.latest.pop("grasp_ok", None)
                 self.latest.pop("block", None)
             if on_command:
                 on_command(line)
