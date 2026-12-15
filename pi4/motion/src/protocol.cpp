@@ -208,6 +208,18 @@ void unpackImu(const uint8_t* p, ImuMsg& m) {
     m.sample_seq = getU16(&p[18]);
 }
 
+bool unpackEncoder(const uint8_t* p, size_t len, EncoderMsg& m) {
+    if (len != ENCODER_PAYLOAD_LEN || getU16(p + 22) != 0) return false;
+    m.ts_us = getU32(p);
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t raw = getU32(p + 4 + 4 * i);
+        m.tot[i] = raw <= INT32_MAX ? int32_t(raw) : -1 - int32_t(~raw);
+        m.z[i] = getU32(p + 12 + 4 * i);
+    }
+    m.enc_seq = getU16(p + 20);
+    return true;
+}
+
 size_t packDisplay(const DisplayMsg& d, uint8_t out[DISPLAY_PAYLOAD_LEN]) {
     for (int i = 0; i < 16; ++i) out[i] = uint8_t(d.task_code[i]);
     putU16(&out[16], d.picked);
@@ -219,6 +231,28 @@ void unpackDisplay(const uint8_t* p, DisplayMsg& d) {
     for (int i = 0; i < 16; ++i) d.task_code[i] = char(p[i]);
     d.picked = getU16(&p[16]);
     d.placed = getU16(&p[18]);
+}
+
+void packAxesTarget(const AxesTarget& t, uint8_t out[AXES_TARGET_LEN]) {
+    putU32(out, t.token);
+    putU32(out+4, t.id);
+    for (int i=0; i<5; ++i) putU32(out+8+4*i, uint32_t(t.goal[i]));
+}
+
+bool unpackAxesState(const uint8_t* p, size_t len, AxesState& state) {
+    if (len != AXES_STATE_LEN) return false;
+    for (int i=32; i<38; ++i) if (p[i] & 0xe0) return false;
+    state.token = getU32(p);
+    state.id = getU32(p+4);
+    state.ts_us = getU32(p+8);
+    for (int i=0; i<5; ++i) state.position[i] = int32_t(getU32(p+12+4*i));
+    state.valid = p[32];
+    state.homed = p[33];
+    state.reached = p[34];
+    state.lower = p[35];
+    state.upper = p[36];
+    state.fault = p[37];
+    return state.token && state.id && !(state.lower & state.upper);
 }
 
 } // namespace motion

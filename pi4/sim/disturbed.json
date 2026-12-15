@@ -1,0 +1,12 @@
+{
+  "backend": "sim",
+  "firmware": "native",
+  "seed": 407,
+  "slip": 0.05,
+  "gyro_bias": 0.001,
+  "gyro_noise": 0.08,
+  "camera_drop": 0.08,
+  "link_delay_ms": 8,
+  "imu_offset_us": 700,
+  "pair_us": 900
+}

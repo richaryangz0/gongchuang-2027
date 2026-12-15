@@ -9,6 +9,13 @@ ctest --test-dir "$SRC/build" --output-on-failure
 python3 -m unittest discover -s "$ROOT/pi4/tests" -v
 python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
 
+# v2 链路使用临时 PTY 和本机 UDP。关节正解测试用 NumPy，3D 网格与 Open3D 留在开发机。
+python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
+python3 "$ROOT/pi4/sim/tests/test_mechanism.py"
+python3 "$ROOT/pi4/sim/tests/test_match.py"
+python3 "$ROOT/pi4/sim/tests/test_runtime.py"
+python3 "$ROOT/pi4/sim/tests/test_link.py"
+
 # ---------------------------------------------------------------- 视觉测试
 # 脚本级 [SKIP] 记账：脚本 exit 0 只表示"没失败"，整套被跳过（环境能力缺失，例如
 # 22.04 的 OpenCV 没链 QUIRC）时退出码与"通过"无法区分。这里统一收集 [SKIP] 行并
@@ -57,6 +64,8 @@ run_py "$VISION/tests/test_placement_geom.py"
 run_py "$VISION/tests/test_obs_lines.py"
 run_py "$VISION/tests/test_stop_detect.py"
 run_py "$VISION/tests/test_turntable.py"
+# 抓取校验（grasp_ok）：抬升窗口物块面积一致性判定（Issue #62）
+run_py "$VISION/tests/test_verify_grasp_synthetic.py"
 # 检测器合成回归：盘/环/二维码/场地坐标换算
 # （2026-12-09 补：这 6 套此前不在 CI 里，和 test_calib_intr 一样属于"红了没人知道"的风险面）
 run_py "$VISION/tests/test_disk_synthetic.py"

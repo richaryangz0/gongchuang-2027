@@ -1,4 +1,5 @@
 #include "safety.h"
+#include "axes.h"
 #include "pd42.h"
 #include "pd42_sched.h"
 #include "mpu6050.h"
@@ -48,6 +49,44 @@ static void arm(Safety *s, uint32_t now) {
     CHECK(safety_receive(s, &f, now, 0));
     CHECK(s->state == SAFE_ARMED);
 }
+static void test_axes(void) {
+    Safety s;
+    AxesTarget a = {0};
+    AxesSample sample = {{-65000, 145000, 3271, 0, -119900}, 31, 31, 15, 8, 2, 0};
+    WireFrame goal = {MSG_AXES_TARGET, 28, 0, {0}};
+    WireFrame state = {0};
+    safety_init(&s, 7);
+    arm(&s, 10);
+    wire_put32(goal.data, s.token);
+    wire_put32(goal.data + 4, 1);
+    wire_put32(goal.data + 8, (uint32_t)-65000);
+    wire_put32(goal.data + 12, 145000);
+    wire_put32(goal.data + 16, 3271);
+    wire_put32(goal.data + 24, (uint32_t)-120000);
+
+    /* The bench path must still reject axis commands even with a valid token. */
+    CHECK(!safety_receive(&s, &goal, 123, 0));
+    CHECK(s.rejected == 1 && s.last_cmd_us == 10 && s.wheel[0] == 0);
+    CHECK(axes_receive(&a, &s, &goal));
+    CHECK(a.id == 1 && a.goal[0] == -65000 && a.goal[4] == -120000);
+    CHECK(!axes_receive(&a, &s, &goal));
+    wire_put32(goal.data + 4, 2);
+    wire_put32(goal.data + 8, 125000);
+    wire_put32(goal.data + 24, 135001);
+    CHECK(!axes_receive(&a, &s, &goal));
+    CHECK(a.id == 1 && a.goal[0] == -65000);
+    CHECK(axes_state(&state, &a, &s, 456, &sample));
+    CHECK(state.type == MSG_AXES_STATE && state.len == 38);
+    CHECK(wire_u32(state.data) == s.token && wire_u32(state.data + 4) == 1);
+    CHECK(wire_u32(state.data + 8) == 456 && (int32_t)wire_u32(state.data + 28) == -119900);
+    CHECK(state.data[34] == 15 && state.data[35] == 8 && state.data[36] == 2);
+    safety_tick(&s, CMD_TIMEOUT_US + 10);
+    CHECK(!axes_state(&state, &a, &s, CMD_TIMEOUT_US + 10, &sample));
+    axes_sync(&a, &s);
+    CHECK(a.id == 0 && a.token == 0);
+    ++checks;
+}
+
 static void test_safety(void) {
     Safety s;
     WireFrame f;
@@ -546,13 +585,14 @@ static void test_servo(void) {
 int main(void) {
     test_wire();
     test_safety();
+    test_axes();
     test_pd42();
     test_pd42_replies();
     test_imu();
     test_encoder();
     test_pd42_sched();
     test_servo();
-    printf("PASS: %u firmware groups (wire, safety, PD42 packets/transactions, MPU6050, encoder, "
+    printf("PASS: %u firmware groups (wire, safety, axes, PD42 packets/transactions, MPU6050, encoder, "
            "PD42 bus scheduling, servo PWM)\n",
            checks);
     return 0;

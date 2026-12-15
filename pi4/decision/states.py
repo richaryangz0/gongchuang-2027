@@ -30,7 +30,7 @@ docs/决策层状态机.md 降级为人读的解释性文档，不要与这里�
       │ 到达
       ▼
     PLACE_TEMP 暂存区放（batch=1 平面 / batch=2 码垛）
-      │ batch=1 → batch=2，回到 PICK
+      │ batch=1 → batch=2，回到 NAV_READ
       │ batch=2 → 继续
       ▼
     RETURN_HOME 回启停区
