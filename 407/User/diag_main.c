@@ -458,6 +458,10 @@ typedef struct {
     uint8_t address;
     char format;
     int active;
+    PD42Request request;
+    uint32_t reply_id;
+    uint8_t reply[10], reply_length;
+    int reply_extended;
 } CanProbe;
 
 static unsigned hex_value(char c) {
@@ -494,7 +498,7 @@ static void can_error_snapshot(void) {
 }
 
 static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
-                       int extended, int16_t rpm, const uint8_t *data) {
+                       int extended, int32_t value, const uint8_t *data) {
     char line[80], *p = append(line, "CAN6 ");
     unsigned k;
     *p++ = probe->format;
@@ -508,9 +512,9 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
         *p++ = ' ';
         p = hex_write(p, id, 8);
         *p++ = ' ';
-        p = put_i32(p, rpm);
+        p = put_i32(p, value);
         *p++ = ' ';
-        for (k = 0; k < 8; ++k)
+        for (k = 0; k < probe->request.reply_len; ++k)
             p = hex_write(p, data[k], 2);
     }
     p = append(p, "\r\n");
@@ -518,6 +522,61 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
     vcp_tx_str(line);
     probe->active = 0;
     probe->last_finished = now;
+}
+
+static void can_preview(char format, const PD42Request *r) {
+    char line[64], *p = append(line, "CAN6 PREVIEW ");
+    unsigned i;
+    *p++ = format;
+    *p++ = ' ';
+    p = hex_write(p, format == 'E' ? 0x1000u | r->bytes[1] : r->bytes[1], 8);
+    *p++ = ' ';
+    for (i = 0; i < r->len; ++i)
+        p = hex_write(p, r->bytes[i], 2);
+    p = append(p, "\r\n");
+    *p = 0;
+    vcp_tx_str(line);
+}
+
+/* 固定样例在 MCU 编码后只写 USB。演示距离/方向/转速都不是装车参数。 */
+static void can_preview_motor(char format, uint8_t address) {
+    PD42Request r;
+    if (format == 'E') {
+        if (pd42_speed_mode(&r, address)) can_preview(format, &r);
+        if (pd42_speed(&r, address, 60.0f, 100)) can_preview(format, &r);
+    } else {
+        if (pdxx_position_mode(&r, address)) can_preview(format, &r);
+        if (pdxx_position(&r, address, 0, 100, 60, 51200)) can_preview(format, &r);
+        if (pdxx_home_config(&r, address, 2, 0, 10)) can_preview(format, &r);
+        if (pdxx_home_trigger(&r, address, 2)) can_preview(format, &r);
+        if (pdxx_home_abort(&r, address)) can_preview(format, &r);
+    }
+    if (pd42_enable(&r, address, 1)) can_preview(format, &r);
+    if (pd42_enable(&r, address, 0)) can_preview(format, &r);
+    if (pd42_brake(&r, address)) can_preview(format, &r);
+    vcp_tx_str("CAN6 PREVIEW END\r\n");
+}
+
+static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *data, uint8_t len,
+                     int32_t *value) {
+    if (len >= 3u && data[0] == 0xc5 && data[1] == probe->address &&
+        data[2] == probe->request.bytes[2]) {
+        probe->reply_length = 0;
+        probe->reply_id = id;
+        probe->reply_extended = extended;
+    } else if (!probe->reply_length || id != probe->reply_id || extended != probe->reply_extended) {
+        return 0;
+    }
+    if (probe->reply_length + len > probe->request.reply_len) {
+        probe->reply_length = 0;
+        return 0;
+    }
+    memcpy(probe->reply + probe->reply_length, data, len);
+    probe->reply_length = (uint8_t)(probe->reply_length + len);
+    if (probe->reply_length != probe->request.reply_len)
+        return 0;
+    probe->reply_length = 0;
+    return pdxx_read_match_reply(&probe->request, probe->reply, probe->request.reply_len, value);
 }
 
 static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
@@ -535,7 +594,7 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
         uint32_t id;
         uint8_t data[8], length;
         int extended, remote, reply;
-        int16_t rpm = 0;
+        int32_t value = 0;
         int received = board_can_read(&id, &extended, &remote, data, &length);
         if (received <= 0) {
             if (received < 0 && probe->active) {
@@ -547,9 +606,9 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
             break;
         }
         if (probe->active && tx > 0 && !remote) {
-            reply = pd42_probe_rpm_reply(data, length, probe->address, &rpm);
+            reply = can_reply(probe, id, extended, data, length, &value);
             if (reply)
-                can_report(probe, now, reply > 0 ? "OK" : "REJECT", id, extended, rpm, data);
+                can_report(probe, now, reply > 0 ? "OK" : "REJECT", id, extended, value, probe->reply);
         }
     }
     if (probe->active && (tx < 0 || now - probe->started >= 30000u)) {
@@ -562,12 +621,18 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
 
 static void can_command(CanProbe *probe, const char *line, unsigned len, int can_ready,
                         uint32_t now) {
-    unsigned high, low, address;
+    unsigned high, low, address, function = 0x29;
     if (len == 5u && !memcmp(line, "CAN6?", 5)) {
         vcp_tx_str(can_ready ? "CAN6 READY 1 500\r\n" : "CAN6 INIT_ERROR\r\n");
         return;
     }
-    if (len != 6u || line[0] != 'R' || line[1] != ' ' || line[3] != ' ' ||
+    if (len == 5u && !memcmp(line, "CAN6+", 5)) {
+        vcp_tx_str(can_ready ? "CAN6 FRAME READY\r\n" : "CAN6 INIT_ERROR\r\n");
+        return;
+    }
+    if (!((len == 6u && (line[0] == 'R' || line[0] == 'P')) ||
+          (len == 9u && line[0] == 'Q' && line[6] == ' ')) ||
+        line[1] != ' ' || line[3] != ' ' ||
         (line[2] != 'E' && line[2] != 'S'))
         return;
     high = hex_value(line[4]);
@@ -579,8 +644,22 @@ static void can_command(CanProbe *probe, const char *line, unsigned len, int can
         vcp_tx_str("CAN6 BUSY\r\n");
         return;
     }
+    if (line[0] == 'P') {
+        can_preview_motor(line[2], (uint8_t)address);
+        return;
+    }
+    if (line[0] == 'Q') {
+        high = hex_value(line[7]);
+        low = hex_value(line[8]);
+        if (high > 15u || low > 15u)
+            return;
+        function = high * 16u + low;
+    }
+    if (!pdxx_read_match(&probe->request, (uint8_t)address, (uint8_t)function))
+        return;
     probe->format = line[2];
     probe->address = (uint8_t)address;
+    probe->reply_length = 0;
     if (!can_ready) {
         can_report(probe, now, "INIT_ERROR", 0, 0, 0, 0);
         return;
@@ -591,7 +670,7 @@ static void can_command(CanProbe *probe, const char *line, unsigned len, int can
         return;
     }
     CAN_ClearFlag(CAN1, CAN_FLAG_LEC);
-    probe->mailbox = board_can_probe_start(probe->address, probe->format == 'E');
+    probe->mailbox = board_can_probe_start(probe->address, probe->format == 'E', (uint8_t)function);
     if (probe->mailbox < 0) {
         can_error_snapshot();
         can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
@@ -603,7 +682,7 @@ static void can_command(CanProbe *probe, const char *line, unsigned len, int can
 
 int main(void) {
     CanProbe probe = {0};
-    char line[6];
+    char line[9];
     uint8_t byte;
     unsigned size = 0;
     board_init();

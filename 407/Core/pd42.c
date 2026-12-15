@@ -57,6 +57,67 @@ int pd42_enable(PD42Request *r, uint8_t a, int enable) {
     return packet(r, a, 0xfa, 1, 7);
 }
 int pd42_brake(PD42Request *r, uint8_t a) { return packet(r, a, 0xfc, 0, 6); }
+int pdxx_position_mode(PD42Request *r, uint8_t a) {
+    r->bytes[3] = 0;
+    return packet(r, a, 0x62, 1, 7);
+}
+int pdxx_position(PD42Request *r, uint8_t a, uint8_t reverse, uint8_t accel,
+                  uint16_t rpm, uint32_t position) {
+    if (reverse > 1u || accel > 200u || !rpm || rpm > 6000u)
+        return 0;
+    r->bytes[3] = reverse;
+    r->bytes[4] = accel;
+    r->bytes[5] = (uint8_t)(rpm >> 8);
+    r->bytes[6] = (uint8_t)rpm;
+    be32(r->bytes + 7, position);
+    return packet(r, a, 0xf2, 8, 6);
+}
+int pdxx_home_config(PD42Request *r, uint8_t a, uint8_t side, uint8_t reverse, uint32_t rpm) {
+    /* V1.0 §4.5.2 的表中 2=左有限位、3=右有限位。同页例文不一致，方向须实机确认。 */
+    if ((side != 2u && side != 3u) || reverse > 1u || !rpm || rpm > 6000u)
+        return 0;
+    r->bytes[3] = side;
+    r->bytes[4] = reverse;
+    be32(r->bytes + 5, rpm);
+    r->bytes[9] = r->bytes[10] = 0;
+    return packet(r, a, 0x91, 8, 14);
+}
+int pdxx_home_trigger(PD42Request *r, uint8_t a, uint8_t mode) {
+    if (mode > 2u)
+        return 0;
+    r->bytes[3] = mode;
+    return packet(r, a, 0x92, 1, 7);
+}
+int pdxx_home_abort(PD42Request *r, uint8_t a) { return packet(r, a, 0x93, 0, 6); }
+int pdxx_read_match(PD42Request *r, uint8_t a, uint8_t fn) {
+    switch (fn) {
+    case 0x29: return pd42_read_rpm(r, a);
+    case 0x2a: return packet(r, a, fn, 0, 10);
+    case 0x2d: /* 堵转 */
+    case 0x2f: /* 使能 */
+    case 0x30: /* 到位 */
+    case 0x96: /* 回零 */
+        return packet(r, a, fn, 0, 7);
+    default: return 0;
+    }
+}
+
+int pdxx_read_match_reply(const PD42Request *r, const uint8_t *p, uint8_t n, int32_t *value) {
+    uint8_t fn = r->bytes[2];
+    if ((n != 7u && n != 8u && n != 10u) || n != r->reply_len ||
+        p[0] != 0xc5 || p[1] != r->bytes[1] || p[2] != fn ||
+        p[n-1u] != 0x5c || p[n-2u] != sum(p, n-2u))
+        return 0;
+    if (p[3] != 1u)
+        return -1;
+    if (n == 8u)
+        *value = pd42_reply_rpm(p);
+    else if (n == 10u)
+        *value = (int32_t)get32(p+4);
+    else
+        *value = p[4];
+    return 1;
+}
 int pd42_reply_pid(const uint8_t r[18], uint32_t *p, uint32_t *i, uint32_t *d) {
     if ((r[2] != 0x26 && r[2] != 0x73) || r[0] != 0xc5 || r[3] != 1 || r[17] != 0x5c ||
         sum(r, 16) != r[16])

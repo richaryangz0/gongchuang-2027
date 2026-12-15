@@ -657,9 +657,9 @@ static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     return can_send_data(id, 1, p, n);
 }
 #if BOARD_USB_TEST == 6
-int board_can_probe_start(uint8_t address, int extended) {
+int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
-    if (address > (extended ? 15u : 127u) || !pd42_read_rpm(&request, address))
+    if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
         return -1;
     return can_send_data(extended ? (0x1000u | address) : address, extended,
                          request.bytes, request.len);

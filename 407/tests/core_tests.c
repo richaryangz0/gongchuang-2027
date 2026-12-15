@@ -599,11 +599,38 @@ static void test_servo(void) {
     CHECK(servo_pwm_off() == 0u); /* 0 = 不输出脉冲 */
     ++checks;
 }
+static void test_pdxx_match(void) {
+    PD42Request r;
+    int32_t value = 0;
+    uint8_t position[] = {0xc5, 1, 0x2a, 1, 0, 7, 0xd0, 0, 0xc8, 0x5c};
+    CHECK(!pdxx_read_match(&r, 1, 0x92));
+    CHECK(pdxx_read_match(&r, 1, 0x2a));
+    CHECK(r.len == 5u && r.reply_len == 10u && !memcmp(r.bytes, "\xc5\x01\x2a\xf0\x5c", 5));
+    CHECK(!pdxx_read_match_reply(&r, position, 8, &value));
+    CHECK(pdxx_read_match_reply(&r, position, 10, &value) == 1 && value == 512000);
+    position[4] = position[5] = position[6] = position[7] = 0xff;
+    position[8] = 0xed;
+    CHECK(pdxx_read_match_reply(&r, position, 10, &value) == 1 && value == -1);
+    CHECK(pdxx_read_match(&r, 5, 0x96) && r.reply_len == 7u);
+    CHECK(pdxx_position_mode(&r, 5) && r.bytes[2] == 0x62 && r.bytes[3] == 0);
+    CHECK(pdxx_position(&r, 1, 0, 100, 2000, 512000));
+    CHECK(r.len == 13u && r.reply_len == 6u);
+    CHECK(!memcmp(r.bytes, "\xc5\x01\xf2\x00\x64\x07\xd0\x00\x07\xd0\x00\xca\x5c", 13));
+    CHECK(!pdxx_position(&r, 5, 2, 100, 60, 51200));
+    CHECK(!pdxx_home_config(&r, 5, 1, 0, 10));
+    CHECK(pdxx_home_config(&r, 5, 2, 0, 10) && r.bytes[2] == 0x91 && r.reply_len == 14u);
+    CHECK(!pdxx_home_trigger(&r, 5, 3));
+    CHECK(pdxx_home_trigger(&r, 5, 2) && r.bytes[2] == 0x92);
+    CHECK(pdxx_home_abort(&r, 5) && r.bytes[2] == 0x93);
+    ++checks;
+}
+
 int main(void) {
     test_wire();
     test_safety();
     test_axes();
     test_pd42();
+    test_pdxx_match();
     test_pd42_replies();
     test_imu();
     test_encoder();

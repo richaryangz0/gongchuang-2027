@@ -44,6 +44,16 @@ int pd42_write_pid(PD42Request *r, uint8_t address, uint32_t p, uint32_t i, uint
 int pd42_read_rpm(PD42Request *r, uint8_t address);    /* 读电机轴转速 */
 int pd42_enable(PD42Request *r, uint8_t address, int enable); /* 使能/失能 */
 int pd42_brake(PD42Request *r, uint8_t address);       /* 刹车 */
+int pdxx_position_mode(PD42Request *r, uint8_t address);
+int pdxx_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
+                  uint16_t rpm, uint32_t position);
+int pdxx_home_config(PD42Request *r, uint8_t address, uint8_t side, uint8_t reverse, uint32_t rpm);
+int pdxx_home_trigger(PD42Request *r, uint8_t address, uint8_t mode);
+int pdxx_home_abort(PD42Request *r, uint8_t address);
+/* 比赛台架仅开放已列出的只读功能。反馈校验后输出原厂单位。 */
+int pdxx_read_match(PD42Request *r, uint8_t address, uint8_t function);
+int pdxx_read_match_reply(const PD42Request *r, const uint8_t *data, uint8_t length,
+                          int32_t *value);
 /* ---- 解析回帧 ---- */
 int pd42_reply_pid(const uint8_t reply[18], uint32_t *p, uint32_t *i, uint32_t *d); /* 解析 PID 回帧 */
 int16_t pd42_reply_rpm(const uint8_t reply[8]);        /* 解析转速回帧 */

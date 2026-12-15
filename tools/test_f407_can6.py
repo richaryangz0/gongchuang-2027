@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import f407_can6
+import f407_match_frames
 
 
 class DiagnosticPeer:
@@ -73,6 +74,23 @@ class Can6Tests(unittest.TestCase):
     def test_bad_frame_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "回包校验失败"):
             self.run_probe(DiagnosticPeer(bad_checksum=4))
+
+    def test_match_reads_signed_position(self):
+        raw = "C5012A01FFFFFFFFED5C"
+        reply = f"CAN6 E 01 OK E 00000001 -1 {raw}"
+        self.assertEqual(f407_match_frames.read_reply(reply, 1, "E", 0x2a), ("OK", "E", 1, -1))
+        with self.assertRaises(ValueError):
+            f407_match_frames.read_reply(reply.replace("-1 ", "1 "), 1, "E", 0x2a)
+        with self.assertRaises(ValueError):
+            f407_match_frames.read_reply(reply[:-4] + "EC5C", 1, "E", 0x2a)
+
+    def test_match_preview_expected_formats(self):
+        wheel = f407_match_frames.expected_preview(1, "E")
+        arm = f407_match_frames.expected_preview(5, "S")
+        self.assertEqual([x[2][2] for x in wheel], [0x62, 0xf1, 0xfa, 0xfa, 0xfc])
+        self.assertEqual([x[2][2] for x in arm], [0x62, 0xf2, 0x91, 0x92, 0x93, 0xfa, 0xfa, 0xfc])
+        self.assertEqual(wheel[0][:2], ("E", 0x1001))
+        self.assertEqual(arm[0][:2], ("S", 0x005))
 
 
 if __name__ == "__main__":

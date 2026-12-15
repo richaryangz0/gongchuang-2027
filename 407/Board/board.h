@@ -233,6 +233,6 @@ int board_can_init(void);
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
 #if BOARD_USB_TEST == 6
 /* 私有协议只读探测。标准帧地址 1..127，扩展帧地址 1..15。 */
-int board_can_probe_start(uint8_t address, int extended);
+int board_can_probe_start(uint8_t address, int extended, uint8_t function);
 #endif
 #endif
