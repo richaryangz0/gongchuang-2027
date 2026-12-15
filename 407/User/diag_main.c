@@ -462,7 +462,17 @@ typedef struct {
     uint32_t reply_id;
     uint8_t reply[10], reply_length;
     int reply_extended;
+    int quiet;
+    const char *status;
 } CanProbe;
+
+typedef struct {
+    uint32_t started, duration, next, period;
+    uint32_t sent, replies[6], sum_us, max_us;
+    unsigned rate;
+    char workload;
+    int active, pending;
+} CanLoad;
 
 static unsigned hex_value(char c) {
     if (c >= '0' && c <= '9')
@@ -501,6 +511,11 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
                        int extended, int32_t value, const uint8_t *data) {
     char line[80], *p = append(line, "CAN6 ");
     unsigned k;
+    probe->active = 0;
+    probe->last_finished = now;
+    probe->status = status;
+    if (probe->quiet)
+        return;
     *p++ = probe->format;
     *p++ = ' ';
     p = hex_write(p, probe->address, 2);
@@ -520,8 +535,6 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
     p = append(p, "\r\n");
     *p = 0;
     vcp_tx_str(line);
-    probe->active = 0;
-    probe->last_finished = now;
 }
 
 static void can_preview(char format, const PD42Request *r) {
@@ -619,15 +632,164 @@ static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
     }
 }
 
-static void can_command(CanProbe *probe, const char *line, unsigned len, int can_ready,
-                        uint32_t now) {
+static void can_start_probe(CanProbe *probe, char format, uint8_t address, uint8_t function,
+                            int can_ready, uint32_t now) {
+    if (!pdxx_read_match(&probe->request, address, function))
+        return;
+    probe->format = format;
+    probe->address = address;
+    probe->reply_length = 0;
+    if (!can_ready) {
+        can_report(probe, now, "INIT_ERROR", 0, 0, 0, 0);
+        return;
+    }
+    if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET) {
+        can_error_snapshot();
+        can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
+        return;
+    }
+    CAN_ClearFlag(CAN1, CAN_FLAG_LEC);
+    probe->started = now;
+    probe->mailbox = board_can_probe_start(address, format == 'E', function);
+    if (probe->mailbox < 0) {
+        can_error_snapshot();
+        can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
+        return;
+    }
+    probe->active = 1;
+}
+
+static void can_load_finish(CanLoad *load, CanProbe *probe, uint32_t now, const char *status) {
+    char line[144], *p = append(line, "CAN6 LOAD ");
+    uint32_t fields[] = {load->rate, now - load->started, load->sent, load->sum_us,
+                         load->max_us, load->replies[0], load->replies[1], load->replies[2],
+                         load->replies[3], load->replies[4], load->replies[5]};
+    unsigned i;
+    *p++ = load->workload;
+    for (i = 0; i < sizeof(fields)/sizeof(fields[0]); ++i) {
+        *p++ = ' ';
+        p = put_u32(p, fields[i]);
+    }
+    *p++ = ' ';
+    p = append(p, status);
+    p = append(p, "\r\n");
+    *p = 0;
+    vcp_tx_str(line);
+    load->active = 0;
+    probe->quiet = 0;
+}
+
+static void can_load_tick(CanLoad *load, CanProbe *probe, uint32_t now) {
+    uint8_t address, function = 0x29;
+    if (!load->active || probe->active)
+        return;
+    if (load->pending) {
+        const uint32_t elapsed = probe->last_finished - probe->started;
+        load->pending = 0;
+        if (strcmp(probe->status, "OK")) {
+            can_load_finish(load, probe, probe->last_finished, probe->status);
+            return;
+        }
+        ++load->replies[probe->address - 1u];
+        load->sum_us += elapsed;
+        if (elapsed > load->max_us)
+            load->max_us = elapsed;
+    }
+    if (now - load->started >= load->duration) {
+        can_load_finish(load, probe, now, "DONE");
+        return;
+    }
+    if ((int32_t)(now - load->next) < 0 || now - probe->last_finished < 2000u)
+        return;
+    address = (uint8_t)(load->sent % 6u + 1u);
+    if (load->workload == 'M' && (load->sent / 6u) % 2u)
+        function = 0x2a;
+    load->next += load->period;
+    if ((int32_t)(now - load->next) >= 0)
+        load->next = now + load->period; /* 避免延迟后补发历史任务。 */
+    ++load->sent;
+    load->pending = 1;
+    can_start_probe(probe, address <= 4u ? 'E' : 'S', address, function, 1, now);
+}
+
+static int can_load_start(CanLoad *load, CanProbe *probe, const char *line, uint32_t now) {
+    unsigned i, rate = 0, seconds = 0;
+    if ((line[2] != 'R' && line[2] != 'M') || line[1] != ' ' ||
+        line[3] != ' ' || line[7] != ' ')
+        return 0;
+    for (i = 4; i <= 9; ++i) {
+        if (i == 7)
+            continue;
+        if (line[i] < '0' || line[i] > '9')
+            return 0;
+        if (i < 7)
+            rate = 10u * rate + (unsigned)(line[i] - '0');
+        else
+            seconds = 10u * seconds + (unsigned)(line[i] - '0');
+    }
+    if (rate < 10u || rate > 500u || !seconds || seconds > 30u)
+        return 0;
+    memset(load, 0, sizeof(*load));
+    load->workload = line[2];
+    load->rate = rate;
+    load->period = (1000000u + rate - 1u) / rate;
+    load->duration = seconds * 1000000u;
+    load->started = load->next = now;
+    load->active = probe->quiet = 1;
+    return 1;
+}
+
+static void can_command(CanProbe *probe, CanLoad *load, PD42Bus *bus, const char *line,
+                        unsigned len, unsigned *bitrate, uint32_t now) {
     unsigned high, low, address, function = 0x29;
+    if (load->active) {
+        if (len == 1u && line[0] == 'X') {
+            if (probe->active && probe->mailbox >= 0)
+                bus->abort(bus->ctx, probe->mailbox);
+            probe->active = 0;
+            probe->last_finished = now;
+            can_load_finish(load, probe, now, "CANCELLED");
+        }
+        return;
+    }
     if (len == 5u && !memcmp(line, "CAN6?", 5)) {
-        vcp_tx_str(can_ready ? "CAN6 READY 1 500\r\n" : "CAN6 INIT_ERROR\r\n");
+        char response[32], *p = response;
+        if (*bitrate) {
+            p = append(p, "CAN6 READY 1 ");
+            p = put_u32(p, *bitrate);
+            p = append(p, "\r\n");
+            *p = 0;
+            vcp_tx_str(response);
+        } else {
+            vcp_tx_str("CAN6 INIT_ERROR\r\n");
+        }
         return;
     }
     if (len == 5u && !memcmp(line, "CAN6+", 5)) {
-        vcp_tx_str(can_ready ? "CAN6 FRAME READY\r\n" : "CAN6 INIT_ERROR\r\n");
+        vcp_tx_str(*bitrate ? "CAN6 FRAME READY\r\n" : "CAN6 INIT_ERROR\r\n");
+        return;
+    }
+    if (len == 5u && !memcmp(line, "LOAD?", 5)) {
+        vcp_tx_str("CAN6 LOAD READY\r\n");
+        return;
+    }
+    if (len == 6u && line[0] == 'B' && line[1] == ' ' && !probe->active) {
+        unsigned requested = 0, i;
+        for (i = 2; i < 6u; ++i) {
+            if (line[i] < '0' || line[i] > '9')
+                return;
+            requested = 10u * requested + (unsigned)(line[i] - '0');
+        }
+        if (requested == 125u || requested == 250u || requested == 500u || requested == 1000u) {
+            if (requested != *bitrate)
+                *bitrate = board_can_probe_bitrate(requested) ? requested : 0u;
+            vcp_tx_str(*bitrate ? "CAN6 BITRATE OK\r\n" : "CAN6 INIT_ERROR\r\n");
+        }
+        return;
+    }
+    if (len == 10u && line[0] == 'L') {
+        if (!*bitrate || probe->active || !can_load_start(load, probe, line, now))
+            vcp_tx_str("CAN6 LOAD INVALID\r\n");
         return;
     }
     if (!((len == 6u && (line[0] == 'R' || line[0] == 'P')) ||
@@ -655,52 +817,37 @@ static void can_command(CanProbe *probe, const char *line, unsigned len, int can
             return;
         function = high * 16u + low;
     }
-    if (!pdxx_read_match(&probe->request, (uint8_t)address, (uint8_t)function))
-        return;
-    probe->format = line[2];
-    probe->address = (uint8_t)address;
-    probe->reply_length = 0;
-    if (!can_ready) {
-        can_report(probe, now, "INIT_ERROR", 0, 0, 0, 0);
-        return;
-    }
-    if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET) {
-        can_error_snapshot();
-        can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
-        return;
-    }
-    CAN_ClearFlag(CAN1, CAN_FLAG_LEC);
-    probe->mailbox = board_can_probe_start(probe->address, probe->format == 'E', (uint8_t)function);
-    if (probe->mailbox < 0) {
-        can_error_snapshot();
-        can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
-        return;
-    }
-    probe->started = now;
-    probe->active = 1;
+    can_start_probe(probe, line[2], (uint8_t)address, (uint8_t)function, *bitrate != 0u, now);
 }
 
 int main(void) {
     CanProbe probe = {0};
-    char line[9];
+    CanLoad load = {0};
+    char line[10];
     uint8_t byte;
     unsigned size = 0;
     board_init();
     board_usb_init();
     PD42Bus bus = board_can_bus();
-    int can_ready = board_can_init();
+    unsigned bitrate = board_can_init() ? 500u : 0u;
     probe.last_finished = board_micros() - 2000u;
     diag_line();
     for (;;) {
         unsigned budget;
         board_watchdog_feed();
-        if (can_ready)
+        if (bitrate)
             can_poll_probe(&probe, &bus, board_micros());
-        if (board_take_rx_fault())
+        if (load.active && !board_usb_configured())
+            can_command(&probe, &load, &bus, "X", 1, &bitrate, board_micros());
+        can_load_tick(&load, &probe, board_micros());
+        if (board_take_rx_fault()) {
             size = sizeof(line) + 1u; /* 不把溢出前后的命令片段拼起来。 */
+            if (load.active)
+                can_command(&probe, &load, &bus, "X", 1, &bitrate, board_micros());
+        }
         for (budget = 16; budget && board_rx_byte(&byte); --budget) {
             if (byte == '\r' || byte == '\n') {
-                can_command(&probe, line, size, can_ready, board_micros());
+                can_command(&probe, &load, &bus, line, size, &bitrate, board_micros());
                 size = 0;
             } else if (size < sizeof(line)) {
                 line[size++] = (char)byte;

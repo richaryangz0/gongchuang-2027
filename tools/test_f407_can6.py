@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import f407_can6
+import f407_can_load
 import f407_match_frames
 
 
@@ -91,6 +92,42 @@ class Can6Tests(unittest.TestCase):
         self.assertEqual([x[2][2] for x in arm], [0x62, 0xf2, 0x91, 0x92, 0x93, 0xfa, 0xfa, 0xfc])
         self.assertEqual(wheel[0][:2], ("E", 0x1001))
         self.assertEqual(arm[0][:2], ("S", 0x005))
+
+    def test_load_uses_measured_rate_and_per_node_counts(self):
+        low = f407_can_load.parse_stage(
+            "CAN6 LOAD M 100 5000000 498 170000 600 83 83 83 83 83 83 DONE", "M", 100, 5)
+        self.assertTrue(low.passed)
+        self.assertAlmostEqual(low.rate, 99.6)
+        saturated = f407_can_load.parse_stage(
+            "CAN6 LOAD M 500 5000000 1500 300000 600 250 250 250 250 250 250 DONE", "M", 500, 5)
+        self.assertFalse(saturated.passed)
+        self.assertEqual(saturated.rate, 300)
+        fault = f407_can_load.parse_stage(
+            "CAN6 LOAD M 100 110100 12 5000 600 2 2 2 2 2 1 TX_ERROR", "M", 100, 5)
+        self.assertFalse(fault.passed)
+        self.assertEqual(fault.sent - fault.ok, 1)
+        with self.assertRaises(ValueError):
+            f407_can_load.parse_stage(
+                "CAN6 LOAD M 100 5000000 498 170000 600 83 83 83 83 81 85 DONE", "M", 100, 5)
+
+    def test_load_sweep_sets_local_bitrate_and_stops_after_failed_stage(self):
+        class LoadPeer(DiagnosticPeer):
+            def write(self, command):
+                self.sent.append(command.decode().strip())
+                responses = {
+                    b"LOAD?\n": b"CAN6 LOAD READY\r\n",
+                    b"B 1000\n": b"CAN6 BITRATE OK\r\n",
+                    b"L M 025 05\n": b"CAN6 LOAD M 25 5000000 125 30000 500 21 21 21 21 21 20 DONE\r\n",
+                    b"L M 050 05\n": b"CAN6 LOAD M 50 110100 12 5000 600 2 2 2 2 2 1 TX_ERROR\r\n",
+                }
+                self.incoming.append(responses[command])
+        peer = LoadPeer()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = f407_can_load.sweep(peer, (25, 50, 100), 5, "M", 1000)
+        self.assertEqual(code, 1)
+        self.assertEqual(peer.sent, ["LOAD?", "B 1000", "L M 025 05", "L M 050 05"])
+        self.assertIn("最高通过档位 25 次/秒", output.getvalue())
 
 
 if __name__ == "__main__":

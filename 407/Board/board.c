@@ -699,7 +699,7 @@ int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint
     memcpy(data, m.Data, *len);
     return 1;
 }
-int board_can_init(void) {
+static int can_init_with_prescaler(uint16_t prescaler) {
     CAN_InitTypeDef c;
     CAN_FilterInitTypeDef f;
     RCC_ClocksTypeDef clocks;
@@ -712,7 +712,7 @@ int board_can_init(void) {
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
     gpio_af(GPIOB, GPIO_Pin_8 | GPIO_Pin_9, GPIO_AF_CAN1, 8, 9);
     CAN_StructInit(&c);
-    c.CAN_Prescaler = 6;
+    c.CAN_Prescaler = prescaler;
     c.CAN_BS1 = CAN_BS1_10tq;
     c.CAN_BS2 = CAN_BS2_3tq;
     c.CAN_NART = ENABLE;
@@ -729,3 +729,15 @@ int board_can_init(void) {
     CAN_FilterInit(&f);
     return 1;
 }
+
+int board_can_init(void) { return can_init_with_prescaler(6); }
+
+#if BOARD_USB_TEST == 6
+int board_can_probe_bitrate(unsigned kbps) {
+    if (kbps != 125u && kbps != 250u && kbps != 500u && kbps != 1000u)
+        return 0;
+    /* 42 MHz APB1，1 + 10 + 3 = 14 TQ。只在诊断空闲态切换 407 本地波特率。 */
+    CAN_DeInit(MOTOR_CAN);
+    return can_init_with_prescaler((uint16_t)(3000u / kbps));
+}
+#endif
