@@ -654,9 +654,13 @@ static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n)
 }
 static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
+#if BOARD_USB_TEST == 8
+    return can_send_data(id, id >= 0x1000u, p, n);
+#else
     return can_send_data(id, 1, p, n);
+#endif
 }
-#if BOARD_USB_TEST == 6
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
@@ -732,7 +736,7 @@ static int can_init_with_prescaler(uint16_t prescaler) {
 
 int board_can_init(void) { return can_init_with_prescaler(6); }
 
-#if BOARD_USB_TEST == 6
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
 int board_can_probe_bitrate(unsigned kbps) {
     if (kbps != 125u && kbps != 250u && kbps != 500u && kbps != 1000u)
         return 0;

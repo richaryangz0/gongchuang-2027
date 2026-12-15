@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import f407_can6
 import f407_can_load
+import f407_can6_speed
 import f407_match_frames
 import f407_wheel_bench
 
@@ -148,6 +149,33 @@ class Can6Tests(unittest.TestCase):
             peer = WheelPeer()
             self.assertEqual(f407_wheel_bench.bench(peer, run=True), 0)
             self.assertEqual(peer.sent, [b"WHEEL?\n", b"WHEEL ARM\n", b"WHEEL GO\n"])
+
+
+    def test_speed_six_addresses_in_one_usb_line(self):
+        class SpeedPeer(DiagnosticPeer):
+            result = b"CAN6 SPEED RESULT 3F 3F 3F 3F 00\r\n"
+
+            def write(self, command):
+                self.sent.append(command)
+                responses = {
+                    b"SPEED?\n": b"CAN6 SPEED READY 6 20 600\r\n",
+                    b"V +10 -12 +14 -16 +18 -20\n": b"CAN6 SPEED ARMED\r\n",
+                    b"GO6\n": self.result,
+                }
+                self.incoming.append(responses[command])
+        rpm = f407_can6_speed.targets("10,-12,14,-16,18,-20")
+        with contextlib.redirect_stdout(io.StringIO()):
+            probe = SpeedPeer()
+            self.assertEqual(f407_can6_speed.bench(probe), 0)
+            self.assertEqual(probe.sent, [b"SPEED?\n"])
+            motion = SpeedPeer()
+            self.assertEqual(f407_can6_speed.bench(motion, rpm), 0)
+            self.assertEqual(motion.sent, [b"SPEED?\n", b"V +10 -12 +14 -16 +18 -20\n", b"GO6\n"])
+            bad_stop = SpeedPeer()
+            bad_stop.result = b"CAN6 SPEED RESULT 3F 3F 3F 1F 20\r\n"
+            with self.assertRaisesRegex(ValueError, "未确认失能"):
+                f407_can6_speed.bench(bad_stop, rpm)
+        self.assertEqual(f407_can6_speed.targets("10,0,-14,16"), [10, 0, -14, 16, 0, 0])
 
 
 if __name__ == "__main__":

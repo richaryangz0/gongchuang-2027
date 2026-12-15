@@ -447,8 +447,11 @@ int main(void) {
         }
     }
 }
-#elif BOARD_USB_TEST == 6
+#elif BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
 #include "usbd_cdc_vcp.h"
+#if BOARD_USB_TEST == 8
+#include "can6_speed.h"
+#endif
 
 /* CDC 每条 R E 01 或 R S 01 只查询一个节点。收到命令前 CAN 不发送。 */
 typedef struct {
@@ -822,34 +825,182 @@ static void can_command(CanProbe *probe, CanLoad *load, PD42Bus *bus, const char
     can_start_probe(probe, line[2], (uint8_t)address, (uint8_t)function, *bitrate != 0u, now);
 }
 
+#if BOARD_USB_TEST == 8
+static int can6_speed_running(const Can6Speed *speed) {
+    return speed->phase > CS_IDLE && speed->phase < CS_DONE;
+}
+
+static int can6_speed_parse(const char *line, unsigned size, int8_t *rpm) {
+    unsigned i;
+    if (size != 25u || line[0] != 'V')
+        return 0;
+    for (i = 0; i < CAN6_SPEED_COUNT; ++i) {
+        const char *field = line + 1u + 4u * i;
+        int value;
+        if (field[0] != ' ' || (field[1] != '+' && field[1] != '-') ||
+            field[2] < '0' || field[2] > '9' || field[3] < '0' || field[3] > '9')
+            return 0;
+        value = 10 * (field[2] - '0') + (field[3] - '0');
+        rpm[i] = (int8_t)(field[1] == '-' ? -value : value);
+    }
+    return 1;
+}
+
+static void can6_speed_log(unsigned motor, unsigned phase, const char *tag, int rpm) {
+    char line[56], *p = append(line, "CAN6 SPEED ");
+    p = append(p, tag);
+    *p++ = ' ';
+    p = put_u32(p, motor + 1u);
+    *p++ = ' ';
+    p = put_u32(p, phase);
+    *p++ = ' ';
+    p = put_i32(p, rpm);
+    *append(p, "\r\n") = 0;
+    vcp_tx_str(line);
+}
+
+static void can6_speed_tick(Can6Speed *speed, PD42Transaction *tx, int cancel, uint32_t now) {
+    unsigned i;
+    if (can6_speed_should_stop(speed, cancel, now)) {
+        if (cancel)
+            speed->failed |= speed->selected;
+        if (tx->state == PD42_TX || tx->state == PD42_ACK)
+            pd42_cancel(tx, now);
+        pd42_transaction_init(tx, tx->bus, now);
+        can6_speed_stop(speed, now);
+    }
+    pd42_tick(tx, now);
+    for (i = 0; i < 8u && tx->state != PD42_TX; ++i) {
+        uint8_t data[8], len;
+        uint32_t id;
+        int extended, remote;
+        const int received = board_can_read(&id, &extended, &remote, data, &len);
+        if (received < 0 && tx->state == PD42_ACK)
+            pd42_cancel(tx, now);
+        if (received <= 0)
+            break;
+        pd42_receive(tx, id, extended, remote, data, len, now);
+    }
+    if (tx->state == PD42_OK || tx->state == PD42_ERROR) {
+        const unsigned motor = speed->motor;
+        const unsigned phase = speed->phase;
+        const unsigned observed = speed->observed;
+        const unsigned failed = speed->failed;
+        const int ok = tx->state == PD42_OK;
+        const int rpm = ok && tx->request.bytes[2] == 0x29 ? pd42_reply_rpm(tx->reply) : 0;
+        pd42_transaction_init(tx, tx->bus, now);
+        can6_speed_result(speed, ok, rpm, now);
+        if ((!ok && phase != CS_VERIFY) || failed != speed->failed)
+            can6_speed_log(motor, phase, "FAULT", rpm);
+        if (observed != speed->observed)
+            can6_speed_log(motor, phase, "RPM", rpm);
+    }
+    if (tx->state == PD42_IDLE) {
+        PD42Request request;
+        if (can6_speed_request(speed, &request, now)) {
+            const uint8_t address = request.bytes[1];
+            if (address <= 4)
+                pd42_begin(tx, 0x1000u | address, 1u, &request, now);
+            else
+                pdxx_begin_standard(tx, address, 1u, &request, now);
+        }
+    }
+    if (speed->phase == CS_DONE) {
+        char line[64], *p = append(line, "CAN6 SPEED RESULT ");
+        p = hex_write(p, speed->selected, 2);
+        *p++ = ' ';
+        p = hex_write(p, speed->observed, 2);
+        *p++ = ' ';
+        p = hex_write(p, speed->zero_twice, 2);
+        *p++ = ' ';
+        p = hex_write(p, speed->disabled, 2);
+        *p++ = ' ';
+        p = hex_write(p, speed->failed, 2);
+        *append(p, "\r\n") = 0;
+        vcp_tx_str(line);
+    }
+}
+#endif
+
 int main(void) {
     CanProbe probe = {0};
     CanLoad load = {0};
+#if BOARD_USB_TEST == 8
+    Can6Speed speed = {0}, staged = {0};
+    PD42Transaction motor_tx;
+    int armed = 0;
+    uint32_t armed_at = 0;
+    char line[25];
+#else
     char line[10];
+#endif
     uint8_t byte;
     unsigned size = 0;
     board_init();
     board_usb_init();
     PD42Bus bus = board_can_bus();
     unsigned bitrate = board_can_init() ? 500u : 0u;
+#if BOARD_USB_TEST == 8
+    pd42_transaction_init(&motor_tx, bus, board_micros());
+#endif
     probe.last_finished = board_micros() - 2000u;
     diag_line();
     for (;;) {
         unsigned budget;
+#if BOARD_USB_TEST == 8
+        int cancel = !board_usb_configured();
+#endif
         board_watchdog_feed();
-        if (bitrate)
+        if (bitrate
+#if BOARD_USB_TEST == 8
+            && !can6_speed_running(&speed)
+#endif
+        )
             can_poll_probe(&probe, &bus, board_micros());
         if (load.active && !board_usb_configured())
             can_command(&probe, &load, &bus, "X", 1, &bitrate, board_micros());
         can_load_tick(&load, &probe, board_micros());
         if (board_take_rx_fault()) {
             size = sizeof(line) + 1u; /* 不把溢出前后的命令片段拼起来。 */
+#if BOARD_USB_TEST == 8
+            cancel = 1;
+#endif
             if (load.active)
                 can_command(&probe, &load, &bus, "X", 1, &bitrate, board_micros());
         }
         for (budget = 16; budget && board_rx_byte(&byte); --budget) {
             if (byte == '\r' || byte == '\n') {
+#if BOARD_USB_TEST == 8
+                int8_t rpm[CAN6_SPEED_COUNT];
+                uint32_t now = board_micros();
+                if (size == 1u && line[0] == 'X')
+                    cancel = 1;
+                if (size == 6u && !memcmp(line, "SPEED?", 6)) {
+                    vcp_tx_str(bitrate == 500u && speed.phase == CS_IDLE ?
+                               "CAN6 SPEED READY 6 20 600\r\n" : "CAN6 SPEED UNAVAILABLE\r\n");
+                } else if (size && line[0] == 'V') {
+                    staged.phase = CS_IDLE;
+                    armed = !cancel && bitrate == 500u && speed.phase == CS_IDLE &&
+                            !load.active && !probe.active &&
+                            can6_speed_parse(line, size, rpm) &&
+                            can6_speed_start(&staged, rpm, now);
+                    armed_at = now;
+                    vcp_tx_str(armed ? "CAN6 SPEED ARMED\r\n" : "CAN6 SPEED REJECT\r\n");
+                } else if (size == 3u && !memcmp(line, "GO6", 3)) {
+                    if (armed && !cancel && now - armed_at < 1000000u &&
+                        !load.active && !probe.active && bitrate == 500u &&
+                        can6_speed_start(&speed, staged.rpm, now))
+                        vcp_tx_str("CAN6 SPEED START\r\n");
+                    else
+                        vcp_tx_str("CAN6 SPEED REJECT\r\n");
+                    armed = 0;
+                } else if (size && !can6_speed_running(&speed)) {
+                    armed = 0;
+                    can_command(&probe, &load, &bus, line, size, &bitrate, now);
+                }
+#else
                 can_command(&probe, &load, &bus, line, size, &bitrate, board_micros());
+#endif
                 size = 0;
             } else if (size < sizeof(line)) {
                 line[size++] = (char)byte;
@@ -857,6 +1008,12 @@ int main(void) {
                 size = sizeof(line) + 1u; /* 判废过长行，直到下一个换行。 */
             }
         }
+#if BOARD_USB_TEST == 8
+        if (cancel)
+            armed = 0;
+        if (can6_speed_running(&speed))
+            can6_speed_tick(&speed, &motor_tx, cancel, board_micros());
+#endif
     }
 }
 #elif BOARD_USB_TEST == 7

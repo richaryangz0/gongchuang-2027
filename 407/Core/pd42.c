@@ -145,17 +145,19 @@ void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now) {
     t->mailbox = -1;
     t->completed_us = now - 2000u;
 }
-int pd42_begin(PD42Transaction *t, uint32_t tx, uint32_t rx, const PD42Request *r, uint32_t now) {
+static int begin(PD42Transaction *t, uint32_t tx, uint32_t rx, int extended,
+                 const PD42Request *r, uint32_t now) {
     if (!t->bus.send || !t->bus.poll || !t->bus.abort ||
         (t->state != PD42_IDLE && t->state != PD42_OK) ||
-        (uint32_t)(now - t->completed_us) < 2000u || tx < 0x1000u || tx > 0x100fu ||
-        rx > 0x1fffffffu || r->len < 5 || r->len > 18 || r->reply_len < 6 || r->reply_len > 18 ||
+        (uint32_t)(now - t->completed_us) < 2000u ||
+        r->len < 5 || r->len > 18 || r->reply_len < 6 || r->reply_len > 18 ||
         r->bytes[0] != 0xc5 || r->bytes[r->len - 1] != 0x5c ||
         sum(r->bytes, r->len - 2u) != r->bytes[r->len - 2u])
         return 0;
     t->request = *r;
     t->tx_id = tx;
     t->rx_id = rx;
+    t->extended = (uint8_t)extended;
     t->pos = 0;
     t->rx_len = 0;
     t->mailbox = -1;
@@ -163,6 +165,14 @@ int pd42_begin(PD42Transaction *t, uint32_t tx, uint32_t rx, const PD42Request *
     t->fragment_us = now;
     t->state = PD42_TX;
     return 1;
+}
+int pd42_begin(PD42Transaction *t, uint32_t tx, uint32_t rx, const PD42Request *r, uint32_t now) {
+    return tx >= 0x1000u && tx <= 0x100fu && rx <= 0x1fffffffu &&
+           begin(t, tx, rx, 1, r, now);
+}
+int pdxx_begin_standard(PD42Transaction *t, uint32_t tx, uint32_t rx,
+                        const PD42Request *r, uint32_t now) {
+    return tx > 0u && tx <= 127u && rx <= 0x7ffu && begin(t, tx, rx, 0, r, now);
 }
 void pd42_cancel(PD42Transaction *t, uint32_t now) {
     if (t->mailbox >= 0)
@@ -215,7 +225,7 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
     uint8_t *r = t->reply;
     uint8_t fn = t->request.bytes[2];
     pd42_tick(t, now);
-    if (t->state != PD42_ACK || !extended || remote || id != t->rx_id || n > 8u)
+    if (t->state != PD42_ACK || (extended != 0) != t->extended || remote || id != t->rx_id || n > 8u)
         return;
     for (i = 0; i < n; i++) {
         if (!t->rx_len && p[i] != 0xc5)

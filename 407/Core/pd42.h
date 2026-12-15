@@ -33,7 +33,7 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
-    uint8_t state, pos, fragment_len, rx_len, reply[18];
+    uint8_t state, pos, fragment_len, rx_len, extended, reply[18];
     int mailbox;
 } PD42Transaction;
 /* ---- 构造请求帧（返回 1=成功，0=参数非法）---- */
@@ -64,6 +64,8 @@ void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now); /* �
 int pd42_begin(PD42Transaction *t, uint32_t tx_id, uint32_t rx_id, const PD42Request *r,
                uint32_t now); /* 启动一笔事务，合法返回 1 */
 void pd42_tick(PD42Transaction *t, uint32_t now);      /* 推进状态机（发分片/查超时/收） */
+int pdxx_begin_standard(PD42Transaction *t, uint32_t tx_id, uint32_t rx_id,
+                        const PD42Request *r, uint32_t now);
 void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, const uint8_t *p,
                   uint8_t n, uint32_t now);            /* 喂回帧字节，匹配则置 OK */
 void pd42_cancel(PD42Transaction *t, uint32_t now);    /* 取消当前事务，置错误（锁存） */

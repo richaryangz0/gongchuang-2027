@@ -3,6 +3,7 @@
 #include "pd42.h"
 #include "pd42_sched.h"
 #include "wheel_bench.h"
+#include "can6_speed.h"
 #include "mpu6050.h"
 #include "encoder.h"
 #include "servo.h"
@@ -238,7 +239,7 @@ typedef struct {
 } FakeCAN;
 static int send_can(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     FakeCAN *f = ctx;
-    CHECK(id == 0x1001 && f->sends < 4);
+    CHECK((id == 0x1001 || id == 5) && f->sends < 4);
     f->len[f->sends++] = n;
     memcpy(f->bytes + f->used, p, n);
     f->used += n;
@@ -666,6 +667,65 @@ static void test_wheel_bench(void) {
     ++checks;
 }
 
+static void test_can6_speed(void) {
+    static const int8_t target[] = {10, -12, 14, -16, 18, -20};
+    static const int8_t four[] = {10, -12, 14, -16, 0, 0};
+    static const int8_t invalid[] = {30, 0, 0, 0, 0, 0};
+    static const uint8_t ack[] = {0xc5, 5, 0xf1, 1, 0xbc, 0x5c};
+    Can6Speed s = {0};
+    PD42Request r;
+    PD42Transaction tx;
+    FakeCAN fake = {0};
+    PD42Bus bus = {&fake, send_can, poll_can, abort_can};
+    unsigned issued = 0, stop_attempts = 0, brakes = 0;
+    uint32_t now;
+    CHECK(!can6_speed_start(&s, invalid, 0));
+    CHECK(can6_speed_start(&s, target, 0));
+    CHECK(!can6_speed_start(&s, target, 0));
+    for (now = 0; now < 2500000u && s.phase != CS_DONE; now += 1000u) {
+        if (can6_speed_should_stop(&s, 0, now))
+            can6_speed_stop(&s, now);
+        if (!can6_speed_request(&s, &r, now))
+            continue;
+        if (s.phase == CS_SPEED) {
+            CHECK(r.bytes[2] == 0xf1 && r.bytes[3] == (target[s.motor] < 0));
+            issued |= 1u << s.motor;
+        }
+        if (s.phase == CS_STOP) {
+            CHECK(r.bytes[2] == 0xfa && r.bytes[3] == 1);
+            stop_attempts |= 1u << s.motor;
+        }
+        if (s.phase == CS_BRAKE) {
+            CHECK(r.bytes[2] == 0xfc);
+            brakes |= 1u << s.motor;
+        }
+        can6_speed_result(&s, !(s.phase == CS_STOP && s.motor == 4),
+                          s.phase == CS_SAMPLE ? target[s.motor] : 0, now);
+    }
+    CHECK(s.phase == CS_DONE && issued == 63u && stop_attempts == 63u);
+    CHECK(s.observed == 63u && s.zero_twice == 63u && s.disabled == 63u);
+    CHECK(s.failed == 16u && brakes == 16u);
+    s = (Can6Speed){0};
+    CHECK(can6_speed_start(&s, four, 0) && s.selected == 15u);
+    CHECK(can6_speed_request(&s, &r, 0) && s.phase == CS_BASELINE);
+    CHECK(can6_speed_should_stop(&s, 1, 0));
+    can6_speed_result(&s, 0, 0, 1000u);
+    CHECK(s.phase == CS_STOP && s.failed == 1u);
+
+    fake.status = 1;
+    pd42_transaction_init(&tx, bus, 0);
+    CHECK(pd42_speed(&r, 5, -18, 100) && pdxx_begin_standard(&tx, 5, 1, &r, 0));
+    for (now = 0; now < 1000u && tx.state == PD42_TX; now += 100u)
+        pd42_tick(&tx, now);
+    CHECK(tx.state == PD42_ACK && fake.sends == 2 && fake.len[0] == 8 && fake.len[1] == 3);
+    CHECK(!memcmp(fake.bytes, r.bytes, r.len));
+    pd42_receive(&tx, 1, 1, 0, ack, sizeof(ack), now);
+    CHECK(tx.state == PD42_ACK);
+    pd42_receive(&tx, 1, 0, 0, ack, sizeof(ack), now);
+    CHECK(tx.state == PD42_OK);
+    ++checks;
+}
+
 int main(void) {
     test_wire();
     test_safety();
@@ -673,6 +733,7 @@ int main(void) {
     test_pd42();
     test_pdxx_match();
     test_wheel_bench();
+    test_can6_speed();
     test_pd42_replies();
     test_imu();
     test_encoder();
