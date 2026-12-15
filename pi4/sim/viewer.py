@@ -282,7 +282,7 @@ def drive_command(port, zone, match=False):
     subprocess.run(prefix + ["cmake", "--build", "pi4/motion/build", "--target",
                              "sim_nav_v2", "--parallel", "2"], cwd=ROOT, check=True, creationflags=PROCESS_FLAGS)
     if match:
-        return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port)]
+        return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port), "--watch-viewer"]
     return prefix + ["python3", "pi4/sim/sim_main.py", "--demo", "--zone", str(zone),
                      "--viewer-port", str(port), "--seconds", "60"]
 
@@ -594,6 +594,8 @@ class Inspector:
                     data = json.loads((path/"session.json").read_text(encoding="utf-8"))
                     layout_colors(data["task_code"], data["raw_order"])
                     turn = "顺" if data["clockwise"] else "逆"
+                    if not json.loads(manifest.read_text(encoding="utf-8"))["complete"]:
+                        turn = "中断"
                     label = (f"{path.name[4:8]} {path.name[9:15]}  {turn} "
                              f"{data['task_code'][:3]}  {data['axis_rate']:g}x")
                 except (OSError, ValueError, KeyError, TypeError):
@@ -804,9 +806,12 @@ class Inspector:
                 if self.args.match and not self.command:
                     return False
                 if self.command and not self.proc:
-                    self.proc = subprocess.Popen(self.command, cwd=ROOT, creationflags=PROCESS_FLAGS)
+                    self.proc = subprocess.Popen(self.command, cwd=ROOT, creationflags=PROCESS_FLAGS,
+                                                 stdin=subprocess.PIPE if self.args.match else None)
                 snap = self.rx.poll()
                 if self.proc and self.proc.poll() is not None:
+                    if self.proc.stdin:
+                        self.proc.stdin.close()
                     if self.proc.returncode or not snap or (self.args.match and not self.frames):
                         raise RuntimeError("闭环失败或没有收到 UDP 状态，请检查终端日志")
                     self.finished = True
@@ -857,6 +862,12 @@ class Inspector:
         finally:
             if self.rx:
                 self.rx.sock.close()
+            if self.proc and self.proc.stdin:
+                self.proc.stdin.close()
+                try:
+                    self.proc.wait(timeout=6.)
+                except subprocess.TimeoutExpired:
+                    pass
             if self.proc and self.proc.poll() is None:
                 self.proc.terminate()
                 self.proc.wait()

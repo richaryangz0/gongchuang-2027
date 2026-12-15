@@ -6,7 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
 import math
+import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -100,9 +102,14 @@ class Match:
                 self.result = expected
 
     def run(self, decision, worker):
-        start = last = next_view = time.monotonic()
+        start = last = next_view = next_check = time.monotonic()
         while True:
             now = time.monotonic()
+            # 在线窗口独占 stdin 写端。退出时先让 ExitStack 回收子进程、排空录像队列。
+            if self.args.watch_viewer and now >= next_check:
+                next_check = now + .1
+                if select.select([sys.stdin], [], [], 0)[0] and not os.read(sys.stdin.fileno(), 1):
+                    raise RuntimeError("在线窗口已关闭，保留中断录像")
             samples = self.sim.tick(now, now - last)
             if samples:
                 self.uplink.append((now+self.args.link_delay_ms/1000., b"".join(samples)))
@@ -199,6 +206,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--zone", choices=(1, 2), default=1, type=int)
     ap.add_argument("--viewer-port", default=0, type=int)
+    ap.add_argument("--watch-viewer", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--seconds", default=600., type=float)
     ap.add_argument("--nav-bin", default=NAV_BIN, type=Path)
     ap.add_argument("--fail-first-pick", action="store_true")

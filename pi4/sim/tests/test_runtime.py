@@ -27,7 +27,7 @@ from handling import LOOK_QR
 from match_vision import VisionNode
 from match_world import World
 from match_clock import MatchClock, timer_text
-from session_log import Recorder, check_record, pairs, PairIndex
+from session_log import Recorder, arrivals, check_record, pairs, PairIndex
 from sim_main import make_sim, NAV_BIN
 from transport import PtyLink
 
@@ -304,6 +304,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["station_s"]["rough"], 158.)
         self.assertEqual(result["overrun_s"], 2.)
         self.assertIn("超时", timer_text(182.))
+
+    def test_viewer_eof_flushes_incomplete_recording(self):
+        with subprocess.Popen([sys.executable, SIM/"match_main.py", "--watch-viewer",
+                               "--record-dir", self.path, "--seconds", "20"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                camera = self.path/"cameras.bin"
+                until = time.monotonic()+12.
+                while (not camera.exists() or camera.stat().st_size < 900000):
+                    if proc.poll() is not None or time.monotonic() > until:
+                        self.fail("未采集到双摄样本")
+                    time.sleep(.05)
+                proc.stdin.close()
+                self.assertNotEqual(proc.wait(timeout=6.), 0)
+                self.assertIn("保留中断录像", proc.stderr.read().decode())
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+        record = PairIndex(self.path)
+        self.assertFalse(record.complete)
+        self.assertGreater(len(record.stamps), 0)
+        self.assertGreater(arrivals(self.path)["chunks"], 0)
 
     def test_truncated_pair_and_no_real_devices(self):
         self.path.mkdir()
