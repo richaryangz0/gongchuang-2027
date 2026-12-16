@@ -439,11 +439,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(frame(6*.1, False))  # 同一帧重送不能凑够 6 票
         self.assertIsNone(frame(.1, True))      # 迟到的反向帧不覆盖当前结论
         self.assertIs(frame(.7, False), False)
-        self.assertEqual(vision.missed_color, 5)
+        self.assertIs(vision.lift.value, False)
         self.assertEqual(len(sent), 4)
         self.assertTrue(all(b" 0 0.9" in line for line in sent))
         with self.assertRaisesRegex(RuntimeError, "停止后盘交接"):
             frame(.8, True)
+        # 原物料仍在近点也得发布新观测，不能把空抓等同于转走。
+        vision.cmd = SimpleNamespace(sendall=sent.append)
+        vision.deliver(SimpleNamespace(mode="near", stamp=.9, color=5, center_mm=(0., 0.),
+                                       measure=(0., 0.), lines=["block 0.9 5 0 0 1"]), "raw")
+        self.assertEqual(sent[-2:], [b"block 0.9 5 0 0 1\n", b"grasp_found 1\n"])
         vision.lift.reset()
         sent.clear()
         for stamp in (1., 1.1, 1.6, 1.7):

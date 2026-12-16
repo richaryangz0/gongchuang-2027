@@ -232,7 +232,8 @@ def test_indexed_pick_feedback():
         assert not dm.tick_and_send(4.1)
         assert dm.engine.pick.remaining == [4, 5, 2]
         assert dm.tick_and_send(6.2)[0].startswith("align ")
-        assert dm.tick_and_send(7.3) == [f"pick_at 7.300 4 0 {sign}"]
+        # 失败回执中的位置是最后搜索点，不能当成物块移动的证据。
+        assert dm.tick_and_send(7.3) == [f"pick_at 7.300 4 {position} {sign}"]
         dm.tick_and_send(10.)
         dm.handle_status_line("verify_ready 7.300")
         for t in (10.1, 10.2, 10.3):
@@ -248,6 +249,35 @@ def test_indexed_pick_feedback():
         assert dm.engine.stats["picked_correct"] == 1
         dm.close()
     check("双向追盘和抬升门控，旧动作、提前成功和空抓不出队", True)
+
+
+def test_wait_for_evidence_after_unconfirmed_near_pick():
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_port=1)
+    try:
+        dm.handle_status_line("motion_feedback 1")
+        dm.handle_status_line("indexed_pick 1")
+        dm.engine.state = State.NAV_READ
+        dm.handle_status_line("arrived 1")
+        dm.handle_obs_line("qr 0.0 452+321+254+312")
+        dm.tick_and_send(0.)
+        dm.handle_obs_line("block 0.1 4 0 0 0.9")
+        dm.handle_status_line("grasp_found 1")
+        assert dm.tick_and_send(.1)[0].startswith("align ")
+        assert dm.tick_and_send(1.2) == ["pick_at 1.200 4 0 0"]
+        dm.tick_and_send(1.3)
+        dm.handle_status_line("pick_done 1.200 0 0")
+        assert not dm.tick_and_send(2.)
+        for t in (4.5, 4.6, 4.7):
+            dm.handle_obs_line(f"block {t} 4 0 0 0.9")
+            dm.handle_status_line("grasp_found 1")
+            assert not dm.tick_and_send(t)
+        dm.handle_obs_line("block 5.0 5 0 0 0.9")
+        dm.handle_obs_line("turntable 5.0 0 cw 0.9")
+        dm.handle_status_line("grasp_found 1")
+        assert dm.tick_and_send(5.)[0].startswith("align ")
+        assert dm.tick_and_send(6.1) == ["pick_at 6.100 4 2 -1"]
+    finally:
+        dm.close()
 
 
 def test_lost_handoff_does_not_cause_second_pick():
@@ -266,6 +296,7 @@ def test_lost_handoff_does_not_cause_second_pick():
 
 def main():
     test_indexed_pick_feedback()
+    test_wait_for_evidence_after_unconfirmed_near_pick()
     test_lost_handoff_does_not_cause_second_pick()
     test_fmt_cmd()
     test_snapshot_mapping()

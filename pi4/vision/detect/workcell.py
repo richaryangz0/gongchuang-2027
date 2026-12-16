@@ -233,7 +233,6 @@ class WorkcellFeedback:
         self.vision, self.obs, self.cmd = vision, obs, cmd
         self.lift = LiftCheck()
         self.stop = StopEdge()
-        self.missed_color = None
 
     @staticmethod
     def mode(arm, station):
@@ -250,12 +249,10 @@ class WorkcellFeedback:
             if mode.startswith("block:") and measurement is not None:
                 return (*measurement, result.stamp, anchor)
         else:
+            if station != "raw":
+                self.stop.anchor = None
             self.stop.last = None
-        # 空抓后不在同一次停顿的尾部抢抓。等近点换块或该块转出画面。
-        if mode == "near" and station == "raw" and self.missed_color:
-            if self.missed_color == result.color:
-                return None
-            self.missed_color = None
+        # 空抓后也发布新的近点观测。是否还有时间下探由机构层判断。
         if mode == "verify":
             publish, complete = self.lift.update(result.stamp, measurement)
             if not publish:
@@ -266,9 +263,6 @@ class WorkcellFeedback:
             self.obs.sendall(("\n".join(result.lines) + "\n").encode("ascii"))
         if mode == "near":
             self.cmd.sendall(f"grasp_found {int(measurement is not None)}\n".encode("ascii"))
-        if mode == "verify":
-            if not complete:
-                return None
-            if not measurement:
-                self.missed_color = self.vision.grip_color
+        if mode == "verify" and not complete:
+            return None
         return measurement

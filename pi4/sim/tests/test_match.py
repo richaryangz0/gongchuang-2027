@@ -163,6 +163,8 @@ class MatchTests(unittest.TestCase):
                 self.assertEqual(bool(self.world.held), not miss)
                 self.assertEqual(obs.measure, not miss)
                 self.assertEqual(len(self.world.raw), 3 if miss else 2)
+                self.assertEqual(self.world.raw_grips, [] if miss else [
+                    {"block": "1-1", "stop": 0, "phase_s": .4}])
 
     def test_recentered_far_grip_uses_same_color_and_baseline(self):
         # 夹爪偏 3 mm，合爪带回中心约 48 px，超过跟踪器日常的 40 px 窗口。
@@ -226,7 +228,8 @@ class MatchTests(unittest.TestCase):
         self.assertIsNone(arm.pick_window(3., 2., 2.))
         self.assertIsNone(arm.pick_window(3., 3., 4.))
         self.assertIsNone(arm.pick_window(34., 34., 0.))
-        self.assertIsNotNone(arm.pick_window(3., 3., 2.9))
+        self.assertIsNone(arm.pick_window(3., 3., 2.9))  # 未满最短周期，不能重开窗口
+        self.assertIsNotNone(Handling(self.axes).pick_window(3., 3., 2.9))
 
     def test_late_baseline_forces_open_retreat(self):
         arm = Handling(self.axes)
@@ -244,7 +247,7 @@ class MatchTests(unittest.TestCase):
         self.assertFalse(arm.accepted)
         self.assertEqual(arm.step.targets, {"lift_mm": 145., "jaw_deg": OPEN})
 
-    def test_after_missing_three_slots_reacquire_at_near_point(self):
+    def test_three_misses_do_not_force_a_full_revolution_at_near(self):
         arm = Handling(self.axes)
         arm.station = "raw"
         arm.start(arm.pick(4, 2, 1), 0.)
@@ -254,16 +257,106 @@ class MatchTests(unittest.TestCase):
             if not arm.step:
                 break
         self.assertFalse(arm.accepted)
-        self.assertEqual(arm.reacquire, 4)
+        self.assertEqual(arm.searches, 2)
+        self.assertEqual(arm.failure, "三处未定位")
         arm.start(arm.pick(4, 2, 1), 12.)
         self.axes.tick(3.)
         arm.tick(13.)
-        arm.tick(21.)
-        self.assertEqual(arm.position, 0)
+        self.assertEqual(arm.position, 2)
         self.assertEqual(arm.step.watch, "block:4")
-        arm.tick(22., (0., 0., 22., 21.9))
+        arm.tick(14.)
+        self.assertEqual(arm.position, 0)
+        self.assertEqual(arm.step.name, "接近抓取点")
+
+    def test_retry_uses_remaining_time_and_fresh_observation(self):
+        for direction in (-1, 1):
+            for now, expected in ((.2, 0), (3., direction % 3)):
+                arm = Handling(self.axes)
+                arm.station = "raw"
+                arm.last_stop = 0.
+                arm.start(arm.pick(4, 0, direction), now)
+                self.assertEqual(arm.position, expected)
+                self.axes.tick(5.)
+                arm.tick(now+.1)
+                self.assertEqual(arm.step.name, "定位物块")
+                self.assertEqual(self.axes.axes["lift_mm"].target, 145.)
+                if now == 3.:
+                    arm.tick(7., (0., 0., 7., 0.))  # 老停位不能周期外推
+                    self.assertEqual(arm.step.name, "定位物块")
+                    arm.tick(8., (0., 0., 8., 7.8))
+                else:
+                    arm.tick(.4, (0., 0., .4, 0.))
+                self.assertEqual(arm.step.name, "视觉对准")
+
+    def test_unknown_direction_returns_to_near_observation(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4), 0.)
+        self.axes.tick(5.)
+        arm.tick(.1)
+        arm.tick(1., (0., 0., 1., None))
+        self.assertFalse(arm.accepted)
+        self.assertEqual(arm.searches, 0)
+        self.assertEqual(arm.step.name, "回观察位")
+
+    def test_stop_estimate_rejects_old_and_skipped_edges(self):
+        arm = Handling(self.axes)
+        self.assertAlmostEqual(arm.pick_window(.2, .2, 0.), 4.)
+        self.assertIsNone(arm.pick_window(7., 7., 0.))
+        self.assertIsNotNone(arm.pick_window(9., 9., 8.7))
+        self.assertAlmostEqual(arm.dwell_s, 8.7-arm.config.turn_s-arm.config.drift_s)
+        self.assertIsNone(arm.pick_window(9., 9., 0.))
+        self.assertIsNone(arm.pick_window(10., 10., 9.8))
+        self.assertEqual(arm.last_stop, 8.7)
+        self.assertAlmostEqual(arm.pick_window(26.3, 26.3, 26.1), 30.1)
+        self.assertEqual(arm.dwell_s, arm.config.stop_s)
+
+    def test_field_dwell_independent_of_arm(self):
+        for bad in (0., -1., math.inf, math.nan):
+            with self.assertRaises(ValueError):
+                World(self.sim, raw_stop_s=bad)
+        for hold in (4., 5., 6., 7.):
+            world = World(self.sim, raw_stop_s=hold)
+            world.arrive("raw", 0.)
+            self.assertEqual(world.raw_xyz(0, 0.), world.raw_xyz(0, hold))
+            self.assertNotEqual(world.raw_xyz(0, hold), world.raw_xyz(0, hold+.1))
+            self.assertAlmostEqual(world.raw_xyz(0, hold+8/3)[0], 100*math.sin(math.tau/3))
+            self.assertEqual(Handling(self.axes).config.stop_s, 4.)
+
+    def test_same_stop_second_pick_needs_time_and_vision(self):
+        from dataclasses import replace
+        from arm_config import load_arm_config
+        c = load_arm_config()
+        fast = replace(c, lift_mm_s=c.lift_mm_s*4, jaw_deg_s=c.jaw_deg_s*4)
+        for dwell, expected in ((5., 2), (7., 1)):
+            arm = Handling(self.axes, fast)
+            arm.station = "raw"
+            arm.slots = [(0, 2)]
+            arm.pick_window(.2, .2, 0.)
+            edge = dwell + c.turn_s
+            arm.pick_window(edge+.2, edge+.2, edge)
+            # 前一件已经交接，距本次停稳 4.5 秒。短停等下一槽，长停可复查原位。
+            arm.start(arm.pick(3, 1, 1), edge+4.5)
+            self.assertEqual(arm.position, expected)
+            self.axes.tick(5.)
+            arm.tick(edge+4.6)
+            self.assertEqual(arm.step.name, "定位物块")
+            arm.tick(edge+4.7, (0., 0., edge+4.7, edge))
+            self.assertEqual(arm.step.name, "视觉对准" if dwell == 7 else "定位物块")
+            self.assertEqual(arm.slots, [(0, 2)])
+
+    def test_next_stop_can_be_used_without_waiting_for_near(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4, 0, 1), 0.)
+        self.axes.tick(5.)
+        arm.tick(2.)
+        arm.tick(3., (0., 0., 3., 0.))
+        self.axes.tick(5.)
+        arm.tick(4.)
+        self.assertEqual(arm.position, 1)
+        arm.tick(8., (0., 0., 8., 7.8))
         self.assertEqual(arm.step.name, "视觉对准")
-        self.assertIsNone(arm.reacquire)
 
     def test_empty_grip_cannot_relearn_next_block_during_lift(self):
         # 复现第二块空抓后，下一块转进夹爪相机并长时间停留的情形。
