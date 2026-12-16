@@ -118,9 +118,10 @@ static void run_group(int fail_node) {
     Safety s;
     BusFixture fixture = {0};
     PD42Bus bus = {&fixture, send, poll, abort_tx};
-    WheelWiring wiring = {{1,2,3,4}, {1,-1,1,-1}};
+    WheelWiring wiring = {{3,4,2,1}, {1,-1,1,-1}};
     unsigned i;
-    const uint32_t expected[] = {0x42700000u, 0x41f00000u, 0x41700000u, 0x40f00000u};
+    /* CAN addresses 1–4 receive RR 7.5, RL 15, FL 60, FR 30 RPM. */
+    const uint32_t expected[] = {0x40f00000u, 0x41700000u, 0x42700000u, 0x41f00000u};
     fixture.fail_node = (uint8_t)fail_node;
     CHECK(wheel_group_init(&g, bus, &wiring, 0));
     safety_init(&s, 24);
@@ -218,7 +219,7 @@ int main(void) {
     run_not_stationary(0, 1);
     run_not_stationary(1, 0);
     run_group(0);
-    run_group(2);
+    run_group(4);
     puts("PASS: grouped SESSION_CMD, four PD42 setpoints and latched stop");
     return 0;
 }

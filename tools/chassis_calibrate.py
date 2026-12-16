@@ -85,7 +85,7 @@ def main():
     ap.add_argument("--port", required=True)
     ap.add_argument("--distance-mm", type=float, default=300)
     ap.add_argument("--degrees", type=float, default=90)
-    ap.add_argument("--signs", required=True, help="按地址 1–4 填实测的前进极性，如 +-+-")
+    ap.add_argument("--signs", required=True, help="按左前、右前、左后、右后填实测推算的前进极性，如 +-+-")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
     if (len(args.signs) != 4 or set(args.signs) - set("+-") or not 150 <= args.distance_mm <= 1000
