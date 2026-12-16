@@ -24,6 +24,11 @@
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
 #endif
+/* IMU 诊断探针：在正式主循环（BOARD_USB_TEST=0）里启用 I2C 失败现场捕获与
+ * match_imu_trace_report() 文本上报。默认 0，不改变任何现有构建的行为。 */
+#ifndef BOARD_IMU_TRACE
+#define BOARD_IMU_TRACE 0
+#endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
@@ -197,13 +202,18 @@ void board_servo_set_counts(int channel, unsigned counts);
 /* ---- IMU（硬件 I2C1）---- */
 /* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
-#if BOARD_USB_TEST == 5
+#if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
 typedef struct {
     uint16_t wait_flag, sr1, sr2;
     uint8_t lines; /* bit 0 = SCL, bit 1 = SDA, sampled before abort */
+    uint8_t address_byte, rx_left; /* Last address sent this transaction; unread data bytes. */
 } BoardImuFault;
 const BoardImuFault *board_imu_last_fault(void);
 uint8_t board_imu_line_levels(void);
+uint32_t board_imu_berr_cleared(void);
+uint32_t board_imu_read_retries(void);
+uint32_t board_imu_clear_attempts(void);
+uint32_t board_imu_clear_ok(void);
 #endif
 
 #if BOARD_BT_ENABLE
