@@ -197,6 +197,14 @@ void board_servo_set_counts(int channel, unsigned counts);
 /* ---- IMU（硬件 I2C1）---- */
 /* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
+#if BOARD_USB_TEST == 5
+typedef struct {
+    uint16_t wait_flag, sr1, sr2;
+    uint8_t lines; /* bit 0 = SCL, bit 1 = SDA, sampled before abort */
+} BoardImuFault;
+const BoardImuFault *board_imu_last_fault(void);
+uint8_t board_imu_line_levels(void);
+#endif
 
 #if BOARD_BT_ENABLE
 /* ---- 蓝牙（HC-05 V3，USART2 + PC0=EN）---- */

@@ -539,9 +539,18 @@ void board_usb_init(void) {
 #define I2C1_TRANSFER_ERRORS (I2C_SR1_AF | I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_OVR)
 static uint8_t i2c1_needs_reset;
 static void i2c1_configure(void);
+#if BOARD_USB_TEST == 5
+static uint16_t i2c1_waiting_for;
+static BoardImuFault imu_fault;
+const BoardImuFault *board_imu_last_fault(void) { return &imu_fault; }
+uint8_t board_imu_line_levels(void) { return (uint8_t)((GPIOB->IDR >> 6) & 3u); }
+#endif
 
 static int i2c1_wait_sr1(uint32_t flag) {
     uint32_t t = board_micros();
+#if BOARD_USB_TEST == 5
+    i2c1_waiting_for = (uint16_t)flag;
+#endif
     for (;;) {
         uint32_t sr1 = I2C1->SR1;
         if (sr1 & I2C1_TRANSFER_ERRORS)
@@ -573,8 +582,15 @@ static void i2c1_stop(void) {
     I2C1->CR1 |= I2C_CR1_STOP;
 }
 static int i2c1_abort(void) {
+    uint32_t sr2 = I2C1->SR2;
+#if BOARD_USB_TEST == 5
+    imu_fault.wait_flag = i2c1_waiting_for;
+    imu_fault.sr1 = (uint16_t)I2C1->SR1;
+    imu_fault.sr2 = (uint16_t)sr2;
+    imu_fault.lines = board_imu_line_levels();
+#endif
     /* 只有仍拥有总线时才发 STOP。不要让本次故障状态污染下次事务。 */
-    if (I2C1->SR2 & I2C_SR2_MSL)
+    if (sr2 & I2C_SR2_MSL)
         i2c1_stop();
     I2C1->SR1 = (uint16_t)~I2C1_TRANSFER_ERRORS;
     i2c1_needs_reset = 1;
@@ -582,6 +598,9 @@ static int i2c1_abort(void) {
 }
 static int i2c1_prepare(void) {
     uint32_t start;
+#if BOARD_USB_TEST == 5
+    i2c1_waiting_for = 0; /* No SR1 event yet: waiting for an idle bus. */
+#endif
     if (i2c1_needs_reset) {
         /* MPU6050 在失败后等一秒再发起事务，此时重置本地控制器。
          * 保持引脚为开漏 I2C，外部线路持续被拉低时让本次重试有界失败。 */
