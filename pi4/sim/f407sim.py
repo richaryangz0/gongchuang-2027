@@ -138,6 +138,10 @@ class SimF407:
         #   time_constant_s: 一阶响应时间常数；默认 0 = 理想（立即跟随）
         self.time_constant_s = 0.0
         self.slip = 0.0
+        self.wheel_slip = (0., 0., 0., 0.)
+        self.pod_mm_per_count = (POD_MM_PER_COUNT, POD_MM_PER_COUNT)
+        self.forward_channel = 0
+        self.gyro_gain = 1.
         self.imu_offset_us = 0
         self.gyro_bias_dps = 0.0
         self.gyro_noise_dps = 0.0
@@ -314,8 +318,9 @@ class SimF407:
             self.wheel_steps = list(applied)
 
         # 麦轮 FK（理想）：步/s → 轮角速度 → 车体系速度
-        wheel_w = [w / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
-                   for w in self.wheel_steps]             # rad/s（轮）
+        # 按 FL/FR/RL/RR 独立注入接地损失。轴仍转动，仅减小参与正解的滚动分量。
+        wheel_w = [w * (1.-loss) / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
+                   for w, loss in zip(self.wheel_steps, self.wheel_slip, strict=True)]
         r = WHEEL_RADIUS_M
         a, b = HALF_TRACK_M, HALF_WHEELBASE_M
         denom = 4.0 * (a + b)
@@ -392,17 +397,21 @@ class SimF407:
         return self._enc_frame(now_us), self._imu_frame(now_us + self.imu_offset_us)
 
     def _gyro_raw(self):
-        dps = math.degrees(self.body_v[2]) + self.gyro_bias_dps
+        dps = math.degrees(self.body_v[2]) / self.gyro_gain + self.gyro_bias_dps
         if self.gyro_noise_dps:
             dps += self.sensor_rng.gauss(0., self.gyro_noise_dps)
         return max(-32768, min(32767, round(dps*65.5)))
 
+    def _pod_counts(self):
+        f, r = (round(d/k) for d, k in zip(self.pod_disp, self.pod_mm_per_count))
+        return (r, f) if self.forward_channel else (f, r)
+
     def _enc_frame(self, now_us):
         # 按 i32 的补码位模式写入，累计量跨过 ±2^31 时仍可差分。
+        a, b = self._pod_counts()
         p = struct.pack("<IIIIIHH",
                         now_us & 0xffffffff,
-                        round(self.pod_disp[0] / POD_MM_PER_COUNT) & 0xffffffff,
-                        round(self.pod_disp[1] / POD_MM_PER_COUNT) & 0xffffffff,
+                        a & 0xffffffff, b & 0xffffffff,
                         0, 0,                              # Z 相累计（仿真无 Z）
                         self.enc_seq & 0xFFFF, 0)
         self.enc_seq += 1

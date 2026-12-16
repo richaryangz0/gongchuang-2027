@@ -35,10 +35,13 @@ static int reg_write(void *ctx, uint8_t address, uint8_t reg, uint8_t val) {
 
 size_t gc_host_size(void) { return sizeof(Host); }
 
-void gc_host_enable_bus(Host *h, uint8_t chassis_only, uint8_t drop_speed_ack) {
+void gc_host_enable_bus(Host *h, uint8_t chassis_only, uint8_t drop_speed_ack,
+                        uint8_t drop_disable_ack, uint8_t moving_at_verify) {
     h->wheels.active = 1;
     h->wheels.chassis_only = chassis_only;
     h->wheels.drop_speed_ack = drop_speed_ack;
+    h->wheels.drop_disable_ack = drop_disable_ack;
+    h->wheels.moving_at_verify = moving_at_verify;
 }
 
 uint32_t gc_host_wheels(Host *h, int16_t *out) {

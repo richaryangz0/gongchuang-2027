@@ -124,14 +124,18 @@ set(F407_CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../407/Core")
 # Pi 运动库可独立部署。只有完整仓库的整场模拟器依赖 MCU 源码和 C 编译器。
 if(IS_DIRECTORY "${F407_CORE}")
     enable_language(C)
-    add_library(sim_f407_core SHARED sim/f407_host.c sim/wheel_bus.c
+    set(SIM_407_SOURCES sim/f407_host.c sim/wheel_bus.c
         ${F407_CORE}/wheel_group.c
         ${F407_CORE}/drive.c ${F407_CORE}/pd42.c
         ${F407_CORE}/axes.c ${F407_CORE}/wire.c ${F407_CORE}/safety.c
         ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
-    target_include_directories(sim_f407_core PRIVATE ${F407_CORE})
-    target_compile_options(sim_f407_core PRIVATE -Wall -Wextra -fwrapv)
-    add_dependencies(sim_nav_v2 sim_f407_core)
+    foreach(core IN ITEMS sim_f407_core sim_f407_fast)
+        add_library(${core} SHARED ${SIM_407_SOURCES})
+        target_include_directories(${core} PRIVATE ${F407_CORE})
+        target_compile_options(${core} PRIVATE -Wall -Wextra -fwrapv)
+        add_dependencies(sim_nav_v2 ${core})
+    endforeach()
+    target_compile_definitions(sim_f407_fast PRIVATE CHASSIS_MAX_STEPS_S=2600)
 else()
     message(STATUS "407/Core absent: building standalone motion without native 407 simulation")
 endif()

@@ -47,6 +47,10 @@ static void respond(WheelBus *bus, Safety *safety) {
         if (p[3]) {
             bus->enabled &= ~bit;
             bus->applied[index] = 0;
+            if (bus->group.latched && bus->drop_disable_ack == p[1]) {
+                bus->drop_disable_ack = 0; /* 仅丢第一次停车失能应答，允许后续补救。 */
+                return;
+            }
         } else {
             bus->enabled |= bit;
         }
@@ -69,6 +73,10 @@ static void respond(WheelBus *bus, Safety *safety) {
         bus->applied[index] = 0;
     } else if (p[2] == 0x29 && n == 5) {
         int16_t rpm = (int16_t)lroundf(bus->applied[index]*60.f/3200.f);
+        if (bus->group.latched && bus->moving_at_verify == p[1]) {
+            bus->moving_at_verify = 0; /* 模拟首次复查仍有余转，随后的读数恢复正常。 */
+            rpm = 1;
+        }
         len = 8;
         ack[4] = (uint8_t)((uint16_t)rpm >> 8);
         ack[5] = (uint8_t)rpm;
@@ -84,7 +92,7 @@ void wheel_bus_advance(WheelBus *bus, Safety *safety, uint32_t now) {
     if (!bus->active)
         return;
     if (!bus->started) {
-        const WheelWiring wiring = {{1,2,3,4}, {1,1,1,1}};
+        const WheelWiring wiring = CHASSIS_WIRING_1005;
         PD42Bus driver = {bus, transmit, complete, cancel};
         bus->clock = now;
         bus->started = wheel_group_init(&bus->group, driver, &wiring, now);

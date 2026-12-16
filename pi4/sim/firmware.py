@@ -5,19 +5,20 @@ from pathlib import Path
 import struct
 import time
 
-from f407sim import SimF407, POD_MM_PER_COUNT, STEPS_PER_MOTOR_REV
+from f407sim import SimF407, STEPS_PER_MOTOR_REV
 
 
-@lru_cache(maxsize=1)
-def load_core():
-    path = Path(__file__).resolve().parents[1]/"motion/build/libsim_f407_core.so"
+@lru_cache(maxsize=2)
+def load_core(fast=False):
+    name = "libsim_f407_fast.so" if fast else "libsim_f407_core.so"
+    path = Path(__file__).resolve().parents[1]/"motion/build"/name
     if not path.is_file():
-        raise RuntimeError("缺少 libsim_f407_core.so，请先构建 sim_nav_v2")
+        raise RuntimeError(f"缺少 {name}，请先构建 sim_nav_v2")
     lib = ct.CDLL(str(path))
     ptr, u16, u32, size = ct.c_void_p, ct.c_uint16, ct.c_uint32, ct.c_size_t
     for f, ret, params in (
         (lib.gc_host_size, size, []),
-        (lib.gc_host_enable_bus, None, [ptr, ct.c_uint8, ct.c_uint8]),
+        (lib.gc_host_enable_bus, None, [ptr] + [ct.c_uint8]*4),
         (lib.gc_host_wheels, u32, [ptr, ptr]),
         (lib.gc_host_drive, size, [ct.c_uint8, ct.c_int32, u16, ptr]),
         (lib.gc_host_init, ct.c_int, [ptr, u32]),
@@ -32,21 +33,28 @@ def load_core():
 
 class Firmware407(SimF407):
     """用固定宽度 C ABI 传数据，Python 不依赖固件结构体布局。"""
-    def __init__(self, **kwargs):
+    def __init__(self, *, fast=False, **kwargs):
         super().__init__(**kwargs)
-        self.lib = load_core()
+        self.lib = load_core(fast)
         self.ctx = ct.create_string_buffer(self.lib.gc_host_size())
         self.buf = ct.create_string_buffer(144)
         self.drive_frames = {}
         self.wheel_input = self.wheel_output = None
         self.bus_steps = None
+        self.motor_signs = (1, 1, 1, 1)
         self.speed_writes = 0
         if not self.lib.gc_host_init(self.ctx, self.boot_id):
             raise RuntimeError("虚拟 MPU6050 初始化失败")
 
-    def enable_wheel_bus(self, chassis_only=False, drop_speed_ack=0):
+    def enable_wheel_bus(self, chassis_only=False, drop_speed_ack=0, *,
+                         drop_disable_ack=0, moving_at_verify=0, installed=False):
+        """故障按 CAN 地址注入，0 表示关闭。实车 Pi 配置已经对右侧电机反号。"""
+        faults = (drop_speed_ack, drop_disable_ack, moving_at_verify)
+        if any(addr not in range(5) for addr in faults):
+            raise ValueError("CAN 地址应为 1..4，0 表示不注入")
+        self.motor_signs = (1, -1, 1, -1) if installed else (1, 1, 1, 1)
         self.bus_steps = (ct.c_int16 * 4)()
-        self.lib.gc_host_enable_bus(self.ctx, chassis_only, drop_speed_ack)
+        self.lib.gc_host_enable_bus(self.ctx, chassis_only, *faults)
 
     def _request(self, addr, value, rpm=0):
         n = self.lib.gc_host_drive(addr, value, rpm, self.buf)
@@ -60,7 +68,9 @@ class Firmware407(SimF407):
     def _wheel_targets(self):
         if self.bus_steps is not None:
             self.speed_writes = self.lib.gc_host_wheels(self.ctx, self.bus_steps)
-            return list(self.bus_steps)
+            # 物理装配由逐轴观察独立给出，避免直接逆用固件配置把错线抵消。
+            rr, rl, fl, fr = self.bus_steps
+            return [step*sign for step, sign in zip((fl, fr, rl, rr), self.motor_signs)]
         if self.wheel_input != tuple(self.targets):
             applied = []
             for addr, value in enumerate(self.targets, 1):
@@ -118,7 +128,7 @@ class Firmware407(SimF407):
         self._poll(round((time.monotonic() if now is None else now)*1e6), data)
 
     def _fast_frames(self, now_us):
-        a, b = (round(d/POD_MM_PER_COUNT) for d in self.pod_disp)
+        a, b = self._pod_counts()
         n = self.lib.gc_host_fast(self.ctx, now_us, self.tx_seq, self.enc_seq,
                                   a, b, self._gyro_raw(), self.imu_offset_us, self.buf)
         if n != 60:
