@@ -72,6 +72,9 @@ int main(void) {
     uint16_t fault, tx_seq = 0;
     uint8_t byte;
     unsigned budget;
+#if BOARD_IMU_TRACE
+    uint32_t last_trace = 0;
+#endif
 #if BOARD_CAN_SCHED_ENABLE
     PD42Sched sched;
     unsigned k;
@@ -168,6 +171,14 @@ int main(void) {
             publish(&out, &safety, &tx_seq);
 #endif
         match_display_tick(board_micros());
+
+#if BOARD_IMU_TRACE
+        /* 1Hz IMU 诊断行（仅诊断构建）：状态机阶段 + 最近失败现场，见 match_peripherals.c */
+        if ((uint32_t)(now - last_trace) >= 1000000u) {
+            last_trace = now;
+            match_imu_trace_report(now);
+        }
+#endif
 
         now = board_micros();
         safety_tick(&safety, now);

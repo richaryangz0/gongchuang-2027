@@ -381,12 +381,58 @@ int main(void) {
  *   3) 静止平放：a 的 z 轴 ≈ ±1000，x/y 接近 0；
  *   4) 温度接近室温。
  * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/340 + 36.53。
- * 初始化失败（I2C 无 ACK / WHO_AM_I≠0x68）时每秒打一次 imu fault，不上报。
+ * 每秒输出状态，失败时另记失败步骤、寄存器与总线现场。
  * ------------------------------------------------------------------------- */
 #include "mpu6050.h"
+#include <stdio.h>
 
-extern int vcp_rx_byte(uint8_t *b);
 extern void vcp_tx_str(const char *s);
+
+/* Observe existing transactions; never issue an extra read of INT_STATUS. */
+static MPU6050Bus imu_hardware;
+static struct {
+    char op;
+    uint8_t reg, value;
+    int ok;
+} imu_io;
+static int observe_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
+    imu_io.op = 'R';
+    imu_io.reg = reg;
+    imu_io.ok = imu_hardware.read(ctx, address, reg, p, n);
+    imu_io.value = imu_io.ok ? p[0] : 0;
+    return imu_io.ok;
+}
+static int observe_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
+    imu_io.op = 'W';
+    imu_io.reg = reg;
+    imu_io.value = value;
+    imu_io.ok = imu_hardware.write(ctx, address, reg, value);
+    return imu_io.ok;
+}
+static void imu_diag_status(const MPU6050 *m) {
+    char line[144];
+    unsigned pins = board_imu_line_levels();
+    snprintf(line, sizeof(line),
+             "imu-state boot=%lu state=%u valid=%u seq=%u errors=%lu scl=%u sda=%u\r\n",
+             (unsigned long)board_boot_id(), (unsigned)m->state, (unsigned)m->valid,
+             (unsigned)m->seq, (unsigned long)m->errors, pins & 1u, (pins >> 1) & 1u);
+    vcp_tx_str(line);
+}
+static void imu_diag_failure(unsigned phase) {
+    char line[144];
+    if (imu_io.ok) {
+        snprintf(line, sizeof(line),
+                 "imu-fail state=%u reg=%02X readback=%02X\r\n",
+                 phase, (unsigned)imu_io.reg, (unsigned)imu_io.value);
+    } else {
+        const BoardImuFault *f = board_imu_last_fault();
+        snprintf(line, sizeof(line),
+                 "imu-fail state=%u op=%c reg=%02X wait=%04X sr1=%04X sr2=%04X scl=%u sda=%u\r\n",
+                 phase, imu_io.op, (unsigned)imu_io.reg, (unsigned)f->wait_flag,
+                 (unsigned)f->sr1, (unsigned)f->sr2, f->lines & 1u, (f->lines >> 1) & 1u);
+    }
+    vcp_tx_str(line);
+}
 
 /* 角速度 °/s ×100 = raw×200/131（°/s = raw/65.5，×100 保留两位）。 */
 static int32_t gyro_cds(int16_t raw) { return (int32_t)raw * 200 / 131; }
@@ -422,17 +468,26 @@ static char *imu_report(char *p, const MPU6050 *m) {
 
 int main(void) {
     MPU6050 imu;
+    MPU6050Bus observed;
     char line[80];
     char *p;
-    uint32_t last_rpt = 0, last_fault = 0;
+    uint32_t last_rpt = 0, last_status = 0;
     board_init();
     board_usb_init();
-    mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
+    imu_hardware = board_imu_bus();
+    observed.ctx = imu_hardware.ctx;
+    observed.read = observe_read;
+    observed.write = observe_write;
+    mpu6050_init(&imu, observed, 0x68, board_micros());
     diag_line();
     vcp_tx_str("\r\nimu-test: report per 200ms\r\n");
     for (;;) {
+        unsigned phase = imu.state;
+        uint32_t errors = imu.errors;
         board_watchdog_feed();
         mpu6050_tick(&imu, board_micros());
+        if (imu.errors != errors)
+            imu_diag_failure(phase);
         if (imu.valid && (uint32_t)(board_micros() - last_rpt) >= 200000u) {
             last_rpt = board_micros();
             p = imu_report(line, &imu);
@@ -441,9 +496,9 @@ int main(void) {
             *p = 0;
             vcp_tx_str(line);
         }
-        if (imu.errors && (uint32_t)(board_micros() - last_fault) >= 1000000u) {
-            last_fault = board_micros();
-            vcp_tx_str("imu fault\r\n");
+        if ((uint32_t)(board_micros() - last_status) >= 1000000u) {
+            last_status = board_micros();
+            imu_diag_status(&imu);
         }
     }
 }

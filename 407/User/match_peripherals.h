@@ -11,4 +11,10 @@ int match_imu_frame(WireFrame *out, uint32_t now);
 int match_display_receive(const WireFrame *frame);
 void match_display_tick(uint32_t now);
 
+/* IMU 诊断探针（BOARD_IMU_TRACE=1 时可用）：经 CDC 发一条当前状态与
+ * 最近一次失败现场的文本行。正常构建中不编译。 */
+#if BOARD_IMU_TRACE
+void match_imu_trace_report(uint32_t now);
+#endif
+
 #endif

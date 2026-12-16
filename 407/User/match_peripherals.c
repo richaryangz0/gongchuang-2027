@@ -5,7 +5,6 @@
 #include <string.h>
 
 #if !BOARD_USB_TEST
-
 #if BOARD_ENC_ENABLE
 static Encoder encoders[2];
 static uint32_t last_encoder_us;
@@ -13,6 +12,76 @@ static uint16_t encoder_seq;
 #endif
 #if BOARD_IMU_ENABLE
 static MPU6050 imu;
+#endif
+#if BOARD_IMU_TRACE
+/* ---- IMU 诊断探针（BOARD_IMU_TRACE=1，仅诊断构建启用）----
+ * 纯被动观测：包装 I2C 回调记录最后一次传输的方向/寄存器/回读值，
+ * match_imu_frame 里统计 tick 调用数、到期数、成功采样数和失败数。
+ * 配合 board.c 的 I2C 失败现场（wait/sr1/sr2/线电平），一次烧录即可回答：
+ *   tick 有没有被调用、卡在状态机哪一步、失败是 I2C 错误还是回读不匹配。
+ * 诊断文本每秒上报，经 vcp_tx_str 与二进制帧共用 CDC。 */
+#include <stdio.h>
+#include "usbd_cdc_vcp.h"
+static MPU6050Bus imu_raw_bus;
+typedef struct {
+    char op;
+    uint8_t reg, rb;
+    int ok;
+} TraceTransfer;
+static TraceTransfer last_io;
+static struct {
+    uint32_t ticks, due, samples, fail, not_ready;
+    uint32_t last_fail_us;
+    unsigned phase;
+    TraceTransfer failed_io;
+    BoardImuFault fault;
+} imu_trace;
+static int trace_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
+    int ok = imu_raw_bus.read(ctx, address, reg, p, n);
+    last_io.op = 'R';
+    last_io.reg = reg;
+    last_io.ok = ok;
+    last_io.rb = ok ? p[0] : 0;
+    if (ok && reg == 0x3a && !(p[0] & 1u))
+        ++imu_trace.not_ready;
+    return ok;
+}
+static int trace_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
+    int ok = imu_raw_bus.write(ctx, address, reg, value);
+    last_io.op = 'W';
+    last_io.reg = reg;
+    last_io.ok = ok;
+    last_io.rb = value;
+    return ok;
+}
+void match_imu_trace_report(uint32_t now) {
+    char line[224];
+    const BoardImuFault *f = &imu_trace.fault;
+    const TraceTransfer *io = &imu_trace.failed_io;
+    unsigned pins = board_imu_line_levels();
+    snprintf(line, sizeof(line),
+             "imutrace boot=%lu tick=%lu due=%lu samples=%lu notready=%lu "
+             "st=%u val=%u seq=%u addr=%02X scl=%u sda=%u fail=%lu berr=%lu retry=%lu clear=%lu/%lu\r\n",
+             (unsigned long)board_boot_id(), (unsigned long)imu_trace.ticks,
+             (unsigned long)imu_trace.due, (unsigned long)imu_trace.samples,
+             (unsigned long)imu_trace.not_ready, (unsigned)imu.state,
+             (unsigned)imu.valid, (unsigned)imu.seq, (unsigned)imu.address,
+             pins & 1u, (pins >> 1) & 1u, (unsigned long)imu_trace.fail,
+             (unsigned long)board_imu_berr_cleared(), (unsigned long)board_imu_read_retries(),
+             (unsigned long)board_imu_clear_ok(), (unsigned long)board_imu_clear_attempts());
+    vcp_tx_str(line);
+    if (imu_trace.fail) {
+        snprintf(line, sizeof(line),
+                 "imutrace-fail age_us=%lu phase=%u op=%c reg=%02X ok=%u rb=%02X "
+                 "wait=%04X sr1=%04X sr2=%04X scl=%u sda=%u busaddr=%02X rxleft=%u\r\n",
+                 (unsigned long)(now - imu_trace.last_fail_us), imu_trace.phase,
+                 io->op ? io->op : '-', (unsigned)io->reg, (unsigned)io->ok, (unsigned)io->rb,
+                 (unsigned)f->wait_flag, (unsigned)f->sr1, (unsigned)f->sr2,
+                 f->lines & 1u, (f->lines >> 1) & 1u,
+                 (unsigned)f->address_byte, (unsigned)f->rx_left);
+        vcp_tx_str(line);
+    }
+}
 #endif
 #if BOARD_LCD_ENABLE
 static LcdDisplay display;
@@ -28,7 +97,18 @@ void match_peripherals_init(void) {
     encoder_seq = 0u;
 #endif
 #if BOARD_IMU_ENABLE
+#if BOARD_IMU_TRACE
+    {
+        MPU6050Bus observed;
+        imu_raw_bus = board_imu_bus();
+        observed.ctx = imu_raw_bus.ctx;
+        observed.read = trace_read;
+        observed.write = trace_write;
+        mpu6050_init(&imu, observed, 0x68, board_micros());
+    }
+#else
     mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
+#endif
 #endif
 #if BOARD_LCD_ENABLE
     board_lcd_init();
@@ -74,7 +154,32 @@ int match_encoder_frame(WireFrame *out, uint32_t now) {
 int match_imu_frame(WireFrame *out, uint32_t now) {
 #if BOARD_IMU_ENABLE
     unsigned i;
-    if (!mpu6050_tick(&imu, now))
+    int got;
+#if BOARD_IMU_TRACE
+    unsigned phase = imu.state;
+    uint32_t errors = imu.errors;
+    last_io.op = 0; /* A pre-transfer failure has no bus snapshot. */
+    ++imu_trace.ticks;
+    if ((int32_t)(now - imu.deadline_us) >= 0)
+        ++imu_trace.due;
+#endif
+    got = mpu6050_tick(&imu, now);
+#if BOARD_IMU_TRACE
+    if (imu.errors != errors) {
+        ++imu_trace.fail;
+        imu_trace.last_fail_us = now;
+        imu_trace.phase = phase;
+        imu_trace.failed_io = last_io;
+        memset(&imu_trace.fault, 0, sizeof(imu_trace.fault));
+        if (!last_io.op)
+            memset(&imu_trace.failed_io, 0, sizeof(imu_trace.failed_io));
+        else if (!last_io.ok)
+            imu_trace.fault = *board_imu_last_fault();
+    }
+    if (got)
+        ++imu_trace.samples;
+#endif
+    if (!got)
         return 0;
     memset(out, 0, sizeof(*out));
     out->type = MSG_IMU;
