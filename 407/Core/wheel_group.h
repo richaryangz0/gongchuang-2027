@@ -5,12 +5,20 @@
 
 #define WHEEL_GROUP_RATE_US 25000u
 #define WHEEL_GROUP_STEPS_PER_REV 3200u
+#ifndef CHASSIS_MAX_STEPS_S
 #define CHASSIS_MAX_STEPS_S 1066
+#endif
+#if CHASSIS_MAX_STEPS_S <= 0 || CHASSIS_MAX_STEPS_S > CMD_LIMIT_STEPS_S
+#error "Chassis speed limit must fit inside the session command envelope"
+#endif
 
 typedef struct {
     uint8_t address[4]; /* FL、FR、RL、RR，须与实车标定表一致 */
     int8_t direction[4]; /* 车体正轮速对应电机正转为 +1，反转为 -1 */
 } WheelWiring;
+
+/* 1005 实测接线，Pi 在发包前按轮位处理安装极性。 */
+#define CHASSIS_WIRING_1005 {{3, 4, 2, 1}, {1, 1, 1, 1}}
 
 typedef struct {
     PD42Transaction tx;

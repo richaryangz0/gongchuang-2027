@@ -10,7 +10,7 @@
 #include "wheel_group.h"
 static WheelGroup wheels;
 /* Pi sends signed motor speeds in FL, FR, RL, RR order. */
-static const WheelWiring wiring = {{3, 4, 2, 1}, {1, 1, 1, 1}};
+static const WheelWiring wiring = CHASSIS_WIRING_1005;
 
 static void chassis_tick(Safety *s) {
     uint32_t now = board_micros();
