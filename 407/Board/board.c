@@ -536,12 +536,16 @@ void board_usb_init(void) {
  * MPU6050 地址 0x68（7 位，AD0 下拉）。标准模式 100kHz。
  * 初始化用 SPL 算 CCR/TRISE；传输用寄存器级实现并带 3ms 超时（与旧软件 I2C 一致）。 */
 #define I2C_TIMEOUT_US 3000u
+#define I2C1_TRANSFER_ERRORS (I2C_SR1_AF | I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_OVR)
+static uint8_t i2c1_needs_reset;
+static void i2c1_configure(void);
+
 static int i2c1_wait_sr1(uint32_t flag) {
     uint32_t t = board_micros();
     for (;;) {
         uint32_t sr1 = I2C1->SR1;
-        if (sr1 & (I2C_SR1_AF | I2C_SR1_BERR))
-            return 0; /* NACK/总线错误 */
+        if (sr1 & I2C1_TRANSFER_ERRORS)
+            return 0;
         if (sr1 & flag)
             return 1;
         if ((uint32_t)(board_micros() - t) >= I2C_TIMEOUT_US)
@@ -568,47 +572,85 @@ static int i2c1_send(uint8_t b) {
 static void i2c1_stop(void) {
     I2C1->CR1 |= I2C_CR1_STOP;
 }
+static int i2c1_abort(void) {
+    /* 只有仍拥有总线时才发 STOP。不要让本次故障状态污染下次事务。 */
+    if (I2C1->SR2 & I2C_SR2_MSL)
+        i2c1_stop();
+    I2C1->SR1 = (uint16_t)~I2C1_TRANSFER_ERRORS;
+    i2c1_needs_reset = 1;
+    return 0;
+}
+static int i2c1_prepare(void) {
+    uint32_t start;
+    if (i2c1_needs_reset) {
+        /* MPU6050 在失败后等一秒再发起事务，此时重置本地控制器。
+         * 保持引脚为开漏 I2C，外部线路持续被拉低时让本次重试有界失败。 */
+        RCC_APB1PeriphResetCmd(RCC_APB1Periph_I2C1, ENABLE);
+        RCC_APB1PeriphResetCmd(RCC_APB1Periph_I2C1, DISABLE);
+        i2c1_configure();
+        i2c1_needs_reset = 0;
+    }
+    start = board_micros();
+    while (I2C1->SR2 & I2C_SR2_BUSY) {
+        if ((uint32_t)(board_micros() - start) >= I2C_TIMEOUT_US)
+            return i2c1_abort();
+    }
+    return 1;
+}
 static int imu_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
     unsigned i;
     (void)ctx;
-    if (!i2c1_start() || !i2c1_addr((uint8_t)(address << 1)) || !i2c1_send(reg) ||
-        !i2c1_start() || !i2c1_addr((uint8_t)((address << 1) | 1u))) {
-        i2c1_stop();
+    if (!i2c1_prepare())
         return 0;
-    }
+    if (!i2c1_start() || !i2c1_addr((uint8_t)(address << 1)) || !i2c1_send(reg) ||
+        !i2c1_start() || !i2c1_addr((uint8_t)((address << 1) | 1u)))
+        return i2c1_abort();
     if (n == 1u) {
         I2C1->CR1 &= (uint16_t)~I2C_CR1_ACK; /* 单字节：先 NACK+STOP 再读 */
         I2C1->CR1 |= I2C_CR1_STOP;
         if (!i2c1_wait_sr1(I2C_SR1_RXNE))
-            return 0;
+            return i2c1_abort();
         p[0] = (uint8_t)I2C1->DR;
         return 1;
     }
     for (i = 0; i < n; i++) {
         if (i == n - 2u) {
             if (!i2c1_wait_sr1(I2C_SR1_RXNE))
-                return 0;
+                return i2c1_abort();
             p[i] = (uint8_t)I2C1->DR;
             I2C1->CR1 &= (uint16_t)~I2C_CR1_ACK; /* 末字节 NACK+STOP */
             I2C1->CR1 |= I2C_CR1_STOP;
         } else {
             if (!i2c1_wait_sr1(I2C_SR1_RXNE))
-                return 0;
+                return i2c1_abort();
             p[i] = (uint8_t)I2C1->DR;
         }
     }
     return 1;
 }
 static int imu_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
-    int ok;
     (void)ctx;
-    ok = i2c1_start() && i2c1_addr((uint8_t)(address << 1)) && i2c1_send(reg) && i2c1_send(value);
+    if (!i2c1_prepare())
+        return 0;
+    if (!i2c1_start() || !i2c1_addr((uint8_t)(address << 1)) || !i2c1_send(reg) || !i2c1_send(value))
+        return i2c1_abort();
     i2c1_stop();
-    return ok;
+    return 1;
+}
+static void i2c1_configure(void) {
+    I2C_InitTypeDef i;
+    I2C_StructInit(&i);
+    i.I2C_Mode = I2C_Mode_I2C;
+    i.I2C_ClockSpeed = 100000;
+    i.I2C_DutyCycle = I2C_DutyCycle_2;
+    i.I2C_OwnAddress1 = 0;
+    i.I2C_Ack = I2C_Ack_Enable;
+    i.I2C_AcknowledgedAddress = I2C_AcknowledgedAddress_7bit;
+    I2C_Init(I2C1, &i);
+    I2C_Cmd(I2C1, ENABLE);
 }
 MPU6050Bus board_imu_bus(void) {
     GPIO_InitTypeDef g;
-    I2C_InitTypeDef i;
     MPU6050Bus b;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_I2C1, ENABLE);
@@ -621,15 +663,8 @@ MPU6050Bus board_imu_bus(void) {
     GPIO_Init(GPIOB, &g);
     GPIO_PinAFConfig(GPIOB, GPIO_PinSource6, GPIO_AF_I2C1);
     GPIO_PinAFConfig(GPIOB, GPIO_PinSource7, GPIO_AF_I2C1);
-    I2C_StructInit(&i);
-    i.I2C_Mode = I2C_Mode_I2C;
-    i.I2C_ClockSpeed = 100000;
-    i.I2C_DutyCycle = I2C_DutyCycle_2;
-    i.I2C_OwnAddress1 = 0;
-    i.I2C_Ack = I2C_Ack_Enable;
-    i.I2C_AcknowledgedAddress = I2C_AcknowledgedAddress_7bit;
-    I2C_Init(I2C1, &i);
-    I2C_Cmd(I2C1, ENABLE);
+    i2c1_configure();
+    i2c1_needs_reset = 0;
     b.ctx = 0;
     b.read = imu_read;
     b.write = imu_write;
