@@ -57,6 +57,8 @@ class VisionNode(WorkcellFeedback):
             if (mode and result.mode == mode and result.stamp >= arm.started
                     and now-result.stamp < .5):
                 measurement = self.deliver(result, station)
+                if station == "raw" and mode.startswith("block:") and 0 <= now-result.stamp < .18:
+                    arm.observe_target(result.stamp, result.color, result.center_mm)
                 self.save(result)
 
         if self.acquiring and self.acquiring.done():

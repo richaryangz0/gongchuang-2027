@@ -72,6 +72,8 @@ class Handling:
         self.probe_s = PROBE_S
         self.last_stop = None
         self.dwell_s = self.config.stop_s
+        self.retry_pose = None
+        self.last_radius = None
         self.station = "home"
         self.batch = 0
         self.slots = []
@@ -97,11 +99,31 @@ class Handling:
 
     def _next(self, now):
         self.started = now
+        self.last_radius = None
         self.step = next(self.sequence, None)
         if self.step:
             self.axes.command(**self.step.targets)
         else:
             self.sequence = None
+
+    def observe_target(self, stamp, color, center):
+        """目标向画面中心进入时延长高位观察。不能据此下探或更新停盘时间。"""
+        if (not self.step or self.step.watch != f"block:{self.color}" or self.station != "raw"
+                or self.probe_s >= 2*PROBE_S or stamp < self.started or not math.isfinite(stamp)):
+            return
+        if center is None or color != self.color:
+            self.last_radius = None
+            return
+        radius = math.hypot(*center)
+        if self.last_radius:
+            t, old = self.last_radius
+            if stamp <= t:
+                return
+            dt = stamp-t
+            if .025 <= dt <= .18 and 25. <= (old-radius)/dt <= 145.:
+                # 每处最多补一个短观察窗。丢帧、离开或静止不能无限重置超时。
+                self.probe_s = min(2*PROBE_S, stamp-self.started+PROBE_S)
+        self.last_radius = stamp, radius
 
     def tick(self, now, measurement=None):
         if not self.step:
@@ -169,6 +191,8 @@ class Handling:
             self.batch += 1
             self.last_stop = None
             self.stop_end = None
+            self.dwell_s = self.config.stop_s
+            self.retry_pose = None
             self.rough.clear()
             if self.batch == 1:
                 yield Step("后相机转向码板", {"tray_deg": LOOK_QR})
@@ -226,9 +250,14 @@ class Handling:
             ring, color = self.rough[target]
         self.color = color
         self.probe_s = PROBE_S
+        retry, self.retry_pose = self.retry_pose, None
+        if not raw or not retry or retry[0] != color:
+            retry = None
+        else:
+            self.position = retry[1]
         # 交接/空抓后若本次窗口不足，抢在下一停前到相邻槽高位等候。
         # 只改变本次找料起点，不改决策层保存的颜色排列。
-        if raw and direction and self.last_stop is not None:
+        if raw and not retry and direction and self.last_stop is not None:
             elapsed = self.started - self.last_stop
             if (elapsed + self.config.budget(self.lift_travel(), OPEN) >= self.dwell_s
                     and elapsed < self.config.stop_s + self.config.turn_s):
@@ -238,14 +267,23 @@ class Handling:
         waited = self.probe_s == NEXT_SLOT_S
         deferred = self.deferred
         while True:
-            pos = raw_target(self.position) if raw else ring_target(ring)
-            yield Step("接近抓取点", {**above(pos), "jaw_deg": OPEN, "tray_deg": TRAY_INDEX[slot]})
-            yield Step("定位物块" if not self.searches else "追踪下一位", {}, f"block:{color}")
+            if retry:
+                pos = retry[2]
+                retry = None
+                yield Step("原位复查", {}, f"block:{color}")
+            else:
+                pos = raw_target(self.position) if raw else ring_target(ring)
+                yield Step("接近抓取点", {**above(pos), "jaw_deg": OPEN, "tray_deg": TRAY_INDEX[slot]})
+                yield Step("定位物块" if not self.searches else "追踪下一位", {}, f"block:{color}")
             if self.observation is not False:
                 pos = self.corrected(pos)
                 yield Step("视觉对准", above(pos))
                 if not raw or self.started + self.config.budget(self.lift_travel(), OPEN) < self.stop_end:
                     yield from self.grasp(pos, raw)
+                    if raw and self.failure == "抬升判空":
+                        self.retry_pose = (color, self.position, pos)
+                        yield Step("原位松爪", {"jaw_deg": OPEN})
+                        return
                     break
                 self.deferred += 1
                 if not direction:
