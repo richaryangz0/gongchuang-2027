@@ -874,6 +874,7 @@ static void can_abort(void *ctx, int mb) {
     (void)ctx;
     CAN_CancelTransmit(MOTOR_CAN, (uint8_t)mb);
 }
+uint32_t board_can_esr(void) { return MOTOR_CAN->ESR; }
 PD42Bus board_can_bus(void) {
     PD42Bus b;
     b.ctx = 0;

@@ -251,6 +251,7 @@ int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊
 /* ---- 电机 CAN1（PB8=RX / PB9=TX，AF9，500kbps 扩展帧）---- */
 /* 返回 PD42 电机使用的 CAN 总线接口（send/poll/abort 回调，由 CAN1 实现）。 */
 PD42Bus board_can_bus(void);
+uint32_t board_can_esr(void);
 /* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */

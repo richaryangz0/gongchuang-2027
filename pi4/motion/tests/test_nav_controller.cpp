@@ -43,6 +43,33 @@ constexpr double kDt = 0.02;   // 与 motion_main 50Hz tick 一致
 int main() {
     using namespace motion;
 
+    {
+        auto lim = NavLimits::matchProfile();
+        lim.arrive_th = .025f;
+        const auto yaw = [&](float w, double e, double d=1.) {
+            return translationYaw(lim, w, e, d, .02);
+        };
+        check(yaw(0, .0049) == 0 && yaw(0, -.0049) == 0, "平移静区无输出");
+        check(std::abs(yaw(.05f, .02499) - yaw(.05f, .02501)) < .0001,
+              "跨原死区边界不跳变");
+        check(std::abs(yaw(.025f, .015) - .025f) < 1e-6 &&
+              std::abs(yaw(-.025f, -.015) + .025f) < 1e-6, "小角度纠偏正反对称");
+        check(yaw(0, 1.) <= .01f && yaw(.05f, -1.) >= .04f, "平移角加速度有限");
+        check(yaw(.005f, .024, .004) == 0 && yaw(0, .03, .004) > 0,
+              "进入距离圈后按原角容差收敛");
+        for (float speed : {.08f, .20f}) {
+            lim.v_max = speed;
+            for (double dy : {-.01, .01}) {
+                auto v = translationStep(lim, {speed, 0, 0},
+                                         forwardLookahead(lim, 2.4), dy, 0., .05);
+                check(std::abs(v.vy - dy) < .0001 && std::hypot(v.vx, v.vy) <= speed + 1e-6,
+                      "长直行提前纠正横偏，保持矢量限速");
+            }
+            check(forwardLookahead(lim, .04) == .04 && forwardLookahead(lim, -.01) == -.01,
+                  "近终点及越过目标保留实际误差");
+        }
+    }
+
     // ---- 1. 直线目标收敛 E2E：(0,0,0) → (0.4, 0, 0) ----
     {
         NavController c;

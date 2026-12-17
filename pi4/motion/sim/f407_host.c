@@ -122,6 +122,14 @@ int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t o
     return length;
 }
 
+size_t gc_host_wheel_fault(Host *h, uint16_t seq, uint8_t *out) {
+    WireFrame f;
+    if (!wheel_fault_frame(&h->wheels.group, &f, h->safety.boot_id, 0))
+        return 0;
+    f.seq = seq;
+    return wire_encode(out, &f);
+}
+
 size_t gc_host_status(Host *h, uint32_t now, uint16_t seq, uint8_t *out) {
     WireFrame f;
     status(h, &f, now);

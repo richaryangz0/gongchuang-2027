@@ -20,6 +20,14 @@ typedef struct {
 /* 1005 实测接线，Pi 在发包前按轮位处理安装极性。 */
 #define CHASSIS_WIRING_1005 {{3, 4, 2, 1}, {1, 1, 1, 1}}
 
+/* 前四个原因与 PD42_* 一致。首次异常后冻结，不能被停车补救覆盖。 */
+enum { WHEEL_MOVING = 5, WHEEL_BUS_OFF, WHEEL_INIT_FAILED };
+typedef struct {
+    uint32_t at_us, elapsed_us, rx_id;
+    int16_t rpm;
+    uint8_t stage, reason, addr, fn, pass, rx_len, rx[8];
+} WheelFailure;
+
 typedef struct {
     PD42Transaction tx;
     WheelWiring wiring;
@@ -31,6 +39,7 @@ typedef struct {
     uint8_t prepared, stationary, checking, stop_pass;
     uint8_t brake_pending, disable_retry, retried;
     uint32_t verify_us;
+    WheelFailure first;
 } WheelGroup;
 
 /* 同一调度器接 CAN1 或仿真驱动器。 */
@@ -38,6 +47,8 @@ int wheel_group_init(WheelGroup *g, PD42Bus bus, const WheelWiring *wiring, uint
 void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now);
 void wheel_group_service(WheelGroup *g, Safety *s, uint32_t now);
 int wheel_group_ready(const WheelGroup *g, const Safety *s);
+void wheel_group_note_fault(WheelGroup *g, uint8_t reason, uint32_t now);
+int wheel_fault_frame(const WheelGroup *g, WireFrame *out, uint32_t boot, uint32_t esr);
 void chassis_check(Safety *s, int usb_ready, int imu_ready);
 void wheel_group_receive(WheelGroup *g, const Safety *s, uint32_t id, int extended, int remote,
                          const uint8_t *p, uint8_t n, uint32_t now);

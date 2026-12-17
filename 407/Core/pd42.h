@@ -17,6 +17,7 @@
 #define PD42_MAX_PACKET 18u   /* 一帧最大字节数（含帧头尾和校验） */
 /* 事务状态 */
 enum { PD42_IDLE = 0, PD42_TX = 1, PD42_ACK = 2, PD42_OK = 3, PD42_ERROR = 4 };
+enum { PD42_ACK_TIMEOUT = 1, PD42_TX_TIMEOUT, PD42_TX_FAILED, PD42_BAD_STATUS };
 /* 一帧请求：bytes=帧字节, len=发送长度, reply_len=期望回帧长度 */
 typedef struct {
     uint8_t bytes[18], len, reply_len;
@@ -33,7 +34,7 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
-    uint8_t state, pos, fragment_len, rx_len, extended, reply[18];
+    uint8_t state, pos, fragment_len, rx_len, extended, reply[18], failure;
     int mailbox;
 } PD42Transaction;
 /* ---- 构造请求帧（返回 1=成功，0=参数非法）---- */

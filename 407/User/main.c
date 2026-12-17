@@ -22,8 +22,10 @@ static void chassis_tick(Safety *s) {
         uint8_t data[8], len;
         int extended, remote;
         int result = board_can_read(&id, &extended, &remote, data, &len);
-        if (result < 0 && !(s->faults & FAULT_CAN))
+        if (result < 0 && !(s->faults & FAULT_CAN)) {
+            wheel_group_note_fault(&wheels, WHEEL_BUS_OFF, board_micros());
             safety_fault(s, FAULT_CAN);
+        }
         if (result <= 0)
             break;
         wheel_group_receive(&wheels, s, id, extended, remote, data, len, board_micros());
@@ -73,6 +75,10 @@ int main(void) {
     uint16_t fault, tx_seq = 0;
     uint8_t byte;
     unsigned budget;
+#if BOARD_CHASSIS_ENABLE
+    uint32_t fault_esr = 0, last_fault_report = 0;
+    int have_fault = 0;
+#endif
 #if BOARD_IMU_TRACE
     uint32_t last_trace = 0;
 #endif
@@ -90,8 +96,10 @@ int main(void) {
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
 #if BOARD_CHASSIS_ENABLE
-    if (!board_can_init() || !wheel_group_init(&wheels, board_can_bus(), &wiring, board_micros()))
+    if (!board_can_init() || !wheel_group_init(&wheels, board_can_bus(), &wiring, board_micros())) {
+        wheel_group_note_fault(&wheels, WHEEL_INIT_FAILED, board_micros());
         safety_fault(&safety, FAULT_CAN);
+    }
 #endif
 
 #if BOARD_CAN_SCHED_ENABLE
@@ -141,12 +149,25 @@ int main(void) {
         }
 #if BOARD_CHASSIS_ENABLE
         chassis_tick(&safety);
+        if (!have_fault && wheels.first.reason) {
+            fault_esr = board_can_esr();
+            last_fault_report = board_micros() - 250000u;
+            have_fault = 1;
+        }
 #endif
 #if BOARD_CAN_SCHED_ENABLE
         if (!safety.faults)
             can_service(&sched, &safety);
 #endif
         now = board_micros();
+#if BOARD_CHASSIS_ENABLE
+        /* 冻结首错，低频重发使重新接入的只读程序也能取回现场。 */
+        if (have_fault && (uint32_t)(now-last_fault_report) >= 250000u &&
+            wheel_fault_frame(&wheels, &out, safety.boot_id, fault_esr)) {
+            last_fault_report = now;
+            publish(&out, &safety, &tx_seq);
+        }
+#endif
         if ((uint32_t)(now - last_status) >= 20000u) {
             uint8_t caps = match_capabilities(now);
 #if BOARD_CHASSIS_ENABLE

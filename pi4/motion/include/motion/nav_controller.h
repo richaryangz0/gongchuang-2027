@@ -80,6 +80,28 @@ inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, do
     return {float(prev.vx + gain*dvx), float(prev.vy + gain*dvy), 0};
 }
 
+// 长直行用约 1 s 巡航距离作前视点，近终点恢复实际距离。
+// 只改用于计算平移速度的纵向距离，进度、越界和到位始终按真实目标检查。
+inline double forwardLookahead(const NavLimits& lim, double dx) {
+    return std::min(dx, double(lim.v_max) * 1.0);
+}
+
+// chassis_v2 定向平移专用。航向误差单位 rad，输出 rad/s。
+// 到位容差用于停车；巡航只给容差内侧 1/5 留静区，再连续接回原比例律。
+inline float translationYaw(const NavLimits& lim, float previous, double error,
+                            double distance, double dt) {
+    const double e = std::abs(error), quiet = lim.arrive_th * .2;
+    double rate = 0.;
+    if (e > lim.arrive_th)
+        rate = lim.kp_th * e;
+    else if (distance >= lim.arrive_m && e > quiet)
+        rate = lim.kp_th * lim.arrive_th * (e - quiet) / (lim.arrive_th - quiet);
+    const float target = std::copysign(std::min(float(rate), lim.w_max), float(error));
+    // 限制横摆修正，20 ms 一拍最多 0.01 rad/s。紧急撤销在外层直接执行。
+    const float step = std::min(lim.acc_ang, .5f) * float(dt);
+    return std::clamp(target, previous - step, previous + step);
+}
+
 // 世界系位姿（激光点口径）
 struct NavPose {
     float x = 0, y = 0, theta = 0;

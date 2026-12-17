@@ -1,8 +1,55 @@
 #include "wheel_group.h"
 #include <string.h>
 
-enum { SPEED_MODE = 1, ENABLE, RPM, DISABLE, FAULT_STOP, PRE_DISABLE, BASELINE, VERIFY,
-       BRAKE, RETRY_STOP };
+/* 数值同步 MSG_WHEEL_FAULT 阶段。 */
+enum { SPEED_MODE = 1, ENABLE = 2, RPM = 3, DISABLE = 4, FAULT_STOP = 5,
+       PRE_DISABLE = 6, BASELINE = 7, VERIFY = 8, BRAKE = 9, RETRY_STOP = 10 };
+
+void wheel_group_note_fault(WheelGroup *g, uint8_t reason, uint32_t now) {
+    WheelFailure *f = &g->first;
+    if (f->reason || !reason)
+        return;
+    f->reason = reason;
+    f->at_us = now;
+    f->stage = g->pending;
+    f->pass = g->stop_pass;
+    if (g->pending) {
+        f->addr = g->tx.request.bytes[1];
+        f->fn = g->tx.request.bytes[2];
+        f->elapsed_us = now - g->tx.started_us;
+        if (reason == WHEEL_MOVING)
+            f->rpm = pd42_reply_rpm(g->tx.reply);
+    } else {
+        f->rx_len = 0;
+        f->rx_id = 0;
+    }
+}
+
+int wheel_fault_frame(const WheelGroup *g, WireFrame *out, uint32_t boot, uint32_t esr) {
+    const WheelFailure *f = &g->first;
+    uint8_t *p = out->data;
+    if (!f->reason)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    out->type = MSG_WHEEL_FAULT;
+    out->len = 40;
+    p[0] = LINK_VERSION;
+    p[1] = f->stage;
+    p[2] = f->reason;
+    p[3] = f->addr;
+    wire_put32(p+4, boot);
+    wire_put32(p+8, f->at_us);
+    wire_put32(p+12, f->elapsed_us);
+    wire_put32(p+16, esr);
+    p[20] = f->fn;
+    p[21] = f->pass;
+    p[22] = f->rx_len;
+    wire_put16(p+24, (uint16_t)f->rpm);
+    wire_put16(p+26, CHASSIS_MAX_STEPS_S);
+    memcpy(p+28, f->rx, f->rx_len);
+    wire_put32(p+36, f->rx_id);
+    return 1;
+}
 
 int wheel_group_init(WheelGroup *g, PD42Bus bus, const WheelWiring *wiring, uint32_t now) {
     unsigned i, mask = 0;
@@ -67,6 +114,10 @@ static int begin(WheelGroup *g, const PD42Request *r, uint8_t job, uint32_t now)
     if (!pd42_begin(&g->tx, 0x1000u | addr, 1u, r, now))
         return 0;
     g->pending = job;
+    if (!g->first.reason) {
+        g->first.rx_id = 0;
+        g->first.rx_len = 0;
+    }
     return 1;
 }
 
@@ -128,6 +179,8 @@ void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
         uint8_t bit = (uint8_t)(1u << g->wheel);
         int ok = g->tx.state == PD42_OK;
         int moving = ok && (job == BASELINE || job == VERIFY) && pd42_reply_rpm(g->tx.reply);
+        if (!ok || moving)
+            wheel_group_note_fault(g, moving ? WHEEL_MOVING : g->tx.failure, now);
         reset_tx(g, now);
         if (job == BRAKE) {
             g->brake_pending &= (uint8_t)~bit;
@@ -262,6 +315,13 @@ void wheel_group_receive(WheelGroup *g, const Safety *s, uint32_t id, int extend
         return;
     if (!g->latched && g->token && !authorized(g, s, now))
         stop_group(g, now);
+    if (g->pending && !g->first.reason && (g->tx.state == PD42_TX || g->tx.state == PD42_ACK) &&
+        extended && !remote && n <= 8u && id == g->tx.rx_id) {
+        /* 最后一帧仅为线索。地址错、校验错和拒绝的包也要保留。 */
+        g->first.rx_id = id;
+        g->first.rx_len = n;
+        memcpy(g->first.rx, p, n);
+    }
     if (g->pending)
         pd42_receive(&g->tx, id, extended, remote, p, n, now);
 }

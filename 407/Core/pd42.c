@@ -155,6 +155,7 @@ static int begin(PD42Transaction *t, uint32_t tx, uint32_t rx, int extended,
         sum(r->bytes, r->len - 2u) != r->bytes[r->len - 2u])
         return 0;
     t->request = *r;
+    t->failure = 0;
     t->tx_id = tx;
     t->rx_id = rx;
     t->extended = (uint8_t)extended;
@@ -189,12 +190,14 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     if (t->state != PD42_TX && t->state != PD42_ACK)
         return;
     if ((uint32_t)(now - t->started_us) >= 30000u) {
+        t->failure = t->state == PD42_ACK ? PD42_ACK_TIMEOUT : PD42_TX_TIMEOUT;
         pd42_cancel(t, now);
         return;
     }
     if (t->state == PD42_ACK)
         return;
     if ((uint32_t)(now - t->fragment_us) >= 3000u) {
+        t->failure = PD42_TX_TIMEOUT;
         pd42_cancel(t, now);
         return;
     }
@@ -208,6 +211,7 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     }
     result = t->bus.poll(t->bus.ctx, t->mailbox);
     if (result < 0) {
+        t->failure = PD42_TX_FAILED;
         pd42_cancel(t, now);
         return;
     }
@@ -243,6 +247,7 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
             if (r[3] != 1u || ((fn == 0x62 || fn == 0xfa || fn == 0x92) && r[4] != t->request.bytes[3]) ||
                 (fn == 0x91 && memcmp(r + 4, t->request.bytes + 3, 8) != 0) ||
                 (fn == 0x73 && memcmp(r + 4, t->request.bytes + 3, 12) != 0)) {
+                t->failure = PD42_BAD_STATUS;
                 t->state = PD42_ERROR;
                 return;
             }
