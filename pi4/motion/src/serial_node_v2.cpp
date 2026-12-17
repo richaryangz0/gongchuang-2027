@@ -127,6 +127,26 @@ void SerialNodeV2::sendSessionCmdTick() {
     if (writeAll(frame, len)) ++st_.tx_session;
 }
 
+void SerialNodeV2::handleWheelFault() {
+    const auto* p = parser_.lastPayload;
+    if (st_.wheel_fault[0] || parser_.lastLen != WHEEL_FAULT_PAYLOAD_LEN ||
+        p[0] != PROTO_V2_VERSION || p[1] > 10 || !p[2] || p[2] > 7 ||
+        p[3] > 4 || p[22] > 8 || p[23] || (boot_id_ && getU32(p+4) != boot_id_))
+        return;
+    char raw[17]{};
+    for (unsigned i=0; i<p[22]; ++i)
+        std::snprintf(raw+2*i, 3, "%02X", unsigned(p[28+i]));
+    const uint32_t esr = getU32(p+16);
+    std::snprintf(st_.wheel_fault, sizeof st_.wheel_fault,
+                  "boot=%u;at_us=%u;stage=%u;cause=%u;addr=%u;fn=%02X;pass=%u;elapsed_us=%u;"
+                  "rpm_valid=%u;rpm=%d;esr=%08X;tec=%u;rec=%u;lec=%u;limit=%u;rx_id=%X;rx=%s",
+                  getU32(p+4), getU32(p+8), unsigned(p[1]), unsigned(p[2]), unsigned(p[3]),
+                  unsigned(p[20]), unsigned(p[21]), getU32(p+12), unsigned(p[2]==5),
+                  int(getI16(p+24)), esr, (esr>>16)&255u, esr>>24, (esr>>4)&7u,
+                  unsigned(getU16(p+26)), getU32(p+36), p[22] ? raw : "none");
+    if (evlog_) evlog_->event(evlogNowUs(), "pi:link", "WHEEL_FAULT", st_.wheel_fault);
+}
+
 void SerialNodeV2::handleStatusFrame() {
     StatusMsg s{};
     unpackStatus(parser_.lastPayload, s);
@@ -347,6 +367,8 @@ void SerialNodeV2::step() {
             if (parser_.feed(&buf[i], 1) > 0) {
                 if (parser_.lastType == TYPE_STATUS && parser_.lastLen == STATUS_PAYLOAD_LEN)
                     handleStatusFrame();
+                else if (parser_.lastType == TYPE_WHEEL_FAULT && chassis_)
+                    handleWheelFault();
                 else if (parser_.lastType == TYPE_IMU && parser_.lastLen == IMU_PAYLOAD_LEN)
                     handleImuFrame();
                 else if (parser_.lastType == TYPE_AXES_STATE && axes_enabled_) {

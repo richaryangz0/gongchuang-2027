@@ -179,6 +179,7 @@ static void run_limits(void) {
 
 static void run_not_stationary(int startup, int reject) {
     WheelGroup g;
+    WireFrame frame, late;
     Safety s;
     BusFixture fixture = {0};
     PD42Bus bus = {&fixture, send, poll, abort_tx};
@@ -186,6 +187,7 @@ static void run_not_stationary(int startup, int reject) {
     unsigned i;
     CHECK(wheel_group_init(&g, bus, &wiring, 0));
     safety_init(&s, 24);
+    CHECK(!wheel_fault_frame(&g, &frame, 24, 0));
     ctl(&s, CONTROL_HELLO, 0, 1000);
     wheel_cmd(&s, 1, 2000, 0);
     ctl(&s, CONTROL_ARM, s.token, 3000);
@@ -211,10 +213,49 @@ static void run_not_stationary(int startup, int reject) {
     CHECK(fixture.brakes == (startup ? 0u : 1u));
     if (!startup) CHECK(fixture.disables == 9);
     CHECK(s.state == SAFE_FAULT && s.faults == FAULT_CAN);
+    CHECK(wheel_fault_frame(&g, &frame, 24, 0x12340034));
+    CHECK(frame.type == 0x18 && frame.len == 40 && frame.data[0] == 2);
+    CHECK(frame.data[1] == (startup ? 7 : reject ? 5 : 8));
+    CHECK(frame.data[2] == (reject ? 4 : 5) && frame.data[3] == 3);
+    CHECK(wire_u32(frame.data+4) == 24 && wire_u32(frame.data+16) == 0x12340034);
+    CHECK(frame.data[20] == (reject ? 0xfa : 0x29));
+    CHECK(frame.data[21] == (startup || reject ? 0 : 1));
+    CHECK(frame.data[22] == (reject ? 7 : 8) && !frame.data[23]);
+    CHECK(wire_u16(frame.data+24) == (reject ? 0 : 1));
+    CHECK(wire_u16(frame.data+26) == CHASSIS_MAX_STEPS_S);
+    CHECK(frame.data[28] == 0xc5 && frame.data[29] == 3 && wire_u32(frame.data+36) == 1);
+    CHECK(frame.data[31] == (reject ? 0xe6 : 1));
+    wheel_group_note_fault(&g, WHEEL_BUS_OFF, i);
+    CHECK(wheel_fault_frame(&g, &late, 24, 0x12340034));
+    CHECK(!memcmp(&frame, &late, sizeof(frame)));
+}
+
+static void run_bus_off(void) {
+    WheelGroup g;
+    Safety s;
+    WireFrame frame;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    const WheelWiring wiring = CHASSIS_WIRING_1005;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    safety_init(&s, 24);
+    ctl(&s, CONTROL_HELLO, 0, 1000);
+    wheel_cmd(&s, 1, 2000, 0);
+    ctl(&s, CONTROL_ARM, s.token, 3000);
+    wheel_group_tick(&g, &s, 4000);
+    wheel_group_note_fault(&g, WHEEL_BUS_OFF, 4050);
+    CHECK(wheel_fault_frame(&g, &frame, 24, 4));
+    CHECK(frame.data[1] == 6 && frame.data[2] == 6 && frame.data[3] == 3);
+    CHECK(wire_u32(frame.data+8) == 4050 && wire_u32(frame.data+12) == 50);
+    CHECK(frame.data[20] == 0xfa && frame.data[22] == 0);
+    /* 上行诊断不能充当命令或复位看门狗。 */
+    CHECK(!safety_receive(&s, &frame, 5000, 0));
+    CHECK(s.state == SAFE_ARMED && s.last_cmd_us == 3000 && s.rejected == 1);
 }
 
 int main(void) {
     run_limits();
+    run_bus_off();
     run_not_stationary(0, 0);
     run_not_stationary(0, 1);
     run_not_stationary(1, 0);

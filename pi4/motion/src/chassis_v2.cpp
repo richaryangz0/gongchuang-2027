@@ -190,8 +190,11 @@ int run(const char* device, Trial& t, const char* log_path) {
                 const float max_change = float(lim.acc_ang * dt);
                 velocity.w += std::clamp(yaw_rate - velocity.w, -max_change, max_change);
             } else {
-                velocity = motion::translationStep(lim, velocity, dx, dy, o.theta, dt);
-                velocity.w = yaw_rate;
+                const float w = original > 0.
+                    ? motion::translationYaw(lim, velocity.w, angle, distance, dt) : yaw_rate;
+                const double ahead = long_forward ? motion::forwardLookahead(lim, dx) : dx;
+                velocity = motion::translationStep(lim, velocity, ahead, dy, o.theta, dt);
+                velocity.w = w;
             }
             if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th ||
                 velocity.vx != 0 || velocity.vy != 0 || velocity.w != 0)
@@ -243,6 +246,7 @@ int run(const char* device, Trial& t, const char* log_path) {
                 peak_lateral_m,
                 reached ? "true" : "false", stopped ? "true" : "false");
     if (error) std::fprintf(stderr, "%s\n", error);
+    if (stats.wheel_fault[0]) std::fprintf(stderr, "WHEEL_FAULT %s\n", stats.wheel_fault);
     if (requested && !stopped) std::fprintf(stderr, "未确认四轮停车，现场切断电机供电\n");
     return reached && stopped && !stats.crc_errors && !stats.bad_encoder ? 0 : 1;
 }

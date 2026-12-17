@@ -322,6 +322,7 @@ static void test_pd42(void) {
     pd42_tick(&t, 11001);
     pd42_tick(&t, 14000);
     CHECK(t.state == PD42_ERROR && fake.aborts == 1);
+    CHECK(t.failure == PD42_TX_TIMEOUT);
     CHECK(!pd42_begin(&t, 0x1001, 1, &r, 50000)); /* no implicit retry */
     memset(&fake, 0, sizeof(fake));
     pd42_transaction_init(&t, b, 0);
@@ -372,7 +373,7 @@ static void test_pd42_replies(void) {
     pd42_transaction_init(&t, bus, 0);
     now = deliver_tx(&t, &fake, &r);
     pd42_receive(&t, 1, 1, 0, wrong_echo, 7, now);
-    CHECK(t.state == PD42_ERROR);
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_BAD_STATUS);
     CHECK(pd42_read_rpm(&r, 1));
     pd42_transaction_init(&t, bus, 0);
     now = deliver_tx(&t, &fake, &r);
@@ -383,7 +384,7 @@ static void test_pd42_replies(void) {
     pd42_transaction_init(&t, bus, 0);
     (void)deliver_tx(&t, &fake, &r);
     pd42_receive(&t, 1, 1, 0, rpm, 8, 30000); /* late valid ACK */
-    CHECK(t.state == PD42_ERROR);
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_ACK_TIMEOUT);
     pd42_transaction_init(&t, bus, 0);
     memset(&fake, 0, sizeof(fake));
     fake.status = -1;
@@ -391,6 +392,7 @@ static void test_pd42_replies(void) {
     pd42_tick(&t, 0);
     pd42_tick(&t, 1);
     CHECK(t.state == PD42_ERROR && fake.aborts == 1);
+    CHECK(t.failure == PD42_TX_FAILED);
     ++checks;
 }
 typedef struct {

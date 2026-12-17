@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import struct
 
-from f407sim import build_frame, STATE_ARMED, TYPE_CONTROL, TYPE_SESSION_CMD
+from f407sim import build_frame, STATE_ARMED, STATE_DISARMED, TYPE_CONTROL, TYPE_SESSION_CMD
 from firmware import Firmware407
 
 
@@ -46,6 +46,31 @@ def read_trace(path):
             raise ValueError("目标时间倒退或超过控制节拍上限，不能插值补齐")
         prev = t
     return arm, [(t-arm, *samples[t], wheels) for t, wheels in commands.items()], statuses, end
+
+
+def trace_diagnostics(arm, samples, statuses, limit):
+    """仅依据 Pi 收到的状态、发出的目标。无法从 STATUS 判断具体 CAN 事务。"""
+    disarm = fault = None
+    for t, state, bits in statuses:
+        if t < arm:
+            continue
+        if bits:
+            fault = t
+            break
+        if state == STATE_DISARMED and disarm is None:
+            disarm = t
+    switches, peak_dw, peak_jump = 0, 0., 0
+    for a, b in zip(samples, samples[1:]):
+        peak_dw = max(peak_dw, abs(b[4]-a[4]))
+        if bool(a[4]) != bool(b[4]):
+            switches += 1
+            peak_jump = max(peak_jump, max(abs(x-y) for x, y in zip(a[5], b[5])))
+    return dict(first_fault_after_arm_ms=None if fault is None else (fault-arm)/1000.,
+                first_fault_after_disarm_ms=None if fault is None or disarm is None
+                else (fault-disarm)/1000.,
+                heading_switches=switches, peak_delta_w_rad_s=round(peak_dw, 5),
+                peak_switch_step_delta=peak_jump if switches else None,
+                samples_at_wheel_limit=sum(max(map(abs, row[5])) == limit for row in samples))
 
 
 def replay(path, *, fast=False, loss=(0., 0., 0., 0.)):
@@ -88,8 +113,7 @@ def replay(path, *, fast=False, loss=(0., 0., 0., 0.)):
                 # 老日志没有能力位和完整停车回执，不能用 DISARMED 推测停车。
                 stopped=None if end is None else bool(int(end["stopped"])),
                 peak_t_s=peak["t_s"], peak_x_mm=peak["pi_x_mm"], peak_y_mm=peak["pi_y_mm"],
-                heading_switches=sum(bool(a["yaw_cmd_rad_s"]) != bool(b["yaw_cmd_rad_s"])
-                                     for a, b in zip(rows, rows[1:])),
+                **trace_diagnostics(arm, samples, statuses, 2600 if fast else 1066),
                 max_xy_gap_mm=max(math.hypot(r["pi_x_mm"]-r["model_x_mm"],
                                              r["pi_y_mm"]-r["model_y_mm"]) for r in rows),
                 last_sample=final), rows

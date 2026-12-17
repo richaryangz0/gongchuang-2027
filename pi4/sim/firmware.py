@@ -25,6 +25,7 @@ def load_core(fast=False):
         (lib.gc_host_poll, ct.c_int, [ptr, u32, ct.c_char_p, size, ptr]),
         (lib.gc_host_axes, size, [ptr, u32, u16, ct.c_char_p, ptr]),
         (lib.gc_host_status, size, [ptr, u32, u16, ptr]),
+        (lib.gc_host_wheel_fault, size, [ptr, u16, ptr]),
         (lib.gc_host_fast, size, [ptr, u32, u16, u16, u32, u32, ct.c_int16, ct.c_int32, ptr]),
     ):
         f.argtypes, f.restype = params, ret
@@ -41,6 +42,7 @@ class Firmware407(SimF407):
         self.drive_frames = {}
         self.wheel_input = self.wheel_output = None
         self.bus_steps = None
+        self.next_fault_us = 0
         self.motor_signs = (1, 1, 1, 1)
         self.speed_writes = 0
         if not self.lib.gc_host_init(self.ctx, self.boot_id):
@@ -143,6 +145,17 @@ class Firmware407(SimF407):
         if n != 46:
             raise RuntimeError("407 Core 五轴反馈失败")
         return self.buf[:n]
+
+    def tick(self, now, dt):
+        frames = super().tick(now, dt)
+        now_us = round(now*1e6)
+        if self.bus_steps is not None and self.faults & 4 and now_us >= self.next_fault_us:
+            n = self.lib.gc_host_wheel_fault(self.ctx, self.tx_seq, self.buf)
+            if n:
+                frames.append(self.buf[:n])
+                self.tx_seq += 1
+                self.next_fault_us = now_us + 250000
+        return frames
 
     def _status_frame(self, now_us):
         n = self.lib.gc_host_status(self.ctx, now_us, self.tx_seq, self.buf)

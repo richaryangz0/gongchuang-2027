@@ -27,6 +27,8 @@ constexpr uint8_t  TYPE_DISPLAY     = 0x15;   // Pi→F407 屏幕显示（task_c
 
 constexpr uint8_t  TYPE_AXES_TARGET = 0x16;
 constexpr uint8_t  TYPE_AXES_STATE  = 0x17;
+constexpr uint8_t  TYPE_WHEEL_FAULT = 0x18;  // 只读首错，不能用作停车回执
+constexpr size_t   WHEEL_FAULT_PAYLOAD_LEN = 40;
 constexpr uint8_t  CAP_AXES         = 0x08;
 constexpr uint8_t  CAP_MOTION       = 0x04;
 constexpr uint8_t  CAP_IMU          = 0x02;

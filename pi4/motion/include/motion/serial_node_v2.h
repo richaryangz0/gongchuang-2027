@@ -40,6 +40,7 @@ public:
         uint32_t rx_imu     = 0;  // 合法 IMU 帧
         uint32_t rx_encoder = 0;
         uint32_t bad_encoder = 0; // 长度或保留字段不符合契约
+        char wheel_fault[256]{}; // 本进程第一次诊断，只在 stop() 后读取
         uint32_t crc_errors = 0;  // FrameParser 坏帧计数
         uint32_t tx_session = 0;  // 发出的 SESSION_CMD 帧
         uint32_t tx_control = 0;  // 发出的 CONTROL 帧
@@ -78,6 +79,7 @@ private:
     void sendSessionCmdTick();                         // ARMED 阶段 100Hz
     void sendZeroConfirm();                            // READY 阶段零速确认
     void handleStatusFrame();
+    void handleWheelFault();
     void handleImuFrame();
 
     Mailbox<CmdMsg>&    mb_cmd_;
