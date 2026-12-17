@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>原料工位 · 视觉对中回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f4;color:#182c39;font:16px/1.6 system-ui,sans-serif}
+main{max-width:1090px;margin:auto;padding:4vh 3vw}h1{font-size:clamp(22px,3vw,31px);letter-spacing:.02em;margin:0}
+header,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:18px}
+small,footer,dt{color:#516876;font-size:14px}b,dd,time{font-variant-numeric:tabular-nums}
+section{display:grid;grid-template-columns:1.8fr 1fr;background:white;border-radius:14px;overflow:hidden;border:1px solid #dae4e6}
+figure{margin:0;background:#142937;color:white}img{display:block;width:100%}
+.view{position:relative;aspect-ratio:16/9}.view:after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:18px;height:18px;background:linear-gradient(#09e4ca,#09e4ca) center/100% 2px no-repeat,linear-gradient(#09e4ca,#09e4ca) center/2px 100% no-repeat;filter:drop-shadow(1px 1px 1px #203c46)}
+.bar{padding:12px 16px}input{width:100%;accent-color:#0fbdac}time{margin-left:auto;font-size:14px}
+button,select{border:1px solid #bbcfd5;color:#183748;border-radius:7px;background:white;font:inherit;font-size:14px;padding:7px 10px;cursor:pointer}
+button:first-of-type{background:#64ebd9;border-color:#64ebd9;min-width:66px}
+aside{padding:22px}#status{font-size:21px;color:#007569;font-weight:700}
+dl{margin:12px 0 0}dl div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:9px 0;border-bottom:1px solid #e6edef;padding:0 0 9px}
+dd{font-weight:600;margin:0}p{margin:10px 0 0}#result{font-size:15px}
+footer{margin-top:18px}footer b{color:#183748}#reach{border-left:3px solid #138c80;padding:0 0 0 12px;margin-top:14px}
+@media(max-width:780px){section{grid-template-columns:1fr}aside{padding:15px}.bar{gap:6px;padding:10px}}
+</style>
+<main>
+<header><div><small id="sub"></small><h1>原料工位 · 视觉对中</h1></div>
+<select id="scene" aria-label="切换实验"></select></header>
+<section>
+<figure>
+<div class="view"><img alt="下视相机原始画面缩略图" id="camera"></div>
+<div class="bar">
+<input id="seek" type="range" min="0" value="0" aria-label="逐帧定位">
+<button id="play">播放</button><button id="prev">上一帧</button><button id="next">下一帧</button>
+<select id="rate" aria-label="回放速度"><option value="1">原速</option><option selected value="2">半速</option><option value="4">¼ 速</option></select>
+<time id="clock"></time></div></figure>
+<aside><div id="status"></div><dl>
+<div><dt>当前色</dt><dd id="color"></dd></div>
+<div><dt>物块速度估计</dt><dd id="speed"></dd></div>
+<div><dt>判向</dt><dd id="direction"></dd></div>
+<div><dt>旧判据</dt><dd id="old"></dd></div>
+<div><dt>底盘指令</dt><dd id="drive"></dd></div>
+<div><dt>中心偏移 · 右 / 下</dt><dd id="center"></dd></div>
+</dl><p id="result"></p></aside>
+</section>
+<footer>
+<b>建议看顺时针换色这一场。</b> 在 0.40 s 时盘开始转动，下一帧应请求零速。拖到 3.20 s 看新物块停稳后底盘恢复对中。切到跟随实验可以看到相机和物块几乎同速时的误判。十字为图像中心，缩略图取自归一化前的模拟相机。
+<p id="reach"></p>
+<p>下视 20 Hz · 只读离线记录 · 零速指令与底盘实际停稳有时间差 · 预测槽位仍需复看。图像和数据均为模型输出，未驱动实车。</p>
+</footer></main>
+<script>
+"use strict";
+const data=/*DATA*/null;
+const $=id=>document.getElementById(id), scene=$("scene"), seek=$("seek");
+const names={cw:"顺时针",ccw:"逆时针",fixed:"先对中",plain:"原始光照",default:"默认光",dim:"弱光",ambient_only:"仅环境光",turn:"末端同速跟随",rest:"末端扫过静止物块"};
+const colors=["未见","红","黄","蓝","绿","黑","浅蓝"];
+const cases=Object.keys(data.cases).sort((a,b)=>Number(!data.cases[a].summary)-Number(!data.cases[b].summary));
+for(const key of cases)scene.add(new Option(key.split("-").map(k=>names[k]).join(" · "),key));
+$("sub").textContent="1005    /    离线仿真    /    "+(data.filtered?"白盘亮度校正与暗光拒绝":"对照组，未校正亮度");
+const [nominal,one,more]=data.margins;
+$("reach").textContent="三点伸缩行程的保守余量　标称 "+nominal+" mm。若近点总误差上限为 2 mm，盘位角误差 1° 时余量 "+one+" mm，1.5° 时为 "+more+" mm，已无法保证三点可达。这是几何预算，未包含碰撞。";
+let current,timer;
+function show(i){
+  const {rows,images,summary:s}=current;
+  const j=Math.max(0,Math.min(rows.length-1,i)),r=rows[j],state=r.moving||r.state;
+  seek.value=j;
+  $("camera").src="data:image/jpeg;base64,"+images[j];
+  $("clock").textContent=r.t.toFixed(2)+" / "+rows.at(-1).t.toFixed(2)+" s";
+  const moving=r.wheels?.some(Boolean);
+  $("status").textContent=r.rejected?"光照不足，停止对中":state==="moving"?"物块在动，停止跟随":state==="unknown"?"等待可靠观测":moving?"物块静止，底盘对中":s?.locked&&j===rows.length-1?"近点已对中":"物块静止";
+  $("color").textContent=colors[r.color]||"未记录";
+  $("speed").textContent=r.speed===null?"—":r.speed.toFixed(1)+" mm/s";
+  $("direction").textContent=names[r.direction]||(!s&&state==="moving"?(r.vx>0?"向右":"向左"):"待确认");
+  $("old").textContent=s?(r.old_turn?"报告盘转":"未报告盘转"):(r.old_still?"给出静止测量":"未给静止测量");
+  $("drive").textContent=s?(moving?"移车":"零速"):"仅测识别";
+  $("center").textContent=r.center?r.center.map(v=>v.toFixed(1)).join(" / ")+" mm":"—";
+  $("result").textContent=s?(s.locked?"终局残差 "+s.residual_mm.toFixed(2)+" mm。"+(s.predicted===null?"仅移交当前色，尚未推断槽位。":"交给抓取状态机的颜色为 "+s.seen.map(c=>colors[c]).join(" → ")+"。预测首件在"+["近点","右远点","左远点"][s.predicted]+"。"):"本场未锁定，未提交抓取预测。"):"镜头位姿来自虚拟关节反馈。实机仅有舵机目标时，移动中的画面不能作为下探许可。";
+}
+function stop(){clearInterval(timer);timer=null;$("play").textContent="播放"}
+function start(){
+  if(+seek.value===+seek.max)show(0);
+  $("play").textContent="暂停";
+  timer=setInterval(()=>{show(+seek.value+1);if(+seek.value===+seek.max)stop()},50*+$("rate").value);
+}
+scene.onchange=()=>{stop();current=data.cases[scene.value];seek.max=current.rows.length-1;show(0)};
+$("play").onclick=()=>timer?stop():start();
+$("rate").onchange=()=>{if(timer){stop();start()}};
+seek.oninput=()=>{stop();show(+seek.value)};
+$("prev").onclick=()=>{stop();show(+seek.value-1)};
+$("next").onclick=()=>{stop();show(+seek.value+1)};
+scene.value="cw-plain";scene.onchange();
+</script>
+</html>
