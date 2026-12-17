@@ -1,12 +1,11 @@
 // Pi 与 PTY 共用的短程底盘验收。只允许逐轮辨向，或单轴定距/定角。
 #include <motion/drive_v2.h>
 #include <motion/evlog.h>
-#include <motion/odom_v2.h>
+#include <motion/chassis_odom.h>
 #include <motion/serial_node_v2.h>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
-#include <fstream>
 #include <string>
 
 using namespace std::chrono_literals;
@@ -27,22 +26,6 @@ struct Trial {
     double x = 0, y = 0, yaw = 0;
 };
 
-bool calibration(const char* path, Trial& t) {
-    auto& o = t.odom;
-    std::ifstream f(path);
-    std::string version, tail;
-    if (!(f >> version >> o.forward_channel >> o.forward_scale >> o.right_scale
-          >> o.forward_arm_m >> o.right_arm_m >> o.gyro_bias_dps >> o.gyro_gain)
-        || version != "chassis-v1" || o.forward_channel > 1) return false;
-    for (int& direction : t.sign)
-        if (!(f >> direction) || (direction != -1 && direction != 1)) return false;
-    for (double scale : {o.forward_scale, o.right_scale})
-        if (!(std::abs(scale) >= .00002 && std::abs(scale) <= .00008)) return false;
-    return !(f >> tail) && std::abs(o.forward_arm_m) <= .25 && std::abs(o.right_arm_m) <= .25
-        && std::abs(o.gyro_bias_dps) <= 10. && std::abs(o.gyro_gain) >= .8
-        && std::abs(o.gyro_gain) <= 1.2;
-}
-
 bool parse(int argc, char** argv, Trial& t) {
     if (argc != 4 && argc != 5) return false;
     auto& o = t.odom;
@@ -54,7 +37,7 @@ bool parse(int argc, char** argv, Trial& t) {
         t.jog = argv[3][0] - '0';
         return true;
     }
-    if (argc != 5 || !calibration(argv[4], t)) return false;
+    if (argc != 5 || !motion::odom_v2::loadCalibration(argv[4], o, t.sign)) return false;
     double value;
     char extra;
     if (std::sscanf(argv[3], "%lf%c", &value, &extra) != 1 || !std::isfinite(value))
@@ -84,8 +67,10 @@ int run(const char* device, Trial& t, const char* log_path) {
     }
     log.setMinIntervalUs(0, 0, 0, 0, 0);
     motion::SerialNodeV2 link(cmd, status, imu, device, log_path ? &log : nullptr, &enc, nullptr, nullptr, true);
-    motion::EncoderMsg en{};
-    motion::ImuMsg im{};
+    using motion::odom_v2::StillStart;
+    StillStart startup;
+    bool calibrated = t.jog != 0;
+    motion::ChassisSamples::Batch samples{};
     motion::StatusMsg st{};
     auto& o = t.odom;
     motion::NavLimits lim = motion::NavLimits::matchProfile();
@@ -99,7 +84,7 @@ int run(const char* device, Trial& t, const char* log_path) {
     const auto trial_timeout = std::chrono::duration<double>(std::max(6., nominal_seconds + 4.));
     double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0.;
     motion::BodyVel velocity{};
-    uint32_t es = 0, is = 0, ss = 0, token = 0, boot = 0;
+    uint32_t ss = 0, token = 0, boot = 0;
     const auto start = Clock::now();
     auto last_pair = start, last_status = start, last_output = start, settled = start, begin = start;
     auto last_progress = start;
@@ -108,14 +93,36 @@ int run(const char* device, Trial& t, const char* log_path) {
     cmd.publish(motion::wheelCmd({}));
     link.start();
     while (!interrupted && !reached) {
-        const bool got_imu = imu.consume(im, is, 5ms);
+        if (!link.chassis_samples.take(samples, 5ms)) {
+            error = "底盘采样队列溢出";
+            break;
+        }
         auto now = Clock::now();
         if (status.consume(st, ss, 0ms)) last_status = now;
-        if (got_imu && enc.consume(en, es, 0ms) && o.update(en, im)) {
-            last_pair = now;
+        for (unsigned k = 0; k < samples.size; ++k) {
+            const auto& p = samples.data[k];
+            if (now-p.received > 80ms || (o.pairs && p.enc.ts_us-o.prev.ts_us > 80000u)) {
+                error = "底盘采样超时";
+                break;
+            }
+            if (!calibrated) {
+                const auto state = startup.feed(o, p.enc, p.imu);
+                if (state == StillStart::State::invalid) {
+                    error = "启动静置检查失败，请核对测量轮、IMU 固定和零偏";
+                    break;
+                }
+                if (state == StillStart::State::collecting) continue;
+                calibrated = true;
+            }
+            if (!o.update(p.enc, p.imu)) {
+                error = "底盘时戳错位或重复";
+                break;
+            }
+            last_pair = p.received;
             if (token) peak_yaw_dps = std::max(peak_yaw_dps, std::abs(o.prev_w) / radians_per_degree);
             if (token && t.x) peak_lateral_m = std::max(peak_lateral_m, std::abs(o.y));
         }
+        if (error) break;
         if (st.faults || st.state == motion::STATE_FAULT ||
             (token && (st.state != motion::STATE_ARMED || st.token != token || st.boot_id != boot ||
                        !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU)))) {
@@ -239,10 +246,12 @@ int run(const char* device, Trial& t, const char* log_path) {
         log.event(motion::evlogNowUs(), "pi:chassis", "CHASSIS_END", end);
     }
     std::printf("{\"center_m_rad\":[%.6f,%.6f,%.6f],\"pairs\":%u,\"max_skew_us\":%u,"
+                "\"gyro_bias_dps\":%.6f,\"vertical_z\":%.6f,"
                 "\"crc_errors\":%u,\"faults\":%u,\"active_seconds\":%.3f,\"peak_yaw_dps\":%.2f,"
                 "\"peak_lateral_m\":%.6f,"
                 "\"reached\":%s,\"stopped\":%s}\n",
-                o.x, o.y, o.theta, o.pairs, o.max_skew_us, stats.crc_errors, st.faults, active_seconds, peak_yaw_dps,
+                o.x, o.y, o.theta, o.pairs, o.max_skew_us, o.gyro_bias_dps, o.vertical[2],
+                stats.crc_errors, st.faults, active_seconds, peak_yaw_dps,
                 peak_lateral_m,
                 reached ? "true" : "false", stopped ? "true" : "false");
     if (error) std::fprintf(stderr, "%s\n", error);

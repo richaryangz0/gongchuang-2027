@@ -235,6 +235,7 @@ void SerialNodeV2::handleImuFrame() {
     unpackImu(parser_.lastPayload, m);
     m.seq = parser_.lastSeq;                 // SEQ 在帧头，不在载荷
     ++st_.rx_imu;
+    if (chassis_) chassis_samples.imu(m);
     mb_imu_.publish(m);
 }
 
@@ -387,6 +388,7 @@ void SerialNodeV2::step() {
                     if (unpackEncoder(parser_.lastPayload, parser_.lastLen, m)) {
                         m.seq = parser_.lastSeq;
                         ++st_.rx_encoder;
+                        if (chassis_) chassis_samples.encoder(m);
                         if (mb_encoder_) mb_encoder_->publish(m);
                     } else {
                         ++st_.bad_encoder;
