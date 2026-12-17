@@ -16,6 +16,8 @@
 #include <motion/kinematics.h>
 #include <motion/config.h>
 #include <motion/odom_v2.h>
+#include <motion/chassis_odom.h>
+#include <motion/chassis_samples.h>
 
 // ---- 极简测试框架 ----
 static int g_checks = 0;
@@ -441,6 +443,95 @@ TEST(v2_sim_odom_sample_time_wrap_and_axes) {
     CHECK_NEAR(o.theta, 1.65806279, 1e-7);
     m.ts_us = e.ts_us = 402500;
     CHECK(!o.update(e, m)); // 300ms 空洞不外推
+}
+
+TEST(chassis_samples_do_not_overwrite_gyro_history) {
+    motion::ChassisSamples q;
+    motion::ChassisSamples::Batch b{};
+    motion::ImuMsg m{};
+    motion::EncoderMsg e{};
+    q.imu(m); // 启动残帧
+    q.encoder(e); // 本拍 IMU 未就绪
+    for (int i = 1; i <= 3; ++i) {
+        e.ts_us = m.ts_us = i*5000;
+        e.tot[1] = i;
+        m.gyro[2] = i == 2 ? 6550 : 0;
+        q.encoder(e);
+        q.imu(m);
+    }
+    CHECK(q.take(b, ms(0)) && b.size == 3);
+    motion::odom_v2::Odom o;
+    o.theta = 0.;
+    for (unsigned i = 0; i < b.size; ++i) {
+        CHECK(b.data[i].enc.tot[1] == int(i+1));
+        CHECK(o.update(b.data[i].enc, b.data[i].imu));
+    }
+    CHECK_NEAR(o.theta, .00872664626, 1e-8); // 中间一拍的三角脉冲为 0.5°
+    CHECK(q.take(b, ms(0)) && b.size == 0);
+    for (int i = 0; i < 17; ++i) { q.encoder(e); q.imu(m); }
+    CHECK(!q.take(b, ms(0)));
+    CHECK(!q.take(b, ms(0)));
+}
+
+TEST(chassis_still_bias_projected_yaw) {
+    using namespace motion::odom_v2;
+    for (int fault = 0; fault <= 6; ++fault) {
+        Odom o;
+        StillStart init;
+        motion::EncoderMsg e{};
+        motion::ImuMsg m{};
+        m.accel[0] = 1152;
+        m.accel[2] = 8110;
+        m.gyro[0] = -204; m.gyro[1] = -99; m.gyro[2] = -33;
+        o.gyro_bias_dps = -.4;
+        o.theta = 0.;
+        auto state = StillStart::State::collecting;
+        for (unsigned i = 0; i <= 200 && state == StillStart::State::collecting; ++i) {
+            e.ts_us = m.ts_us = 5000*i - 100000u;
+            if (fault == 1 && i == 40) e.tot[1] = 4;
+            if (fault == 2) m.accel[2] = 0;
+            if (fault == 3) m.accel[1] = i%2 ? 300 : -300;
+            if (fault == 4) m.gyro[2] = 10;
+            if (fault == 5 && i == 25) e.ts_us = m.ts_us = e.ts_us + 30000;
+            if (fault == 6) m.gyro[0] = i%2 ? 100 : -100;
+            state = init.feed(o, e, m);
+        }
+        if (fault) { CHECK(state == StillStart::State::invalid); continue; }
+        CHECK(state == StillStart::State::ready);
+        CHECK(o.update(e,m));
+        for (int i = 0; i < 200; ++i) {
+            e.ts_us += 5000; m.ts_us = e.ts_us;
+            CHECK(o.update(e,m));
+        }
+        CHECK_NEAR(o.theta, 0., 1e-9);
+        // 绕固定竖轴转 100°/s，倾斜安装使传感器 Z 分量只有约 99°/s。
+        m.gyro[0] += 921; m.gyro[2] += 6485;
+        m.accel[1] = 3000; // 运动加速度不应旋转投影轴
+        for (int i = 0; i < 201; ++i) {
+            if (i == 200) { m.gyro[0] -= 921; m.gyro[2] -= 6485; }
+            e.ts_us += 5000; m.ts_us = e.ts_us;
+            CHECK(o.update(e,m));
+        }
+        CHECK_NEAR(o.theta, 1.745329252, .0002);
+    }
+}
+
+TEST(chassis_exact_arc_with_offset_pods) {
+    motion::odom_v2::Odom o;
+    o.x = o.y = o.theta = 0.;
+    o.forward_channel = 1;
+    o.forward_scale = .00005;
+    o.right_scale = -.00005;
+    o.right_arm_m = .02 / (3.141592653589793 / 2.);
+    motion::EncoderMsg e{};
+    motion::ImuMsg m{};
+    m.gyro[2] = 29475; // 450°/s，200ms 划四分之一圆
+    CHECK(o.update(e,m));
+    e.ts_us = m.ts_us = 200000u;
+    e.tot[1] = 2000; e.tot[0] = -400;
+    CHECK(o.update(e,m));
+    CHECK_NEAR(o.x, .2 / 3.141592653589793, 1e-8);
+    CHECK_NEAR(o.y, .2 / 3.141592653589793, 1e-8);
 }
 
 TEST(v2_status_layout_and_roundtrip) {

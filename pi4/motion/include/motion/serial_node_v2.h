@@ -6,6 +6,7 @@
 //           → CONTROL ARM(op=2,带token) → STATUS ARMED → 100Hz SESSION_CMD
 // 上行：STATUS(0x11) + IMU(0x13) + ENCODER(0x14)；下行：CONTROL + SESSION_CMD
 #include <motion/mailbox.h>
+#include <motion/chassis_samples.h>
 #include <motion/messages.h>
 #include <motion/node.h>
 #include <motion/protocol.h>
@@ -60,6 +61,7 @@ public:
     void endSession() { ending_ = true; }
     // 实车底盘在主线程收到足量且新鲜的编码器/IMU 配对前不发 HELLO。
     void chassisSensorsReady() { chassis_ready_ = true; }
+    ChassisSamples chassis_samples;
 
     // 会话状态快照（主线程查询）
     uint8_t  state() const { return state_; }

@@ -471,7 +471,7 @@ static void test_encoder(void) {
     CHECK(e.total == -2);
     CHECK(!encoder_update(&e, 0xfffffffcu)); /* 重复读数不产生增量 */
     CHECK(e.total == -2);
-    /* 16 位定时器（TIM4）：同样的回绕在 65536 处也必须连续 */
+    /* 16 位定时器（TIM3）：同样的回绕在 65536 处也必须连续 */
     encoder_init(&e, 65530u, 0xffffu);
     CHECK(encoder_update(&e, 3u) == 9);
     CHECK(encoder_update(&e, 65530u) == -9);
@@ -491,6 +491,13 @@ static void test_encoder(void) {
     encoder_init(&e, 0, 0xffffffffu);
     CHECK(encoder_update(&e, 0x7fffffffu) > 0);
     CHECK(encoder_distance_um(&e) > 0);
+    /* 累计字段是模 2^32 的补码，正反向跨 i32 边界时不允许有符号溢出。 */
+    CHECK(encoder_update(&e, 0x80000000u) == 1 && e.total == INT32_MIN);
+    CHECK(encoder_update(&e, 0x7fffffffu) == -1 && e.total == INT32_MAX);
+    encoder_init(&e, 0u, 0xffffu);
+    e.total = INT32_MAX;
+    CHECK(encoder_update(&e, 1u) == 1 && e.total == INT32_MIN);
+    CHECK(encoder_update(&e, 0xffffu) == -2 && e.total == INT32_MAX - 1);
     ++checks;
 }
 typedef struct {

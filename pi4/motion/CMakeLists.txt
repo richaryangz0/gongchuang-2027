@@ -54,6 +54,10 @@ add_executable(chassis_v2 src/chassis_v2.cpp)
 target_link_libraries(chassis_v2 PRIVATE motion_core)
 target_compile_options(chassis_v2 PRIVATE -Wall -Wextra)
 
+add_executable(ops9_replay src/ops9_replay.cpp)
+target_link_libraries(ops9_replay PRIVATE motion_core)
+target_compile_options(ops9_replay PRIVATE -Wall -Wextra)
+
 # ================================================================
 # 单元测试（判据层，risk.py gate 簇覆盖；用例数下限见 tools/audit/l0_guard.py）
 # ================================================================

@@ -8,10 +8,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SIM = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SIM), str(SIM.parents[1]/"tools")]
-from chassis_calibrate import solve, sample, update_bias
+from chassis_calibrate import record, solve, sample, update_bias
+from ops9_audit import audit, fit, index_window
 from chassis_replay import replay, trace_diagnostics
 from f407_link import (Client, CONTROL, DISPLAY, match_inputs, WHEEL_FAULT,
                        monitor_wheel_fault, wheel_fault, Decoder)
@@ -72,11 +74,95 @@ class ChassisTests(unittest.TestCase):
         self.assertAlmostEqual(sy, .00004)
         self.assertAlmostEqual(ax, .01/(math.pi/2))
         self.assertAlmostEqual(ay, .05/(math.pi/2))
+        # 安装倾斜 sin=0.2，三轴各自带零偏。若只看 Z，会误把倾角算进增益。
+        z = math.sqrt(.96)
+        for run in runs:
+            a = run["angle"]-3
+            run.update(gravity=[.2, 0., z], angles=[-18+.2*a, -9., 3+z*a], angle=3+z*a)
+        self.assertAlmostEqual(solve(runs, 300, 90)[-1], -1.)
         runs[2] = runs[1]
         with self.assertRaises(ValueError):
             solve(runs, 300, 90)
 
-    def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4):
+    def test_z_pulse_brackets(self):
+        self.assertIsNone(index_window([(1, 3, 1)]))
+        self.assertEqual(index_window([(4090, 4100, 1), (-3, 7, 1)]), [4093, 4])
+        self.assertEqual(index_window([(1907, 1891, 1), (-2187, -2196, 1)]), [1900, 1907])
+        self.assertEqual(index_window([(100, 103, 1), (4250, 4255, 1)]), [])
+        self.assertEqual(index_window([(100, 103, 1), (4196, 4199, 2)]), [])
+
+    def test_passive_record_to_cpp_replay(self):
+        sim = Firmware407(boot_id=88)
+        sim.enable_wheel_bus(chassis_only=True)
+        sim.pod_mm_per_count = (.045, .045)
+
+        class Reader:
+            # 只有 read。任何下行尝试都应使本测试失败。
+            now = 0.
+
+            def read(self):
+                self.now += .005
+                sim.pod_disp[1] = 225 * min(4, max(self.now-5, 0))
+                return b"".join(sim.tick(self.now, .005))
+
+        reader = Reader()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"record.jsonl"
+            cfg = Path(tmp)/"pods.cfg"
+            cfg.write_text("chassis-v1 0 .000045 .000045 0 0 0 1\n1 -1 1 -1\n")
+            with path.open("x") as out, patch("chassis_calibrate.time") as clock:
+                clock.monotonic.side_effect = lambda: reader.now
+                record(Client(reader), 11, 88, out)
+            result = audit(path, cfg)
+            self.assertTrue(result["passive"])
+            self.assertEqual(result["raw_counts"], [0, 20000])
+            self.assertAlmostEqual(result["center_mm"][1], 900.)
+
+    def test_offline_calibration_requires_continuity_and_bidirectional_repeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)/"pods.cfg"
+            config.write_text("chassis-v1 1 .000045 -.000046 .004 .034 0 -1\n1 -1 1 -1\n")
+            path = Path(tmp)/"test.jsonl"
+            rows = []
+            for k in range(900):
+                us = (2**32-500000+k*5000) % 2**32
+                n = min(20000, max(0, k-400)*100)
+                if not k % 4:
+                    rows.append(["status", k*.005, dict(boot_id=9, capabilities=7,
+                                state=0, token=0, faults=0, wheel=[0]*4)])
+                rows.append(["encoder", k*.005, [us, -n, 0, n//4096, 0, k, 0]])
+                rows.append(["imu", k*.005, [us, 0, 0, 8192, 0, 0, 0, 0, k]])
+            path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            r = audit(path, config)
+            self.assertEqual(r["raw_counts"], [-20000, 0])
+            self.assertAlmostEqual(r["center_mm"][1], 920)
+            self.assertEqual(len(r["z_intervals"][0]), 3)
+            self.assertAlmostEqual(r["projected_counts"][1], -20000)
+            with self.assertRaises(ValueError):
+                audit(path, config, end_s=2.9)
+            rows[0][2]["boot_id"] += 1
+            path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            with self.assertRaisesRegex(ValueError, "启动号"):
+                audit(path, config)
+            rows[0][2]["boot_id"] -= 1
+            del rows[1001]
+            path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            with self.assertRaisesRegex(ValueError, "缺帧"):
+                audit(path, config)
+        runs = [(dict(r, boot=i+1, center_mm=[0, 920*s], projected_counts=[0, -20000*s]),
+                 900*s) for i, s in enumerate([1, -1]*3)]
+        self.assertAlmostEqual(fit(runs, 1)["candidate_mm_per_count"], -.045)
+        with self.assertRaisesRegex(ValueError, "三趟"):
+            fit(runs[:-1], 1)
+        with self.assertRaisesRegex(ValueError, "重复"):
+            fit(runs+[runs[-1]], 1)
+        with self.assertRaisesRegex(ValueError, "留一"):
+            fit(runs[:-1]+[(runs[-1][0], -915)], 1)
+        with self.assertRaisesRegex(ValueError, "极差"):
+            fit(runs[:-1]+[(runs[-1][0], -1000)], 1)
+
+    def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
+              bias=0., batch_ms=0):
         sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
@@ -87,7 +173,7 @@ class ChassisTests(unittest.TestCase):
         # 仿真装配独立于 Pi 标定文件。两轮通道互换，右向和陀螺原始轴为负。
         sim.forward_channel = 1
         sim.pod_mm_per_count = (.0452261, -.0464231)
-        sim.gyro_bias_dps = -.4935124
+        sim.gyro_bias_dps = -.4935124 + bias
         sim.gyro_gain = -1.00584798
         with closing(PtyLink()) as link, tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)/"pods.cfg"
@@ -99,7 +185,8 @@ class ChassisTests(unittest.TestCase):
             if trace:
                 args.extend(("--log", trace))
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-                start = last = time.monotonic()
+                start = last = sent = time.monotonic()
+                pending = []
                 directions = [0]*4
                 reports = []
                 try:
@@ -110,10 +197,14 @@ class ChassisTests(unittest.TestCase):
                         last = now
                         if fault == "startup" or (fault == "encoder" and sim.speed_writes):
                             frames = [f for f in frames if f[2] != 0x14]
-                        link.send(b"".join(frames))
+                        pending.extend(frames)
+                        if (now-sent)*1000 >= batch_ms:
+                            link.send(b"".join(pending))
+                            pending.clear()
+                            sent = now
                         commands = link.recv()
-                        if fault == "startup":
-                            self.assertFalse(commands, "未收到编码器时不得申请武装")
+                        if fault in ("startup", "unstable"):
+                            self.assertFalse(commands, "传感器缺失或校零失败时不得申请武装")
                         sim.feed(commands, now)
                         for i, steps in enumerate(sim.wheel_steps):
                             if steps and not directions[i]:
@@ -125,11 +216,15 @@ class ChassisTests(unittest.TestCase):
                         proc.kill()
                 self.assertEqual(proc.returncode, 1 if fault else 0, (out, err))
                 result = json.loads(out)
-                self.assertEqual(result["stopped"], fault not in ("ack", "startup", "disable", "moving"))
+                self.assertEqual(result["stopped"], fault not in ("ack", "startup", "disable", "moving", "unstable"))
                 self.assertEqual(result["reached"], fault in (None, "disable", "moving"))
-                if fault == "startup":
+                if fault in ("startup", "unstable"):
                     self.assertEqual((sim.speed_writes, result["pairs"]), (0, 0))
                     return
+                if mode != "--jog":
+                    self.assertAlmostEqual(result["gyro_bias_dps"], sim.gyro_bias_dps, delta=.008)
+                if batch_ms:
+                    self.assertGreater(result["pairs"], 150*result["active_seconds"])
                 self.assertEqual(result["max_skew_us"], 1200)
                 self.assertGreater(sim.speed_writes, 0)
                 self.assertEqual(sim.wheel_steps, [0]*4)
@@ -185,7 +280,8 @@ class ChassisTests(unittest.TestCase):
         self.assertAlmostEqual(pose[1], .50, delta=.006)
 
     def test_forward_field_length(self):
-        directions, pose = self.trial("--forward-mm", 2400, timeout=40)
+        # 零偏与配置相差 0.1°/s，按 10 ms 分批送达。以模型真值判横偏。
+        directions, pose = self.trial("--forward-mm", 2400, timeout=40, bias=.1, batch_ms=10)
         self.assertEqual(directions, [1, 1, 1, 1])
         self.assertAlmostEqual(pose[1], 2.4, delta=.006)
         self.assertLess(abs(pose[0]), .01)
@@ -268,6 +364,10 @@ class ChassisTests(unittest.TestCase):
 
     def test_drop_encoder(self):
         self.trial("--forward-mm", 50, "encoder")
+
+    def test_bias_refresh_before_arm(self):
+        self.trial("--forward-mm", 50, "unstable", bias=1.)
+        self.trial("--forward-mm", 50, bias=.1)
 
     def test_no_encoder_at_start(self):
         self.trial("--jog", 1, "startup")

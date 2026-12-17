@@ -11,7 +11,7 @@ from f407_link import Client, SerialPort, ENCODER, IMU, STATUS, status
 
 
 def sample(client, seconds, boot, *, stationary=False):
-    counts, rates = [], []
+    counts, rates, accel = [], [], []
     last_status = None
     start = time.monotonic()
 
@@ -33,8 +33,9 @@ def sample(client, seconds, boot, *, stationary=False):
                 raise ValueError("静置期间测量轮移动")
             counts.append((stamp, a, b))
         if kind == IMU:
-            stamp, _, _, _, _, _, gz, _, _ = struct.unpack("<I7hH", data)
-            rates.append((stamp, gz / 65.5))
+            stamp, ax, ay, az, gx, gy, gz, _, _ = struct.unpack("<I7hH", data)
+            rates.append((stamp, gx/65.5, gy/65.5, gz/65.5))
+            accel.append((ax/8192, ay/8192, az/8192))
 
     while time.monotonic() - start < seconds:
         client.poll(observe)
@@ -49,16 +50,28 @@ def sample(client, seconds, boot, *, stationary=False):
         if ((samples[-1][0]-samples[0][0]) & 0xffffffff) < (seconds-.1)*1e6:
             raise ValueError("采样时间覆盖不足")
     delta = [((counts[-1][i]-counts[0][i]+2**31) % 2**32) - 2**31 for i in (1, 2)]
-    angle = sum((a[1]+b[1])*.5*((b[0]-a[0]) & 0xffffffff)*1e-6 for a, b in zip(rates, rates[1:]))
+    angles = [sum((a[k]+b[k])*.5*((b[0]-a[0]) & 0xffffffff)*1e-6
+                  for a, b in zip(rates, rates[1:])) for k in (1, 2, 3)]
+    gravity = [statistics.mean(col) for col in zip(*accel)]
+    noise = [statistics.pstdev(col) for col in list(zip(*rates))[1:]]
     duration = ((rates[-1][0]-rates[0][0]) & 0xffffffff)*1e-6
     if stationary:
         halves = (rates[:len(rates)//2], rates[len(rates)//2:])
-        first, second = (statistics.mean(g for _, g in group) for group in halves)
-        if (abs(first-second) > .05 or statistics.pstdev(g for _, g in rates) > .5 or
-                abs(angle/duration) > 10.):
+        first, second = (statistics.mean(row[3] for row in group) for group in halves)
+        if (abs(first-second) > .05 or max(noise) > .25 or
+                max(map(abs, angles))/duration > 10. or
+                any(statistics.pstdev(col) > .015 for col in zip(*accel))):
             raise ValueError("静置零偏不稳定，请检查振动、温漂和采样")
-    return dict(delta=delta, angle=angle, seconds=duration,
-                noise=statistics.pstdev(g for _, g in rates), frames=[len(counts), len(rates)])
+        vertical(gravity)
+    return dict(delta=delta, angle=angles[2], angles=angles, gravity=gravity,
+                seconds=duration, noise=noise[2], frames=[len(counts), len(rates)])
+
+
+def vertical(gravity):
+    norm = math.hypot(*gravity)
+    if not .9 <= norm <= 1.1 or abs(gravity[2]) < .96*norm:
+        raise ValueError("重力向量异常，请核对 IMU 安装")
+    return [v/math.copysign(norm, gravity[2]) for v in gravity]
 
 
 def solve(runs, distance_mm, degrees):
@@ -66,18 +79,27 @@ def solve(runs, distance_mm, degrees):
     bias = still["angle"]/still["seconds"]
     if max(map(abs, still["delta"])) > 10 or still["noise"] > 1 or abs(bias) > 10:
         raise ValueError("静置样本异常")
+    # 与 C++ StillStart 一致。旧的离线摘要只有 Z 轴时按旧口径复算。
+    up = vertical(still["gravity"]) if "angles" in still else None
+
+    def yaw(run):
+        if up is None:
+            return run["angle"]-bias*run["seconds"]
+        return sum(up[i]*(run["angles"][i]-still["angles"][i]*run["seconds"]/still["seconds"])
+                   for i in range(3))
+
     f = int(abs(front["delta"][1]) > abs(front["delta"][0]))
     scales = []
     for run, axis in ((front, f), (right, 1-f)):
         delta = run["delta"][axis]
         if (not delta or abs(run["delta"][1-axis]) > abs(delta)*.1 or
-                abs(run["angle"]-bias*run["seconds"]) > 3):
+                abs(yaw(run)) > 3):
             raise ValueError("平移时串轴、偏航过大或没有计数")
         scale = distance_mm / 1000 / delta
         if not .00002 <= abs(scale) <= .00008:
             raise ValueError("每计数距离异常，核对推行距离与轮子压紧状态")
         scales.append(scale)
-    angles = [r["angle"]-bias*r["seconds"] for r in (turn, back)]
+    angles = [yaw(r) for r in (turn, back)]
     if angles[0]*angles[1] >= 0 or abs(sum(angles)) > degrees*.05:
         raise ValueError("双向旋转的符号或幅值不一致")
     gain = 2*degrees/(angles[0]-angles[1])
@@ -107,6 +129,52 @@ def update_bias(config, new_bias):
     return " ".join(fields[:8])+"\n"+" ".join(fields[8:])+"\n"
 
 
+def record(client, seconds, boot, out):
+    """手推原始记录。即使 IMU 暂断也留下计数，缺口由回放器拒绝。"""
+    start = last_status = time.monotonic()
+    first = last = None
+    frames = [0, 0]
+    ready = False
+    invalid_imu = False
+
+    def observe(kind, seq, data):
+        nonlocal last_status, first, last, invalid_imu
+        now = time.monotonic()
+        if kind == STATUS:
+            name, v = "status", status(data)
+            last_status = now
+            if (v["boot_id"] != boot or v["state"] or v["token"] or v["faults"] or any(v["wheel"])):
+                raise ValueError("启动号变化、故障或会话活跃，停止手推记录")
+            invalid_imu |= not (v["capabilities"] & 2)
+        elif kind == ENCODER:
+            name, v = "encoder", struct.unpack("<IiiIIHH", data)
+            first = first or v[1:3]
+            last = v[1:3]
+            if not ready and any(abs((a-b+2**31) % 2**32-2**31) > 3 for a, b in zip(first, last)):
+                raise ValueError("起点未停稳")
+            frames[0] += 1
+        elif kind == IMU:
+            name, v = "imu", struct.unpack("<I7hH", data)
+            frames[1] += 1
+        else:
+            return
+        out.write(json.dumps((name, now-start, v), separators=(",", ":"))+"\n")
+
+    print("只读记录开始，保持静止 4 秒", flush=True)
+    while time.monotonic()-start < seconds:
+        client.poll(observe)
+        if time.monotonic()-last_status > .15:
+            raise ValueError("STATUS 断流")
+        if not ready and time.monotonic()-start >= 4.:
+            if min(frames) < 600 or invalid_imu:
+                raise ValueError("起点采样不完整")
+            ready = True
+            print("起点", first, "请只做本次手推，停稳后等记录结束再挪车", flush=True)
+    if invalid_imu or not ready:
+        raise ValueError("采集不完整，原始数据仅供排查")
+    print("记录结束，末帧计数", last, "请用 ops9_audit 复核")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", required=True)
@@ -115,8 +183,11 @@ def main():
     inputs = ap.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--signs", help="按左前、右前、左后、右后填实测推算的前进极性，如 +-+-")
     inputs.add_argument("--bias-from", type=Path, help="静置 6 s，只复核零偏并另写一份配置")
+    inputs.add_argument("--record-seconds", type=float, help="仅录制一次手推 JSONL，10–240 秒")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
+    if args.record_seconds is not None and not 10 <= args.record_seconds <= 240:
+        ap.error("录制时长须为 10–240 秒")
     if ((args.signs is not None and (len(args.signs) != 4 or set(args.signs) - set("+-")))
             or not 150 <= args.distance_mm <= 1000
             or not 45 <= args.degrees <= 180 or args.output.exists()):
@@ -125,6 +196,10 @@ def main():
     try:
         client = Client(transport)
         boot = client.expect(lambda s: s["state"] == 0 and s["capabilities"] & 2)["boot_id"]
+        if args.record_seconds is not None:
+            with args.output.open("x", encoding="utf-8") as out:
+                record(client, args.record_seconds, boot, out)
+            return
         if args.bias_from:
             config = args.bias_from.read_text(encoding="ascii")
             print("保持车体静止，正在只读采样 6 秒", flush=True)
@@ -143,7 +218,7 @@ def main():
             transport.port.reset_input_buffer()
             client.decoder.buf.clear()
             print("开始", flush=True)
-            runs.append(sample(client, 6., boot))
+            runs.append(sample(client, 6., boot, stationary=not runs))
             print("采样结束", json.dumps(runs[-1]))
     finally:
         transport.close()
