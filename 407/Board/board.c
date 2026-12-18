@@ -737,9 +737,9 @@ static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t 
     if (!i2c1_addr((uint8_t)(address << 1), 0))
         return i2c1_read_nack_or_abort();
     if (!i2c1_send(reg)) {
-        /* INT_STATUS is cleared by reading it. At this point we only sent
-         * its register pointer. An isolated NACK here permits one retry. */
-        if (reg == 0x3au && n == 1u)
+        /* Runtime MPU reads only sent the register pointer at this point.
+         * An isolated NACK permits retry before consuming any data. */
+        if ((reg == 0x3au && n == 1u) || (reg == 0x3bu && n == 14u))
             return i2c1_read_nack_or_abort();
         return i2c1_abort();
     }
