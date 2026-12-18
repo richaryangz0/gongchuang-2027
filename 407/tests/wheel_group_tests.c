@@ -155,7 +155,7 @@ static void run_group(int fail_node) {
     }
     CHECK(g.latched && g.enabled == 0 && g.stop_failed == 0 && fixture.disables == 8);
     /* 即使上游新建并武装会话，故障调度器仍无输出。 */
-    for (; i < 500000; i += 250)
+    for (; i < 700000; i += 250)
         pump(&g, &s, &fixture, i);
     CHECK(g.stop_pass == 3 && !g.stop_failed);
     safety_tick(&s, i);
@@ -215,7 +215,7 @@ static void run_not_stationary(int startup, int reject) {
         if (reject) fixture.reject_disable = 3;
         else fixture.moving_node = 3;
     }
-    for (; i < 400000; i += 250) {
+    for (; i < 700000; i += 250) {
         pump(&g, &s, &fixture, i);
         wheel_group_service(&g, &s, i);
     }
@@ -319,9 +319,16 @@ static void run_clear_after_stop(void) {
     /* 撤销后让地址 3 的停车复查回报非零，锁存首错。 */
     ctl(&s, CONTROL_DISARM, 0, i);
     fixture.moving_node = 3;
-    for (; i < 400000 && g.stop_pass != 3; i += 250) {
-        pump(&g, &s, &fixture, i);
-        wheel_group_service(&g, &s, i);
+    {
+        uint32_t first_read = 0, second_read = 0;
+        for (; i < 700000 && g.stop_pass != 3; i += 250) {
+            if (!first_read && g.stop_pass == 1) first_read = i;
+            if (!second_read && g.stop_pass == 2) second_read = i;
+            pump(&g, &s, &fixture, i);
+            wheel_group_service(&g, &s, i);
+        }
+        /* 失能后必须先整定 300 ms 再开始 0 RPM 扫描。 */
+        CHECK(first_read && second_read && second_read - first_read >= WHEEL_STOP_SETTLE_US);
     }
     CHECK(g.latched && g.stop_failed == 4u && s.state == SAFE_FAULT);
     CHECK(!wheel_group_clear_blocked(&g)); /* 复查跑完才允许清除 */
