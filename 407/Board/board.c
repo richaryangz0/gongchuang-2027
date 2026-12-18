@@ -723,8 +723,8 @@ static int i2c1_prepare(void) {
     I2C1->CR1 &= (uint16_t)~I2C_CR1_POS;
     return 1;
 }
-/* Negative means the slave did not ACK an address. No payload was read. */
-static int i2c1_read_address_error(void) {
+/* Negative means a retryable NACK before any read payload was received. */
+static int i2c1_read_nack_or_abort(void) {
     int nack = (I2C1->SR1 & I2C1_TRANSFER_ERRORS) == I2C_SR1_AF;
     (void)i2c1_abort();
     return nack ? -1 : 0;
@@ -735,11 +735,18 @@ static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t 
     if (!i2c1_start())
         return i2c1_abort();
     if (!i2c1_addr((uint8_t)(address << 1), 0))
-        return i2c1_read_address_error();
-    if (!i2c1_send(reg) || !i2c1_start())
+        return i2c1_read_nack_or_abort();
+    if (!i2c1_send(reg)) {
+        /* INT_STATUS is cleared by reading it. At this point we only sent
+         * its register pointer. An isolated NACK here permits one retry. */
+        if (reg == 0x3au && n == 1u)
+            return i2c1_read_nack_or_abort();
+        return i2c1_abort();
+    }
+    if (!i2c1_start())
         return i2c1_abort();
     if (!i2c1_addr((uint8_t)((address << 1) | 1u), n))
-        return i2c1_read_address_error();
+        return i2c1_read_nack_or_abort();
     if (n == 1u) {
         if (!i2c1_wait_sr1(I2C_SR1_RXNE))
             return i2c1_abort();
