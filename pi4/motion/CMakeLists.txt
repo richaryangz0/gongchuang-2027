@@ -124,6 +124,9 @@ set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd m
 
 # v2 仿真专用，入口为 pi4/sim/sim_main.py --demo
 add_executable(sim_nav_v2 sim/nav_v2.cpp)
+add_library(sim_raw_servo SHARED sim/raw_servo.cpp src/kinematics.cpp src/protocol.cpp)
+target_include_directories(sim_raw_servo PRIVATE include)
+target_compile_options(sim_raw_servo PRIVATE -Wall -Wextra)
 set(F407_CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../407/Core")
 # Pi 运动库可独立部署。只有完整仓库的整场模拟器依赖 MCU 源码和 C 编译器。
 if(IS_DIRECTORY "${F407_CORE}")
