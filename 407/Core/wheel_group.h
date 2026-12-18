@@ -5,6 +5,9 @@
 
 #define WHEEL_GROUP_RATE_US 25000u
 #define WHEEL_GROUP_STEPS_PER_REV 3200u
+/* 失能后先等轮子停稳再读转速。麦轮惯性滑行时驱动器会报 1 RPM，
+ * 立即复查会把正常停车判成未停车。判据仍是"恰好 0 RPM"。 */
+#define WHEEL_STOP_SETTLE_US 300000u
 #ifndef CHASSIS_MAX_STEPS_S
 #define CHASSIS_MAX_STEPS_S 1066
 #endif
@@ -42,7 +45,7 @@ typedef struct {
     uint8_t stopping, stop_failed, configured, can_failed;
     uint8_t prepared, stationary, checking, stop_pass;
     uint8_t brake_pending, disable_retry, retried;
-    uint32_t verify_us;
+    uint32_t verify_us, settle_us;
     WheelFailure first;
 } WheelGroup;
 

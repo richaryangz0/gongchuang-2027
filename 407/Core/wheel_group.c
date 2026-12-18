@@ -161,9 +161,12 @@ static void stop_next(WheelGroup *g, uint32_t now) {
     if (!g->stop_pass) {
         g->checking = 0x0fu;
         g->verify_us = now;
+        g->settle_us = now;
         g->stop_pass = 1;
     }
-    if (g->stop_pass > 2 || now - g->verify_us < 80000u)
+    /* 先让轮子停稳：失能后立刻读转速会把 1 RPM 的惯性滑行判成未停车。 */
+    if (g->stop_pass > 2 || (uint32_t)(now - g->verify_us) < 80000u ||
+        (uint32_t)(now - g->settle_us) < WHEEL_STOP_SETTLE_US)
         return;
     for (i = 0; i < 4; ++i) {
         if (!(g->checking & (1u << i)))
