@@ -3,7 +3,7 @@
 """pick.py -- 抓取子状态机（PICK 顶层状态内部）
 
 核心闭环（docs/决策层状态机.md §3，2026-12-07 定）：
-    **默认物块没转，去推算位置找；找不到说明转了，按方向追下一个位置。**
+    **按最近确认的位置找料，失败不改变排列。运动端可沿旋向换位复查。**
 
 规则在决策层，实时情报（block/turntable/grasp）在视觉。本文件只做"该不该抓、
 去哪找、找不到怎么追"的纯决策，不碰像素、不碰底盘速度。
@@ -80,6 +80,7 @@ class PickMachine:
             return "wait"
         if not self.seen or self.seen[-1] != color:
             self.seen.append(color)
+            self.misses = 0
         if self.grabbed == 0 and color == self.target_colors[0]:
             return "pick"
         return "wait"
@@ -128,6 +129,7 @@ class PickMachine:
         if self.phase != PickPhase.DIR_UNKNOWN:
             return
         if self.remaining:
+            self.misses = 0
             self.remaining.pop(0)
             self.grabbed += 1
 
@@ -137,7 +139,7 @@ class PickMachine:
         """去推算位置找当前目标物块后的回报。
 
         found=True  → 物块在，抓到，出队，返回 "next"（还有下一个）或 "done"（满 3）。
-        found=False → 位置空，说明转盘转了，按方向追下一位置，返回 "chase"。
+        found=False → 保留队首和相位。抓空、时间不足都不能证明转盘已转动。
         """
         if self.phase != PickPhase.DIR_KNOWN:
             return "ignore"
@@ -149,7 +151,6 @@ class PickMachine:
             self.grabbed += 1
             return "done" if not self.remaining else "next"
         self.misses += 1
-        self.anchor = (self.anchor+1) % 3
         return "chase"
 
     # ---- 查询 ----

@@ -268,7 +268,9 @@ class DecisionEngine:
                 self.grasp_cooldown_until = now + self.params.duration(
                     "retry_cooldown_s", 2.0)
                 if pm.phase == PickPhase.DIR_KNOWN:
-                    pm.on_predicted_result(False)        # → chase（物块转走则追）
+                    pm.on_predicted_result(False)        # 等新观测纠偏，失败不推算转角
+                elif snap.indexed_pick:
+                    pm.misses += 1
 
         # ---- 空闲：满载转场 / 冷却 / 发起新抓取 ----
         if self.grasp_action is None:
@@ -290,7 +292,10 @@ class DecisionEngine:
                         pm.observe_position(observed, 0)
                 pm.on_turntable(snap.turntable_direction)
                 target = pm.current_target()
-                if pm.phase == PickPhase.DIR_KNOWN or observed == target:
+                # 到站时盘可能早已停稳。一次未能下探后，持续看近点，避免
+                # 同一颜色反复触发动作、重置视觉跟踪，错过换色与判向。
+                retry_near = not pm.misses or snap.turntable_direction is not None
+                if pm.phase == PickPhase.DIR_KNOWN or (observed == target and retry_near):
                     cmds.append(C.align(0., 0.))
                     self.grasp_action = GraspAction(now, self.params, target,
                                                     (pm.locate(target), pm.step))

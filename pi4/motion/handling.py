@@ -23,6 +23,9 @@ CLOSED = 0.
 LOOK_QR = -4.12  # 原装配位 -8.28°，扣除中槽装配偏角 -4.16°
 RAW = (0., 265., 8.)
 FLOOR = -82.
+# 高位短查与等候相邻停位分开。后者只限制搜索时间，不能授权下探。
+PROBE_S = .85
+NEXT_SLOT_S = 11.
 # 行车保持第一槽在交接点。首批到站单独转向读码，再将首槽转回。
 STOW = {"lift_mm": 145., "extend_mm": 3.271232217, "jaw_deg": 0., "tray_deg": TRAY_INDEX[0]}
 
@@ -66,8 +69,11 @@ class Handling:
         self.config = calibration or load_arm_config()
         self.stop_end = None
         self.deferred = 0
-        self.probe_s = .85
-        self.reacquire = None
+        self.probe_s = PROBE_S
+        self.last_stop = None
+        self.dwell_s = self.config.stop_s
+        self.retry_pose = None
+        self.last_radius = None
         self.station = "home"
         self.batch = 0
         self.slots = []
@@ -93,11 +99,31 @@ class Handling:
 
     def _next(self, now):
         self.started = now
+        self.last_radius = None
         self.step = next(self.sequence, None)
         if self.step:
             self.axes.command(**self.step.targets)
         else:
             self.sequence = None
+
+    def observe_target(self, stamp, color, center):
+        """目标向画面中心进入时延长高位观察。不能据此下探或更新停盘时间。"""
+        if (not self.step or self.step.watch != f"block:{self.color}" or self.station != "raw"
+                or self.probe_s >= 2*PROBE_S or stamp < self.started or not math.isfinite(stamp)):
+            return
+        if center is None or color != self.color:
+            self.last_radius = None
+            return
+        radius = math.hypot(*center)
+        if self.last_radius:
+            t, old = self.last_radius
+            if stamp <= t:
+                return
+            dt = stamp-t
+            if .025 <= dt <= .18 and 25. <= (old-radius)/dt <= 145.:
+                # 每处最多补一个短观察窗。丢帧、离开或静止不能无限重置超时。
+                self.probe_s = min(2*PROBE_S, stamp-self.started+PROBE_S)
+        self.last_radius = stamp, radius
 
     def tick(self, now, measurement=None):
         if not self.step:
@@ -113,7 +139,7 @@ class Handling:
                 self.stop_end = self.pick_window(now, stamp, anchor)
                 if self.stop_end is None:
                     self.deferred += 1
-                    # 方向未知留在高位等下一次入场。已知时让现有追盘逻辑换位。
+                    # 看见目标但时间不够，保持高位。
                     measurement = None
                 else:
                     measurement = (dx, dy)
@@ -123,7 +149,7 @@ class Handling:
                 measurement = False
             if measurement is None:
                 # 不把超时当成功。高位找不到按方向搜索，低位丢失先收回。
-                probing = self.direction and self.step.watch.startswith("block:")
+                probing = self.station == "raw" and self.step.watch.startswith("block:")
                 if probing and now-self.started >= self.probe_s:
                     measurement = False
                 else:
@@ -140,23 +166,33 @@ class Handling:
         return STOW["lift_mm"] - inverse(*RAW)["lift_mm"]
 
     def pick_window(self, now, stamp, anchor):
-        """视觉确认静止后才考虑外推。只认本次观测，不向场地查询相位。"""
+        """只使用图像测出的停稳起点。过期起点不按预设周期外推。"""
         if (anchor is None or not 0 <= now-stamp < .25 or
                 not math.isfinite(anchor) or anchor > stamp):
             return None
         c = self.config
-        cycle = c.stop_s + c.turn_s
-        periods = int((stamp-anchor)/cycle)
-        if periods > 4:
-            return None
-        end = anchor + periods*cycle + c.stop_s - periods*c.drift_s
+        if self.last_stop is not None and anchor != self.last_stop:
+            # 相邻停稳沿的间隔减去转动时间。漏看一停或异常短间隔不延长窗口。
+            interval = anchor - self.last_stop
+            minimum = c.stop_s + c.turn_s
+            if interval < minimum - c.guard_s:
+                return None  # 乱序或同一停位内的抖动不能刷新截止时间
+            if interval < min(NEXT_SLOT_S, 2*minimum - c.guard_s):
+                self.dwell_s = max(c.stop_s, interval - c.turn_s - c.drift_s)
+            else:
+                self.dwell_s = c.stop_s
+        self.last_stop = anchor
+        end = anchor + self.dwell_s
         return end if now + c.budget(self.lift_travel(), OPEN) < end else None
 
     def prepare(self, station):
         self.station = station
         if station == "raw":
             self.batch += 1
-            self.reacquire = None
+            self.last_stop = None
+            self.stop_end = None
+            self.dwell_s = self.config.stop_s
+            self.retry_pose = None
             self.rough.clear()
             if self.batch == 1:
                 yield Step("后相机转向码板", {"tray_deg": LOOK_QR})
@@ -213,22 +249,41 @@ class Handling:
         else:
             ring, color = self.rough[target]
         self.color = color
-        # 低速机构可能每次换位都恰好落后一个槽。整圈未找到时，下次在近点重建相位。
-        waiting = raw and self.reacquire == color
-        self.reacquire = None
-        if waiting:
-            self.position = 0
-        self.probe_s = 3*(self.config.stop_s + self.config.turn_s) + .85 if waiting else .85
+        self.probe_s = PROBE_S
+        retry, self.retry_pose = self.retry_pose, None
+        if not raw or not retry or retry[0] != color:
+            retry = None
+        else:
+            self.position = retry[1]
+        # 交接/空抓后若本次窗口不足，抢在下一停前到相邻槽高位等候。
+        # 只改变本次找料起点，不改决策层保存的颜色排列。
+        if raw and not retry and direction and self.last_stop is not None:
+            elapsed = self.started - self.last_stop
+            if (elapsed + self.config.budget(self.lift_travel(), OPEN) >= self.dwell_s
+                    and elapsed < self.config.stop_s + self.config.turn_s):
+                self.position = (position + direction) % 3
+                self.probe_s = NEXT_SLOT_S
+        # 每条指令最多长等一次，给 35 s 回执期限留出移轴和交接时间。
+        waited = self.probe_s == NEXT_SLOT_S
         deferred = self.deferred
         while True:
-            pos = raw_target(self.position) if raw else ring_target(ring)
-            yield Step("接近抓取点", {**above(pos), "jaw_deg": OPEN, "tray_deg": TRAY_INDEX[slot]})
-            yield Step("定位物块" if not self.searches else "追踪下一位", {}, f"block:{color}")
+            if retry:
+                pos = retry[2]
+                retry = None
+                yield Step("原位复查", {}, f"block:{color}")
+            else:
+                pos = raw_target(self.position) if raw else ring_target(ring)
+                yield Step("接近抓取点", {**above(pos), "jaw_deg": OPEN, "tray_deg": TRAY_INDEX[slot]})
+                yield Step("定位物块" if not self.searches else "追踪下一位", {}, f"block:{color}")
             if self.observation is not False:
                 pos = self.corrected(pos)
                 yield Step("视觉对准", above(pos))
                 if not raw or self.started + self.config.budget(self.lift_travel(), OPEN) < self.stop_end:
                     yield from self.grasp(pos, raw)
+                    if raw and self.failure == "抬升判空":
+                        self.retry_pose = (color, self.position, pos)
+                        yield Step("原位松爪", {"jaw_deg": OPEN})
+                        return
                     break
                 self.deferred += 1
                 if not direction:
@@ -236,15 +291,14 @@ class Handling:
                     self.failure = "停盘余量不足"
                     break
             # 已见目标但剩余时间不足，直接在下一停位等它到来，避免高位绕盘追逐。
-            self.probe_s = (self.config.stop_s + self.config.turn_s + .85
-                            if self.deferred > deferred else .85)
+            late = self.deferred > deferred
             deferred = self.deferred
-            if waiting or self.searches >= 2:
+            if not direction or self.searches >= 2:
                 self.accepted = False
-                self.failure = "停盘余量不足" if self.probe_s > .85 else "三处未定位"
-                if not waiting:
-                    self.reacquire = color
+                self.failure = "停盘余量不足" if late else ("三处未定位" if direction else "近点未定位")
                 break
+            self.probe_s = NEXT_SLOT_S if late and not waited else PROBE_S
+            waited = waited or late
             self.searches += 1
             self.position = (self.position + direction) % 3
         if self.accepted:
