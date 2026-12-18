@@ -286,9 +286,61 @@ static void run_fragment_diag(void) {
     CHECK(frame.data[20] == 0xf1 && frame.data[3] == 3);
 }
 
+/* 停车复查失败后，操作员应当能用 CONTROL_CLEAR 解除锁存并重建轮组，
+ * 而不是只能复位 407；但复查没跑完之前必须拦住。 */
+static void run_clear_after_stop(void) {
+    WheelGroup g;
+    Safety s;
+    WireFrame frame;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    WheelWiring wiring = {{1, 2, 3, 4}, {1, 1, 1, 1}};
+    unsigned i;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    safety_init(&s, 24);
+    ctl(&s, CONTROL_HELLO, 0, 1000);
+    wheel_cmd(&s, 1, 2000, 0);
+    ctl(&s, CONTROL_ARM, s.token, 3000);
+    wheel_cmd(&s, 2, 4000, 1);
+    for (i = 4000; i < 95000; i += 250)
+        pump(&g, &s, &fixture, i);
+    CHECK(fixture.speeds >= 4);
+    /* 撤销后让地址 3 的停车复查回报非零，锁存首错。 */
+    ctl(&s, CONTROL_DISARM, 0, i);
+    fixture.moving_node = 3;
+    for (; i < 400000 && g.stop_pass != 3; i += 250) {
+        pump(&g, &s, &fixture, i);
+        wheel_group_service(&g, &s, i);
+    }
+    CHECK(g.latched && g.stop_failed == 4u && s.state == SAFE_FAULT);
+    CHECK(!wheel_group_clear_blocked(&g)); /* 复查跑完才允许清除 */
+    CHECK(wheel_fault_frame(&g, &frame, 24, 0));
+    ctl(&s, CONTROL_CLEAR, 0, i);
+    CHECK(s.faults == 0 && s.state == SAFE_DISARMED);
+    wheel_group_service(&g, &s, i + 1000);
+    CHECK(!g.latched && g.configured && wheel_group_ready(&g, &s));
+    CHECK(!g.first.reason); /* 首错快照随重建清空，主循环据此重新允许捕获 */
+    ++i;
+    /* 复查没跑完时必须拦住清除，否则等于跳过失能确认。 */
+    {
+        WheelGroup h;
+        BusFixture slow = {0};
+        PD42Bus bus2 = {&slow, send, poll, abort_tx};
+        CHECK(wheel_group_init(&h, bus2, &wiring, 0));
+        h.latched = 1;
+        h.stop_pass = 0;
+        CHECK(wheel_group_clear_blocked(&h));
+        h.stop_pass = 2;
+        CHECK(wheel_group_clear_blocked(&h));
+        h.stop_pass = 3;
+        CHECK(!wheel_group_clear_blocked(&h));
+    }
+}
+
 int main(void) {
     run_limits();
     run_bus_off();
+    run_clear_after_stop();
     run_fragment_diag();
     run_not_stationary(0, 0);
     run_not_stationary(0, 1);

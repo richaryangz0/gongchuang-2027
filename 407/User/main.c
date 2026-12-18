@@ -134,7 +134,9 @@ int main(void) {
             if (wire_feed(&parser, byte, &in) && !match_display_receive(&in)) {
                 uint16_t live = board_live_faults();
 #if BOARD_CHASSIS_ENABLE
-                if (wheels.latched || !wheels.configured)
+                /* 锁存本身不是"活动故障"，否则 CLEAR 永远被拒、只能复位。
+                 * 停车序列没跑完之前仍然拦着，避免没做完失能与复查就清除。 */
+                if (!wheels.configured || wheel_group_clear_blocked(&wheels))
                     live |= FAULT_CAN;
                 if (!(match_capabilities(last_rx) & CAP_IMU))
                     live |= FAULT_PLATFORM;
@@ -149,6 +151,9 @@ int main(void) {
         }
 #if BOARD_CHASSIS_ENABLE
         chassis_tick(&safety);
+        /* 清除故障后轮组会重建并清空首错快照，这时要重新允许捕获下一次首错。 */
+        if (have_fault && !wheels.first.reason)
+            have_fault = 0;
         if (!have_fault && wheels.first.reason) {
             fault_esr = board_can_esr();
             last_fault_report = board_micros() - 250000u;

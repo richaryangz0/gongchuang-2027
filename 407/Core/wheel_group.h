@@ -51,6 +51,9 @@ int wheel_group_init(WheelGroup *g, PD42Bus bus, const WheelWiring *wiring, uint
 void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now);
 void wheel_group_service(WheelGroup *g, Safety *s, uint32_t now);
 int wheel_group_ready(const WheelGroup *g, const Safety *s);
+/* 故障锁存但停车序列还没跑完时，操作员的 CONTROL_CLEAR 不能生效；
+ * 跑完（stop_pass 到 3）才允许清除并重建轮组。 */
+int wheel_group_clear_blocked(const WheelGroup *g);
 void wheel_group_note_fault(WheelGroup *g, uint8_t reason, uint32_t now);
 int wheel_fault_frame(const WheelGroup *g, WireFrame *out, uint32_t boot, uint32_t esr);
 void chassis_check(Safety *s, int usb_ready, int imu_ready);

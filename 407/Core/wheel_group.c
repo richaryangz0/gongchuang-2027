@@ -86,6 +86,10 @@ int wheel_group_ready(const WheelGroup *g, const Safety *s) {
     return g->configured && !g->latched && !s->faults;
 }
 
+int wheel_group_clear_blocked(const WheelGroup *g) {
+    return g->latched && g->stop_pass != 3u;
+}
+
 void chassis_check(Safety *s, int usb_ready, int imu_ready) {
     unsigned i;
     if (s->state != SAFE_ARMED)
@@ -305,14 +309,17 @@ void wheel_group_service(WheelGroup *g, Safety *s, uint32_t now) {
     wheel_group_tick(g, s, now);
     if (!g->latched)
         return;
-    if (g->can_failed || g->stop_failed || s->state == SAFE_ARMED) {
-        if (!(s->faults & FAULT_CAN))
-            safety_fault(s, FAULT_CAN);
-        return;
-    }
+    /* 停车序列跑完、操作员已清除故障后，先重建轮组。
+     * 重建后仍要求新会话：逐台失能确认 + 两轮 0 RPM 复查通过才可能再发非零给定，
+     * 所以这里放开清除不等于放开运动。 */
     if (g->stop_pass == 3 && s->state == SAFE_DISARMED && !s->faults) {
         WheelWiring wiring = g->wiring;
         wheel_group_init(g, g->tx.bus, &wiring, now);
+        return;
+    }
+    if (g->can_failed || g->stop_failed || s->state == SAFE_ARMED) {
+        if (!(s->faults & FAULT_CAN))
+            safety_fault(s, FAULT_CAN);
     }
 }
 
