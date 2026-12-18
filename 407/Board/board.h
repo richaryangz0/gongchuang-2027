@@ -212,6 +212,8 @@ const BoardImuFault *board_imu_last_fault(void);
 uint8_t board_imu_line_levels(void);
 uint32_t board_imu_berr_cleared(void);
 uint32_t board_imu_read_retries(void);
+uint32_t board_imu_arlo_retries(void);
+uint32_t board_imu_arlo_recovered(void);
 uint32_t board_imu_clear_attempts(void);
 uint32_t board_imu_clear_ok(void);
 #endif

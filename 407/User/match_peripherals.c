@@ -55,20 +55,21 @@ static int trace_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
     return ok;
 }
 void match_imu_trace_report(uint32_t now) {
-    char line[224];
+    char line[272];
     const BoardImuFault *f = &imu_trace.fault;
     const TraceTransfer *io = &imu_trace.failed_io;
     unsigned pins = board_imu_line_levels();
     snprintf(line, sizeof(line),
              "imutrace boot=%lu tick=%lu due=%lu samples=%lu notready=%lu "
-             "st=%u val=%u seq=%u addr=%02X scl=%u sda=%u fail=%lu berr=%lu retry=%lu clear=%lu/%lu\r\n",
+             "st=%u val=%u seq=%u addr=%02X scl=%u sda=%u fail=%lu berr=%lu retry=%lu clear=%lu/%lu arlo=%lu/%lu\r\n",
              (unsigned long)board_boot_id(), (unsigned long)imu_trace.ticks,
              (unsigned long)imu_trace.due, (unsigned long)imu_trace.samples,
              (unsigned long)imu_trace.not_ready, (unsigned)imu.state,
              (unsigned)imu.valid, (unsigned)imu.seq, (unsigned)imu.address,
              pins & 1u, (pins >> 1) & 1u, (unsigned long)imu_trace.fail,
              (unsigned long)board_imu_berr_cleared(), (unsigned long)board_imu_read_retries(),
-             (unsigned long)board_imu_clear_ok(), (unsigned long)board_imu_clear_attempts());
+             (unsigned long)board_imu_clear_ok(), (unsigned long)board_imu_clear_attempts(),
+             (unsigned long)board_imu_arlo_recovered(), (unsigned long)board_imu_arlo_retries());
     vcp_tx_str(line);
     if (imu_trace.fail) {
         snprintf(line, sizeof(line),

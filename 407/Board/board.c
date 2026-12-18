@@ -546,12 +546,15 @@ static void i2c1_configure(void);
 static uint16_t i2c1_waiting_for;
 static uint8_t i2c1_address_byte, i2c1_rx_left;
 static uint32_t i2c1_berr_cleared, i2c1_read_retries;
+static uint32_t i2c1_arlo_retries, i2c1_arlo_recovered;
 static uint32_t i2c1_clear_attempts, i2c1_clear_ok;
 static BoardImuFault imu_fault;
 const BoardImuFault *board_imu_last_fault(void) { return &imu_fault; }
 uint8_t board_imu_line_levels(void) { return (uint8_t)((GPIOB->IDR >> 6) & 3u); }
 uint32_t board_imu_berr_cleared(void) { return i2c1_berr_cleared; }
 uint32_t board_imu_read_retries(void) { return i2c1_read_retries; }
+uint32_t board_imu_arlo_retries(void) { return i2c1_arlo_retries; }
+uint32_t board_imu_arlo_recovered(void) { return i2c1_arlo_recovered; }
 uint32_t board_imu_clear_attempts(void) { return i2c1_clear_attempts; }
 uint32_t board_imu_clear_ok(void) { return i2c1_clear_ok; }
 #endif
@@ -616,17 +619,18 @@ static void i2c1_stop(void) {
     I2C1->CR1 |= I2C_CR1_STOP;
 }
 static int i2c1_abort(void) {
+    uint32_t sr1 = I2C1->SR1;
     uint32_t sr2 = I2C1->SR2;
 #if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
     imu_fault.wait_flag = i2c1_waiting_for;
-    imu_fault.sr1 = (uint16_t)I2C1->SR1;
+    imu_fault.sr1 = (uint16_t)sr1;
     imu_fault.sr2 = (uint16_t)sr2;
     imu_fault.lines = board_imu_line_levels();
     imu_fault.address_byte = i2c1_address_byte;
     imu_fault.rx_left = i2c1_rx_left;
 #endif
     /* 只有仍拥有总线时才发 STOP。不要让本次故障状态污染下次事务。 */
-    if (sr2 & I2C_SR2_MSL)
+    if ((sr2 & I2C_SR2_MSL) && !(sr1 & I2C_SR1_ARLO))
         i2c1_stop();
     I2C1->SR1 = (uint16_t)~I2C1_TRANSFER_ERRORS;
     i2c1_needs_reset = 1;
@@ -702,44 +706,67 @@ static int i2c1_clear_bus(void) {
 #endif
     return released;
 }
-static int i2c1_prepare(void) {
+static int i2c1_bus_idle(void) {
+    return !(I2C1->SR2 & I2C_SR2_BUSY) &&
+           (GPIOB->IDR & I2C1_PINS) == I2C1_PINS;
+}
+static int i2c1_prepare(int passive_retry) {
     uint32_t start;
 #if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
     i2c1_waiting_for = 0; /* No SR1 event yet: waiting for an idle bus. */
     i2c1_address_byte = i2c1_rx_left = 0;
 #endif
+    if (passive_retry && !i2c1_bus_idle())
+        return i2c1_abort();
     if (i2c1_needs_reset) {
         i2c1_reset();
         i2c1_needs_reset = 0;
     }
-    start = board_micros();
-    while (I2C1->SR2 & I2C_SR2_BUSY) {
-        if ((uint32_t)(board_micros() - start) >= I2C_TIMEOUT_US) {
-            if (!i2c1_clear_bus() || (I2C1->SR2 & I2C_SR2_BUSY))
-                return i2c1_abort();
-            break;
+    if (passive_retry) {
+        if (!i2c1_bus_idle())
+            return i2c1_abort();
+    } else {
+        start = board_micros();
+        while (I2C1->SR2 & I2C_SR2_BUSY) {
+            if ((uint32_t)(board_micros() - start) >= I2C_TIMEOUT_US) {
+                if (!i2c1_clear_bus() || (I2C1->SR2 & I2C_SR2_BUSY))
+                    return i2c1_abort();
+                break;
+            }
         }
     }
     I2C1->CR1 &= (uint16_t)~I2C_CR1_POS;
     return 1;
 }
-/* Negative means the slave did not ACK an address. No payload was read. */
-static int i2c1_read_address_error(void) {
-    int nack = (I2C1->SR1 & I2C1_TRANSFER_ERRORS) == I2C_SR1_AF;
+enum { I2C1_RETRY_NACK = -1, I2C1_RETRY_ARLO = -2 };
+/* Only retry flagged errors before any read payload was received. */
+static int i2c1_read_error(int allow_arlo) {
+    uint32_t error = I2C1->SR1 & I2C1_TRANSFER_ERRORS;
     (void)i2c1_abort();
-    return nack ? -1 : 0;
+    if (error == I2C_SR1_AF)
+        return I2C1_RETRY_NACK;
+    if (allow_arlo && error == I2C_SR1_ARLO)
+        return I2C1_RETRY_ARLO;
+    return 0;
 }
-static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
-    if (!i2c1_prepare())
+static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t n,
+                              int passive_retry) {
+    if (!i2c1_prepare(passive_retry))
         return 0;
     if (!i2c1_start())
         return i2c1_abort();
     if (!i2c1_addr((uint8_t)(address << 1), 0))
-        return i2c1_read_address_error();
-    if (!i2c1_send(reg) || !i2c1_start())
+        return i2c1_read_error(0);
+    if (!i2c1_send(reg)) {
+        /* A runtime read has only sent the register pointer at this point. */
+        if ((reg == 0x3au && n == 1u) || (reg == 0x3bu && n == 14u))
+            return i2c1_read_error(1);
+        return i2c1_abort();
+    }
+    if (!i2c1_start())
         return i2c1_abort();
     if (!i2c1_addr((uint8_t)((address << 1) | 1u), n))
-        return i2c1_read_address_error();
+        return i2c1_read_error(0);
     if (n == 1u) {
         if (!i2c1_wait_sr1(I2C_SR1_RXNE))
             return i2c1_abort();
@@ -772,30 +799,62 @@ static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t 
     *p = (uint8_t)I2C1->DR;
     return 1;
 }
+static int i2c1_wait_idle_after_arlo(void) {
+    uint32_t start = board_micros(), idle_since = start;
+    int idle = 0;
+    for (;;) {
+        uint32_t now = board_micros();
+        if ((uint32_t)(now - start) >= I2C_TIMEOUT_US)
+            return 0;
+        /* Wait passively for BUSY to clear and both lines to remain high
+         * for the standard-mode bus-free time. */
+        if (!i2c1_bus_idle()) {
+            idle = 0;
+        } else if (!idle) {
+            idle = 1;
+            idle_since = now;
+        } else if ((uint32_t)(now - idle_since) >= 5u) {
+            return 1;
+        }
+    }
+}
 static int imu_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
-    int result;
+    int result, arlo;
     uint32_t started;
     (void)ctx;
     if (!n || !p)
         return 0;
-    result = i2c1_read_register(address, reg, p, n);
+    result = i2c1_read_register(address, reg, p, n, 0);
     if (result >= 0)
         return result;
 
-    /* Let STOP complete before the next call resets the peripheral. */
-    started = board_micros();
-    while (I2C1->CR1 & I2C_CR1_STOP) {
-        if ((uint32_t)(board_micros() - started) >= I2C_TIMEOUT_US)
+    arlo = result == I2C1_RETRY_ARLO;
+    if (arlo) {
+        if (!i2c1_wait_idle_after_arlo())
             return 0;
+    } else {
+        /* Let STOP complete before resetting the peripheral. */
+        started = board_micros();
+        while (I2C1->CR1 & I2C_CR1_STOP) {
+            if ((uint32_t)(board_micros() - started) >= I2C_TIMEOUT_US)
+                return 0;
+        }
     }
 #if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
     ++i2c1_read_retries;
+    if (arlo)
+        ++i2c1_arlo_retries;
 #endif
-    return i2c1_read_register(address, reg, p, n) > 0;
+    result = i2c1_read_register(address, reg, p, n, arlo);
+#if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
+    if (arlo && result > 0)
+        ++i2c1_arlo_recovered;
+#endif
+    return result > 0;
 }
 static int imu_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
     (void)ctx;
-    if (!i2c1_prepare())
+    if (!i2c1_prepare(0))
         return 0;
     if (!i2c1_start() || !i2c1_addr((uint8_t)(address << 1), 0) || !i2c1_send(reg) || !i2c1_send(value))
         return i2c1_abort();
