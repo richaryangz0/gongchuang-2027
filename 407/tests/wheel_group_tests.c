@@ -7,43 +7,54 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 typedef struct {
-    uint8_t packet[18], used, waiting, fail_node, moving_node;
+    uint8_t packet[18], used, fail_node, moving_node;
+    uint8_t busy[3]; /* 三个 CAN 邮箱：整帧一次排满，允许两片同时在途 */
     unsigned modes, enables, disables, speeds, aborts, brakes, reject_disable;
     uint32_t rpm_bits[4];
 } BusFixture;
 
+static int busy_any(const BusFixture *b) { return b->busy[0] || b->busy[1] || b->busy[2]; }
+
 static int send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     BusFixture *b = ctx;
-    CHECK(!b->waiting && id >= 0x1001 && id <= 0x1004 && b->used + n <= sizeof(b->packet));
+    int mb;
+    CHECK(id >= 0x1001 && id <= 0x1004 && b->used + n <= sizeof(b->packet));
+    for (mb = 0; mb < 3; ++mb)
+        if (!b->busy[mb]) break;
+    CHECK(mb < 3);
+    b->busy[mb] = 1;
     memcpy(b->packet+b->used, p, n);
     b->used = (uint8_t)(b->used+n);
     if (b->used == n)
         CHECK(b->packet[1] == id-0x1000);
-    b->waiting = 1;
-    return 0;
+    return mb;
 }
 
 static int poll(void *ctx, int mailbox) {
     BusFixture *b = ctx;
-    CHECK(mailbox == 0 && b->waiting);
-    b->waiting = 0;
+    CHECK(mailbox >= 0 && mailbox < 3 && b->busy[mailbox]);
+    b->busy[mailbox] = 0;
     return 1;
 }
 
 static void abort_tx(void *ctx, int mailbox) {
     BusFixture *b = ctx;
-    CHECK(mailbox == 0);
-    b->waiting = b->used = 0;
+    CHECK(mailbox >= 0 && mailbox < 3 && b->busy[mailbox]);
+    b->busy[mailbox] = 0;
+    if (!busy_any(b))
+        b->used = 0;
     ++b->aborts;
 }
 
 static void pump(WheelGroup *g, Safety *s, BusFixture *b, uint32_t now) {
     uint8_t ack[8] = {0xc5};
-    unsigned i, len = 6;
-    wheel_group_tick(g, s, now);
+    unsigned i, len = 6, tries;
+    /* 整帧可能同时占两个邮箱，需要多拍才能把一笔事务推完。 */
+    for (tries = 0; tries < 4u && g->tx.state != PD42_ACK; ++tries)
+        wheel_group_tick(g, s, now);
     if (g->tx.state != PD42_ACK)
         return;
-    CHECK(b->used == g->tx.request.len && !b->waiting);
+    CHECK(b->used == g->tx.request.len && !busy_any(b));
     ack[1] = b->packet[1];
     ack[2] = b->packet[2];
     ack[3] = ack[1] == b->fail_node && ack[2] == 0xf1 ? 0xe6 : 1;
@@ -126,7 +137,7 @@ static void run_group(int fail_node) {
     CHECK(wheel_group_init(&g, bus, &wiring, 0));
     safety_init(&s, 24);
     pump(&g, &s, &fixture, 0);
-    CHECK(!fixture.waiting);
+    CHECK(!busy_any(&fixture));
     ctl(&s, CONTROL_HELLO, 0, 1000);
     wheel_cmd(&s, 1, 2000, 0);
     ctl(&s, CONTROL_ARM, s.token, 3000);
@@ -154,7 +165,7 @@ static void run_group(int fail_node) {
     ctl(&s, CONTROL_ARM, s.token, i+3000);
     wheel_cmd(&s, 2, i+4000, 1);
     pump(&g, &s, &fixture, i+4000);
-    CHECK(!fixture.waiting && !g.pending && g.latched);
+    CHECK(!busy_any(&fixture) && !g.pending && g.latched);
 }
 
 static void run_limits(void) {
