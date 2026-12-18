@@ -17,6 +17,13 @@ void wheel_group_note_fault(WheelGroup *g, uint8_t reason, uint32_t now) {
         f->addr = g->tx.request.bytes[1];
         f->fn = g->tx.request.bytes[2];
         f->elapsed_us = now - g->tx.started_us;
+        f->frags = g->tx.frags;
+        memcpy(f->frag_sent_us, g->tx.frag_sent_us, sizeof(f->frag_sent_us));
+        memcpy(f->frag_done_us, g->tx.frag_done_us, sizeof(f->frag_done_us));
+        f->early_us = g->tx.early_us;
+        f->early_state = g->tx.early_state;
+        f->early_sent = g->tx.early_sent;
+        f->early_count = g->tx.early_count;
         if (reason == WHEEL_MOVING)
             f->rpm = pd42_reply_rpm(g->tx.reply);
     } else {

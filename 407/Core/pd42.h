@@ -15,6 +15,7 @@
 #define GC_PD42_H
 #include <stdint.h>
 #define PD42_MAX_PACKET 18u   /* 一帧最大字节数（含帧头尾和校验） */
+#define PD42_MAX_FRAGS 3u     /* 一帧最多拆几个标准 CAN 帧（8+8+2） */
 /* 事务状态 */
 enum { PD42_IDLE = 0, PD42_TX = 1, PD42_ACK = 2, PD42_OK = 3, PD42_ERROR = 4 };
 enum { PD42_ACK_TIMEOUT = 1, PD42_TX_TIMEOUT, PD42_TX_FAILED, PD42_BAD_STATUS };
@@ -36,6 +37,18 @@ typedef struct {
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
     uint8_t state, pos, fragment_len, rx_len, extended, reply[18], failure;
     int mailbox;
+    /* ---- 分片与回包时序诊断（只观测，不参与判定）----
+     * 超过 8 字节的指令必须拆成多个标准 CAN 帧，两片之间的间隔由主循环决定。
+     * PD42 手册 4.1 第 6 条要求字节间隔不超过 1 个字节周期（500 kbps 下 20 µs），
+     * 主循环里 I2C 采样等阻塞会让间隔变长。这里只记录时间戳，供首错现场区分
+     * “驱动器嫌分片间隔太长”和“回包根本没来”。 */
+    uint32_t frag_sent_us[PD42_MAX_FRAGS];  /* 每片交给总线的时刻，相对 started_us */
+    uint32_t frag_done_us[PD42_MAX_FRAGS];  /* 每片发送完成的时刻，相对 started_us */
+    uint32_t early_us;      /* 未进入 ACK 就收到合法回包的到达时刻，相对 started_us */
+    uint8_t frags;          /* 已成功交给总线的分片数 */
+    uint8_t early_state;    /* 收到上面那包时的状态；0 表示没有早到回包 */
+    uint8_t early_sent;     /* 收到上面那包时已交给总线的字节数 */
+    uint8_t early_count;    /* 早到回包累计次数 */
 } PD42Transaction;
 /* ---- 构造请求帧（返回 1=成功，0=参数非法）---- */
 int pd42_speed_mode(PD42Request *r, uint8_t address);  /* 设为速度模式 */
