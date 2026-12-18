@@ -395,6 +395,36 @@ static void test_pd42_replies(void) {
     CHECK(t.failure == PD42_TX_FAILED);
     ++checks;
 }
+static void test_pd42_early_reply_diag(void) {
+    PD42Transaction t;
+    PD42Request r;
+    FakeCAN fake = {0};
+    PD42Bus bus = {&fake, send_can, poll_can, abort_can};
+    /* 现场两次首错的原始回包：分片中途驱动器判帧尾错误。 */
+    const uint8_t tail_error[] = {0xc5, 1, 0xf1, 0xe3, 0x9c, 0x5c};
+    CHECK(pd42_speed(&r, 1, 60, 100));
+    pd42_transaction_init(&t, bus, 0);
+    CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
+    pd42_tick(&t, 0);
+    CHECK(fake.sends == 1 && t.frags == 1 && t.frag_sent_us[0] == 0);
+    pd42_tick(&t, 500); /* 第一片还在邮箱里 */
+    CHECK(t.state == PD42_TX && !t.frag_done_us[0]);
+    /* 回包早到：状态还是 TX，判定行为不变（仍然丢弃），只留时序。 */
+    pd42_receive(&t, 1, 1, 0, tail_error, 6, 600);
+    CHECK(t.state == PD42_TX && t.early_count == 1 && t.early_state == PD42_TX);
+    CHECK(t.early_us == 600 && t.early_sent == 8);
+    fake.status = 1;
+    pd42_tick(&t, 700);
+    CHECK(t.frag_done_us[0] == 700);
+    pd42_tick(&t, 800);
+    CHECK(fake.sends == 2 && t.frags == 2 && t.frag_sent_us[1] == 800 && fake.len[1] == 3);
+    pd42_tick(&t, 900);
+    CHECK(t.state == PD42_ACK && t.frag_done_us[1] == 900);
+    pd42_tick(&t, 30001); /* 30 ms 内没有第二包，仍按 ACK 超时收尾 */
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_ACK_TIMEOUT);
+    CHECK(t.frags == 2 && t.frag_sent_us[1] - t.frag_done_us[0] == 100);
+    ++checks;
+}
 typedef struct {
     uint8_t regs[256];
     int nack, wrong_who;
@@ -849,6 +879,7 @@ int main(void) {
     test_can6_speed();
     test_drive();
     test_pd42_replies();
+    test_pd42_early_reply_diag();
     test_imu();
     test_encoder();
     test_pd42_sched();

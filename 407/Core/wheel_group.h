@@ -26,6 +26,10 @@ typedef struct {
     uint32_t at_us, elapsed_us, rx_id;
     int16_t rpm;
     uint8_t stage, reason, addr, fn, pass, rx_len, rx[8];
+    /* 首错当时那笔事务的分片/回包时序，字段含义同 PD42Transaction。
+     * 不进上行帧，只在诊断文本里打印。 */
+    uint32_t frag_sent_us[PD42_MAX_FRAGS], frag_done_us[PD42_MAX_FRAGS], early_us;
+    uint8_t frags, early_state, early_sent, early_count;
 } WheelFailure;
 
 typedef struct {

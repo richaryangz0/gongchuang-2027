@@ -17,4 +17,11 @@ void match_display_tick(uint32_t now);
 void match_imu_trace_report(uint32_t now);
 #endif
 
+/* 四轮首错诊断（底盘构建）：首错锁存时经 CDC 发一行文本，补上分片与回包时序。
+ * 只在上行二进制帧之外增一条文本，不改帧格式。 */
+#if BOARD_CHASSIS_ENABLE
+#include "wheel_group.h"
+void match_wheel_diag_report(const WheelFailure *fault, uint32_t boot, uint32_t esr);
+#endif
+
 #endif

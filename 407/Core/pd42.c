@@ -206,6 +206,8 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
         if (n > 8u)
             n = 8;
         t->mailbox = t->bus.send(t->bus.ctx, t->tx_id, t->request.bytes + t->pos, n);
+        if (t->mailbox >= 0 && t->frags < PD42_MAX_FRAGS)
+            t->frag_sent_us[t->frags++] = now - t->started_us;
         t->fragment_len = n;
         return;
     }
@@ -218,6 +220,8 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     if (result == 0)
         return; /* Pending is NEVER success. */
     t->mailbox = -1;
+    if (t->frags && t->frags <= PD42_MAX_FRAGS)
+        t->frag_done_us[t->frags - 1u] = now - t->started_us;
     t->pos = (uint8_t)(t->pos + t->fragment_len);
     t->fragment_us = now;
     if (t->pos == t->request.len)
@@ -229,6 +233,15 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
     uint8_t *r = t->reply;
     uint8_t fn = t->request.bytes[2];
     pd42_tick(t, now);
+    /* 早到回包：还没进入 ACK 就收到形状匹配本请求的回包。判定行为不变（仍然丢弃），
+     * 只留时间戳和当时的已发字节数，现场就能区分“回包早于最后一片”和“回包没来”。 */
+    if (t->state == PD42_TX && id == t->rx_id && (extended != 0) == t->extended && !remote &&
+        n >= 5u && p[0] == 0xc5 && p[1] == t->request.bytes[1] && p[2] == fn) {
+        ++t->early_count;
+        t->early_us = now - t->started_us;
+        t->early_state = t->state;
+        t->early_sent = (uint8_t)(t->pos + (t->mailbox >= 0 ? t->fragment_len : 0u));
+    }
     if (t->state != PD42_ACK || (extended != 0) != t->extended || remote || id != t->rx_id || n > 8u)
         return;
     for (i = 0; i < n; i++) {

@@ -253,9 +253,43 @@ static void run_bus_off(void) {
     CHECK(s.state == SAFE_ARMED && s.last_cmd_us == 3000 && s.rejected == 1);
 }
 
+/* 首错快照必须带上分片/回包时序，且上行 WHEEL_FAULT 帧长与格式不变。 */
+static void run_fragment_diag(void) {
+    WheelGroup g;
+    WireFrame frame;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    const WheelWiring wiring = CHASSIS_WIRING_1005;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    /* 造一笔进行中的 F1：两片已发，第二包比第一片晚 2.84 ms 到达。 */
+    g.pending = 3;
+    g.tx.request.bytes[1] = 3;
+    g.tx.request.bytes[2] = 0xf1;
+    g.tx.started_us = 1000;
+    g.tx.frags = 2;
+    g.tx.frag_sent_us[0] = 0;
+    g.tx.frag_done_us[0] = 260;
+    g.tx.frag_sent_us[1] = 3100;
+    g.tx.frag_done_us[1] = 3300;
+    g.tx.early_us = 2500;
+    g.tx.early_state = PD42_TX;
+    g.tx.early_sent = 8;
+    g.tx.early_count = 1;
+    wheel_group_note_fault(&g, PD42_ACK_TIMEOUT, 31000);
+    CHECK(g.first.elapsed_us == 30000 && g.first.fn == 0xf1 && g.first.addr == 3);
+    CHECK(g.first.frags == 2 && g.first.frag_done_us[0] == 260 && g.first.frag_sent_us[1] == 3100);
+    CHECK(g.first.frag_done_us[1] == 3300 && g.first.frag_sent_us[1] - g.first.frag_done_us[0] == 2840);
+    CHECK(g.first.early_count == 1 && g.first.early_us == 2500 && g.first.early_state == PD42_TX);
+    CHECK(g.first.early_sent == 8);
+    CHECK(wheel_fault_frame(&g, &frame, 24, 0));
+    CHECK(frame.type == 0x18 && frame.len == 40 && frame.data[1] == 3 && frame.data[2] == 1);
+    CHECK(frame.data[20] == 0xf1 && frame.data[3] == 3);
+}
+
 int main(void) {
     run_limits();
     run_bus_off();
+    run_fragment_diag();
     run_not_stationary(0, 0);
     run_not_stationary(0, 1);
     run_not_stationary(1, 0);

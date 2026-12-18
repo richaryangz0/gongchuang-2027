@@ -153,6 +153,8 @@ int main(void) {
             fault_esr = board_can_esr();
             last_fault_report = board_micros() - 250000u;
             have_fault = 1;
+            /* 首错那一刻的分片/回包时序，只在诊断文本里出现一次。 */
+            match_wheel_diag_report(&wheels.first, safety.boot_id, fault_esr);
         }
 #endif
 #if BOARD_CAN_SCHED_ENABLE

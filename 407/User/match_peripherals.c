@@ -84,6 +84,38 @@ void match_imu_trace_report(uint32_t now) {
     }
 }
 #endif
+#if BOARD_CHASSIS_ENABLE
+/* ---- 四轮首错诊断（底盘构建）----
+ * 首错锁存时把那一笔 PD42 事务的分片、回包时序打成一行文本，走 vcp_tx_str
+ * 与二进制帧共用 CDC。上行 WHEEL_FAULT 帧格式和长度都不变。
+ * 一次烧录即可回答：失败那笔 F1 的第二片离第一片多久、错误回包是早到还是没来。 */
+#include <stdio.h>
+#include "usbd_cdc_vcp.h"
+#include "wheel_group.h"
+void match_wheel_diag_report(const WheelFailure *f, uint32_t boot, uint32_t esr) {
+    static const char digits[] = "0123456789ABCDEF";
+    char line[256], hex[2 * 8u + 1u];
+    unsigned i, k = 0;
+    for (i = 0; i < f->rx_len && i < 8u; ++i) {
+        hex[k++] = digits[f->rx[i] >> 4];
+        hex[k++] = digits[f->rx[i] & 15u];
+    }
+    hex[k] = 0;
+    snprintf(line, sizeof(line),
+             "wfault boot=%lu stage=%u cause=%u addr=%u fn=%02X pass=%u esr=%08lX "
+             "frags=%u s0=%lu d0=%lu s1=%lu d1=%lu s2=%lu d2=%lu "
+             "early_n=%u early_us=%lu early_state=%u early_sent=%u rx_len=%u rx=%s\r\n",
+             (unsigned long)boot, (unsigned)f->stage, (unsigned)f->reason,
+             (unsigned)f->addr, (unsigned)f->fn, (unsigned)f->pass, (unsigned long)esr,
+             (unsigned)f->frags, (unsigned long)f->frag_sent_us[0],
+             (unsigned long)f->frag_done_us[0], (unsigned long)f->frag_sent_us[1],
+             (unsigned long)f->frag_done_us[1], (unsigned long)f->frag_sent_us[2],
+             (unsigned long)f->frag_done_us[2], (unsigned)f->early_count,
+             (unsigned long)f->early_us, (unsigned)f->early_state, (unsigned)f->early_sent,
+             (unsigned)f->rx_len, hex);
+    vcp_tx_str(line);
+}
+#endif
 #if BOARD_LCD_ENABLE
 static LcdDisplay display;
 #endif
