@@ -142,7 +142,6 @@ int pd42_probe_rpm_reply(const uint8_t *p, uint8_t n, uint8_t address, int16_t *
 void pd42_transaction_init(PD42Transaction *t, PD42Bus bus, uint32_t now) {
     memset(t, 0, sizeof(*t));
     t->bus = bus;
-    t->mailbox = -1;
     t->completed_us = now - 2000u;
 }
 static int begin(PD42Transaction *t, uint32_t tx, uint32_t rx, int extended,
@@ -161,7 +160,10 @@ static int begin(PD42Transaction *t, uint32_t tx, uint32_t rx, int extended,
     t->extended = (uint8_t)extended;
     t->pos = 0;
     t->rx_len = 0;
-    t->mailbox = -1;
+    t->mb_count = 0;
+    t->queued_end = 0;
+    t->frags = 0;
+    t->frags_done = 0;
     t->started_us = now;
     t->fragment_us = now;
     t->state = PD42_TX;
@@ -176,17 +178,40 @@ int pdxx_begin_standard(PD42Transaction *t, uint32_t tx, uint32_t rx,
     return tx > 0u && tx <= 127u && rx <= 0x7ffu && begin(t, tx, rx, 0, r, now);
 }
 void pd42_cancel(PD42Transaction *t, uint32_t now) {
-    if (t->mailbox >= 0)
-        t->bus.abort(t->bus.ctx, t->mailbox);
-    t->mailbox = -1;
+    while (t->mb_count) {
+        --t->mb_count;
+        t->bus.abort(t->bus.ctx, t->mb[t->mb_count]);
+    }
+    t->queued_end = t->pos;
     t->rx_len = 0;
     t->state = PD42_ERROR;
     t->completed_us = now;
     /* Error is latched: explicit transaction_init after bus/device recovery, no auto retry. */
 }
+/* 把还没入队的分片尽量一次排进 CAN 邮箱。控制器按序连续发送，帧内间隔只剩
+ * 帧间间隔（3 bit），不受主循环周期影响。邮箱不够时下一拍再补，不抢发。 */
+static void queue_fragments(PD42Transaction *t, uint32_t now) {
+    while (t->queued_end < t->request.len) {
+        uint8_t n = (uint8_t)(t->request.len - t->queued_end);
+        int mb;
+        if (t->mb_count >= PD42_MAX_FRAGS)
+            return;
+        if (n > 8u)
+            n = 8;
+        mb = t->bus.send(t->bus.ctx, t->tx_id, t->request.bytes + t->queued_end, n);
+        if (mb < 0)
+            return;
+        if (t->frags < PD42_MAX_FRAGS)
+            t->frag_sent_us[t->frags++] = now - t->started_us;
+        t->mb[t->mb_count] = (int8_t)mb;
+        t->mb_len[t->mb_count] = n;
+        ++t->mb_count;
+        t->queued_end = (uint8_t)(t->queued_end + n);
+    }
+}
 void pd42_tick(PD42Transaction *t, uint32_t now) {
     int result;
-    uint8_t n;
+    uint8_t i;
     if (t->state != PD42_TX && t->state != PD42_ACK)
         return;
     if ((uint32_t)(now - t->started_us) >= 30000u) {
@@ -196,22 +221,17 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     }
     if (t->state == PD42_ACK)
         return;
+    queue_fragments(t, now);
+    if (!t->mb_count) {
+        t->state = PD42_ACK; /* 整帧都确认发送完成 */
+        return;
+    }
     if ((uint32_t)(now - t->fragment_us) >= 3000u) {
         t->failure = PD42_TX_TIMEOUT;
         pd42_cancel(t, now);
         return;
     }
-    if (t->mailbox < 0) {
-        n = (uint8_t)(t->request.len - t->pos);
-        if (n > 8u)
-            n = 8;
-        t->mailbox = t->bus.send(t->bus.ctx, t->tx_id, t->request.bytes + t->pos, n);
-        if (t->mailbox >= 0 && t->frags < PD42_MAX_FRAGS)
-            t->frag_sent_us[t->frags++] = now - t->started_us;
-        t->fragment_len = n;
-        return;
-    }
-    result = t->bus.poll(t->bus.ctx, t->mailbox);
+    result = t->bus.poll(t->bus.ctx, t->mb[0]);
     if (result < 0) {
         t->failure = PD42_TX_FAILED;
         pd42_cancel(t, now);
@@ -219,10 +239,15 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     }
     if (result == 0)
         return; /* Pending is NEVER success. */
-    t->mailbox = -1;
-    if (t->frags && t->frags <= PD42_MAX_FRAGS)
-        t->frag_done_us[t->frags - 1u] = now - t->started_us;
-    t->pos = (uint8_t)(t->pos + t->fragment_len);
+    if (t->frags_done < PD42_MAX_FRAGS)
+        t->frag_done_us[t->frags_done] = now - t->started_us;
+    ++t->frags_done;
+    t->pos = (uint8_t)(t->pos + t->mb_len[0]);
+    for (i = 1; i < t->mb_count; ++i) {
+        t->mb[i - 1] = t->mb[i];
+        t->mb_len[i - 1] = t->mb_len[i];
+    }
+    --t->mb_count;
     t->fragment_us = now;
     if (t->pos == t->request.len)
         t->state = PD42_ACK;
@@ -240,7 +265,7 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
         ++t->early_count;
         t->early_us = now - t->started_us;
         t->early_state = t->state;
-        t->early_sent = (uint8_t)(t->pos + (t->mailbox >= 0 ? t->fragment_len : 0u));
+        t->early_sent = t->queued_end;
     }
     if (t->state != PD42_ACK || (extended != 0) != t->extended || remote || id != t->rx_id || n > 8u)
         return;
