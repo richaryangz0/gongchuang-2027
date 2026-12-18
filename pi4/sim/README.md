@@ -219,6 +219,25 @@ Linux `--backend bench` 要求新录制目录和明确指定的 `--serial` 或 `
 
 实测跟踪 [#67 传感器与五轴](https://github.com/richaryangz0/gongchuang-2027/issues/67)、[#68 后摄远距解码](https://github.com/richaryangz0/gongchuang-2027/issues/68)、[#69 双 UVC 与抓取校验](https://github.com/richaryangz0/gongchuang-2027/issues/69)。
 
+#### 双摄取帧对照（#69）
+
+在 Pi 上从仓库根目录运行。先在本机配置中为 `top` 和 `rear` 填好各自的设备路径，优先用 `/dev/v4l/by-id/`。每次录制使用新目录。以下两轮保留相同的取帧与 JPEG 录制流程，第一轮关闭检测，第二轮启用后摄读码。两轮都不打开串口。
+
+```bash
+python3 pi4/sim/match_main.py --backend bench --camera-config .local/cameras.yaml \
+  --observe idle --seconds 30 --record-dir .local/uvc-idle
+python3 pi4/sim/match_main.py --backend bench --camera-config .local/cameras.yaml \
+  --observe qr --seconds 30 --record-dir .local/uvc-qr
+python3 pi4/sim/match_main.py --backend replay --source .local/uvc-idle
+python3 pi4/sim/match_main.py --backend replay --source .local/uvc-qr
+```
+
+- 重插前后对照本地 `session.json` 的 `cameras`，分别核实角色、配置设备、解析后的节点和驱动报告的格式。用遮挡单个镜头或不同标记核对画面身份。设备路径和录像保留在本机，分享报告时去掉序列号。
+- 采集和回放输出的 `grab_timing` 来自录像中的主机单调时钟。每对先取下视，再取后视。`top` 与 `rear` 各自的 `fps` 为间隔数除以首尾时间差，`interval` 给出连续取帧间隔的线性插值 P95 和最大值。仅一对时这两项为 `null`。`rear_minus_top` 给出同对两次 grab 返回时差的 P95 和最大值，均用毫秒。该时差包含顺序读取的等待，不能据此推断曝光同步或精确丢帧数。
+- `idle` 不写检测结果，回放的 `vision_checked` 应为 0。核对 `complete` 和 `pairs` 后再比较两种工况。只录串口、仿真和旧版 v1 回放不生成双摄时序统计。
+
+2026-12-18 在 WSL Ubuntu 24.04 上，`test_runtime.py` 的 35 项测试通过。新增 3 项使用模拟相机和受控时钟，覆盖仅录制、二维码检测、录像复算、单帧和异常时戳。另用 31 对合成图像回放，复算两路均为 30 fps，取帧时差 P95 为 2 ms，与输入一致。真实双 UVC 设备重插、延迟与检测负载仍待现场验收。
+
 ## 闭环边界
 
 ```text

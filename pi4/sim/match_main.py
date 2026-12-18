@@ -245,7 +245,8 @@ def main():
     ap.add_argument("--source", type=Path)
     ap.add_argument("--serial", type=Path)
     ap.add_argument("--camera-config", type=Path)
-    ap.add_argument("--observe", choices=["qr", "near", "ring", "stack"], default="qr")
+    ap.add_argument("--observe", choices=["idle", "qr", "near", "ring", "stack"], default="qr",
+                    help="双摄台架检测模式，idle 仅采集并录制")
     ap.add_argument("--station", choices=["raw", "rough", "temp"], default="raw")
     ap.add_argument("--imu-offset-us", type=int, default=0, help="模拟 IMU 相对编码器的时间戳偏差")
     ap.add_argument("--pair-us", type=int, help="允许的最大采样时差，默认严格同戳，回放沿用记录")
