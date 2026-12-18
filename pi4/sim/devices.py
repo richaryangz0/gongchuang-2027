@@ -115,6 +115,43 @@ def decode(jpeg):
     return image
 
 
+class GrabTiming:
+    """按主机上两次 grab 返回时刻统计，不推算曝光时刻或传感器丢帧数。"""
+    def __init__(self):
+        self.samples = []
+
+    def add(self, stamp, mode, times):
+        if not isinstance(times, list) or len(times) != 2 or not all(
+                type(t) in (int, float) and math.isfinite(t) for t in times):
+            raise ValueError("双摄 grab_times 缺失或不是两个有限时刻")
+        top, rear = times
+        if rear < top or stamp != (rear if mode == "qr" else top):
+            raise ValueError("双摄 grab_times 顺序或观测时间戳异常")
+        if self.samples:
+            prev_top, prev_rear = self.samples[-1]
+            if top < prev_rear or top <= prev_top or rear <= prev_rear:
+                raise ValueError("双摄 grab_times 与上一对重复、倒序或重叠")
+        self.samples.append((top, rear))
+
+    def report(self):
+        if not self.samples:
+            return {}
+
+        def stats(seconds):
+            return dict(p95_ms=round(float(np.percentile(seconds, 95))*1000, 3),
+                        max_ms=round(float(seconds.max())*1000, 3))
+
+        def stream(ts):
+            if len(ts) == 1:
+                return dict(fps=None, interval=None)
+            return dict(fps=round(float((len(ts)-1)/(ts[-1]-ts[0])), 3),
+                        interval=stats(np.diff(ts)))
+
+        top, rear = np.asarray(self.samples, dtype=float).T
+        return dict(grab_timing=dict(pairs=len(top), top=stream(top), rear=stream(rear),
+                                     rear_minus_top=stats(rear-top)))
+
+
 class Monitor:
     def __init__(self, args, stack):
         self.vision = WorkcellVision(None, None, args.top_focal or TOP_FOCAL, bool(args.viewer_port))
@@ -185,9 +222,12 @@ def replay(args, monitor):
     epoch = origin = None
     clock = MatchClock()
     compare = version == 2 and monitor.vision.focal == focal
+    timing = GrabTiming()
     with ((folder/"vision.jsonl").open("rb") if compare else nullcontext()) as expected:
         checked = 0
         for stamp, info, top, rear in pairs(folder):
+            if version == 2 and meta.get("backend") == "bench":
+                timing.add(stamp, info["mode"], info.get("grab_times"))
             if epoch is None:
                 origin = stamp
                 epoch = time.monotonic()-stamp
@@ -212,6 +252,7 @@ def replay(args, monitor):
     if clock.last:
         report["sampled_timing"] = clock.report()
     report["vision_checked"] = checked if compare else None
+    report.update(timing.report())
     return report
 
 
@@ -256,30 +297,37 @@ def passive_wire(path, recorder):
 
 def open_cameras(path, stack):
     config = camera.load_cameras(path)
-    specs = [camera.resolve(role=role, conf=config, verbose=False)[0] for role in ("top", "rear")]
+    roles = ("top", "rear")
+    specs = [camera.resolve(role=role, conf=config, verbose=False)[0] for role in roles]
     def path_of(spec):
         return os.path.realpath(f"/dev/video{spec}" if isinstance(spec, int) else spec)
 
     if path_of(specs[0]) == path_of(specs[1]):
         raise ValueError("两路相机解析到了同一设备")
-    caps = []
-    for spec in specs:
+    caps, identities = [], {}
+    for role, spec in zip(roles, specs):
         cap = camera.open_cap(spec, 1280, 720, 30, probe=False)
         stack.callback(cap.release)
         caps.append(cap)
-    return caps
+        identities[role] = dict(device=spec, node=path_of(spec), format=camera.describe(cap))
+    return caps, identities
 
 
 def bench(args, monitor, stack):
     if args.source or not args.record_dir or not (args.serial or args.camera_config):
         raise ValueError("台架需要新建的 --record-dir 和明确的 --serial 或 --camera-config")
+    if args.record_dir.exists():
+        raise FileExistsError(args.record_dir)
+    caps, identities = open_cameras(args.camera_config, stack) if args.camera_config else ([], {})
+    mode = "" if args.observe == "idle" else args.observe
     recorder = Recorder(args.record_dir, {"backend": "bench", "top_focal": args.top_focal,
+                                          "cameras": identities, "observe": args.observe,
                                           "pair_us": args.pair_us,
                                           "pod_yaw_mm": args.pod_yaw_mm or (0., 0.)})
     stack.callback(recorder.close)
-    caps = open_cameras(args.camera_config, stack) if args.camera_config else []
     stop = stack.enter_context(passive_wire(args.serial, recorder)) if args.serial else Event()
     start = time.monotonic()
+    timing = GrabTiming()
     max_skew = 0.
     while not stop.is_set() and time.monotonic()-start < args.seconds:
         if not caps:
@@ -299,12 +347,15 @@ def bench(args, monitor, stack):
                 raise RuntimeError("UVC 图像编码失败")
             images.append(jpg.tobytes())
         max_skew = max(max_skew, times[1]-times[0])
-        stamp = times[1] if args.observe == "qr" else times[0]
-        recorder.pair(stamp, args.observe, args.station, *images, grab_times=times)
-        result = monitor.process(stamp, dict(mode=args.observe, station=args.station), *images)
-        recorder.observation(result)
+        stamp = times[1] if mode == "qr" else times[0]
+        timing.add(stamp, mode, times)
+        recorder.pair(stamp, mode, args.station, *images, grab_times=times)
+        result = monitor.process(stamp, dict(mode=mode, station=args.station), *images)
+        if result is not None:
+            recorder.observation(result)
     recorder.complete = not stop.is_set()
-    return dict(seconds=round(time.monotonic()-start, 2), max_grab_gap_ms=round(max_skew*1000., 2))
+    return dict(seconds=round(time.monotonic()-start, 2), max_grab_gap_ms=round(max_skew*1000., 2),
+                **timing.report())
 
 
 def run_input(args):
