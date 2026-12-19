@@ -10,6 +10,7 @@ typedef struct {
     uint8_t packet[18], used, fail_node, moving_node;
     uint8_t busy[3]; /* 三个 CAN 邮箱：整帧一次排满，允许两片同时在途 */
     unsigned modes, enables, disables, speeds, aborts, brakes, reject_disable;
+    int16_t moving_rpm; /* moving_node 的转速回包，默认 0 表示静止 */
     uint32_t rpm_bits[4];
 } BusFixture;
 
@@ -62,7 +63,10 @@ static void pump(WheelGroup *g, Safety *s, BusFixture *b, uint32_t now) {
     case 0xfc: ++b->brakes; break;
     case 0x29:
         len = 8;
-        ack[5] = ack[1] == b->moving_node ? 1u : 0u;
+        if (ack[1] == b->moving_node) {
+            ack[4] = (uint8_t)((uint16_t)b->moving_rpm >> 8);
+            ack[5] = (uint8_t)((uint16_t)b->moving_rpm & 0xffu);
+        }
         break;
     case 0xf1: {
         uint32_t bits = 0;
@@ -204,6 +208,7 @@ static void run_not_stationary(int startup, int reject) {
     ctl(&s, CONTROL_ARM, s.token, 3000);
     wheel_cmd(&s, 2, 4000, 1);
     fixture.moving_node = startup ? 3 : 0;
+    fixture.moving_rpm = 3; /* 超过分辨率容差，才算真的在转 */
     for (i = 4000; i < 95000; i += 250)
         pump(&g, &s, &fixture, i);
     if (startup) {
@@ -232,7 +237,7 @@ static void run_not_stationary(int startup, int reject) {
     CHECK(frame.data[20] == (reject ? 0xfa : 0x29));
     CHECK(frame.data[21] == (startup || reject ? 0 : 1));
     CHECK(frame.data[22] == (reject ? 7 : 8) && !frame.data[23]);
-    CHECK(wire_u16(frame.data+24) == (reject ? 0 : 1));
+    CHECK(wire_u16(frame.data+24) == (reject ? 0 : 3));
     CHECK(wire_u16(frame.data+26) == CHASSIS_MAX_STEPS_S);
     CHECK(frame.data[28] == 0xc5 && frame.data[29] == 3 && wire_u32(frame.data+36) == 1);
     CHECK(frame.data[31] == (reject ? 0xe6 : 1));
@@ -319,6 +324,7 @@ static void run_clear_after_stop(void) {
     /* 撤销后让地址 3 的停车复查回报非零，锁存首错。 */
     ctl(&s, CONTROL_DISARM, 0, i);
     fixture.moving_node = 3;
+    fixture.moving_rpm = 3; /* 超过 WHEEL_STOP_RPM_TOL 才算未停车 */
     {
         uint32_t first_read = 0, second_read = 0;
         for (; i < 700000 && g.stop_pass != 3; i += 250) {
@@ -355,10 +361,42 @@ static void run_clear_after_stop(void) {
     }
 }
 
+/* 驱动器转速回包只有整数 RPM，最低位就是 1（2026-12-20 前进 1.6 m 收尾实测
+ * 地址 1 报 +1）。1 RPM 必须按静止处理：既不能挡住发车前的静置检查，也不能把
+ * 正常停车判成未停车。2 RPM 起仍锁 WHEEL_MOVING，由 run_not_stationary 覆盖。 */
+static void run_rpm_tolerance(void) {
+    WheelGroup g;
+    Safety s;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    WheelWiring wiring = {{1, 2, 3, 4}, {1, 1, 1, 1}};
+    unsigned i;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    safety_init(&s, 24);
+    ctl(&s, CONTROL_HELLO, 0, 1000);
+    wheel_cmd(&s, 1, 2000, 0);
+    ctl(&s, CONTROL_ARM, s.token, 3000);
+    wheel_cmd(&s, 2, 4000, 1);
+    fixture.moving_node = 2; /* 静置检查：地址 2 报 1 RPM */
+    fixture.moving_rpm = 1;
+    for (i = 4000; i < 95000; i += 250)
+        pump(&g, &s, &fixture, i);
+    CHECK(fixture.speeds >= 4 && !g.can_failed && !g.latched);
+    ctl(&s, CONTROL_DISARM, 0, i);
+    for (; i < 700000; i += 250) {
+        pump(&g, &s, &fixture, i);
+        wheel_group_service(&g, &s, i);
+    }
+    /* 复查通过后 service 自动重建轮组：锁存清掉、没有故障码，才可能再次发车。 */
+    CHECK(!g.latched && g.configured && !g.stop_failed && s.faults == 0);
+    CHECK(s.state == SAFE_DISARMED);
+}
+
 int main(void) {
     run_limits();
     run_bus_off();
     run_clear_after_stop();
+    run_rpm_tolerance();
     run_fragment_diag();
     run_not_stationary(0, 0);
     run_not_stationary(0, 1);
