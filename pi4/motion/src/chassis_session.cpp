@@ -81,6 +81,18 @@ int run(const char* device, Trial& t, const char* log_path) {
         return 2;
     }
     log.setMinIntervalUs(0, 0, 0, 0, 0);
+    if (log.enabled()) {
+        // 路线回执：把本次要跑的段数写进日志，事后不用靠命令行回忆发了几段。
+        std::string route = "legs=" + std::to_string(t.legs.size());
+        char leg[96];
+        for (size_t i = 0; i < t.legs.size(); ++i) {
+            const auto& l = t.legs[i];
+            std::snprintf(leg, sizeof leg, ";%zu=%.0f/%.0f/%.0f", i+1,
+                          l.x*1000., l.y*1000., l.yaw/radians_per_degree);
+            route += leg;
+        }
+        log.event(motion::evlogNowUs(), "pi:chassis", "ROUTE_BEGIN", route);
+    }
     motion::SerialNodeV2 link(cmd, status, imu, device, log_path ? &log : nullptr, &enc, nullptr, nullptr, true);
     using motion::odom_v2::StillStart;
     StillStart startup;
