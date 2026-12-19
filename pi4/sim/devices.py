@@ -49,7 +49,7 @@ def replay_decision(folder):
 
 
 def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_only=False,
-                field_config=None):
+                field_config=None, refine_still=False):
     binary = PI/"motion/build/sim_replay_v2"
     pose = center(G.start_pose(zone)) if zone else (0., 0., 0.)
     command = [binary, *map(str, pose), str(tolerance)]
@@ -60,6 +60,8 @@ def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_onl
     command.append(G.pod_option(pod_yaw_mm))
     if field_config is not None:
         command.append(f"--field-config={field_config}")
+        if refine_still:
+            command.append("--refine-still")
     with (folder/"wire.bin").open("rb") as data:
         result = subprocess.run(command, stdin=data, stdout=subprocess.PIPE, check=True)
     data = json.loads(result.stdout)
@@ -189,7 +191,7 @@ def replay(args, monitor):
             field_config = FIELD_CONFIG.with_name(name)
             report["field_calibration"] = name
         report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace, linear_only,
-                                     field_config)
+                                     field_config, meta.get("refine_still") is True)
         report["odom"]["axes_feedback"] = "linear" if linear_only else "all"
         if trace:
             audit = PoseAudit(trace)

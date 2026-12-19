@@ -176,6 +176,7 @@ void SerialNodeV2::handleTextByte(uint8_t b) {
 void SerialNodeV2::handleStatusFrame() {
     StatusMsg s{};
     unpackStatus(parser_.lastPayload, s);
+    if (pair_before_hello_) chassis_samples.status(s);
     state_ = s.state;
     axes_enabled_ = axes_ && s.state == STATE_ARMED && s.token && s.token == token_ &&
                     !s.faults && (s.capabilities & CAP_AXES);

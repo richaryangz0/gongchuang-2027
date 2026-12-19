@@ -294,14 +294,15 @@ class ChassisTests(unittest.TestCase):
         self.assertFalse(blocked["passed"], blocked)
         self.assertTrue(blocked["stop_verified"], blocked)
         self.assertFalse(blocked["pi"]["reached"])
-        self.assertIn("超时", blocked["reason"])
+        self.assertIn("车体没有移动", blocked["reason"])
+        self.assertLess(blocked["pi"]["active_seconds"], 4.5)
         trace = blocked["trace"]
         self.assertGreater(trace["matched"], 0)
         self.assertEqual(trace["unmatched"], 0)
-        self.assertGreater(trace["tail_fl_rr"], .9*trace["tail_commands"])
-        self.assertGreater(trace["tail_forward_mm_s"], 30.)
-        self.assertGreater(trace["tail_right_mm_s"], 30.)
-        self.assertLess(trace["tail_pi_mm"], 1.)
+        # 原先会一直给出近 45° 的两轮指令，直到整段超时。
+        self.assertLess(trace["tail_fl_rr"], .1*trace["tail_commands"])
+        self.assertGreater(trace["tail_forward_mm_s"] + trace["tail_right_mm_s"], 25.)
+        self.assertLess(trace["last_500ms_peak_mm"], 1.)
 
     def test_motion_main_route(self):
         with tempfile.TemporaryDirectory() as tmp:

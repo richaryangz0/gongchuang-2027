@@ -92,7 +92,7 @@ int motion::runPtyMatch(int argc, char** argv) {
     if (field.enabled) {
         limits.v_max = .20f;
         limits.w_max = .349066f;
-        limits.arrive_th = .005f;  // 场地仿真收紧终态，不改实车转角门限
+        limits.arrive_th = .005f;  // 与场地版原地转向控制死区一致
     }
     motion::NavController nav(limits);
     const auto wheels = [&](BodyVel velocity) {
@@ -137,7 +137,7 @@ int motion::runPtyMatch(int argc, char** argv) {
         for (unsigned i=0; i<batch.size; ++i) {
             const auto& p = batch.data[i];
             en = p.enc;
-            if (!field.sample(odom, en, p.imu)) {
+            if (!field.sample(odom, en, p.imu, p.zero_target)) {
                 error = "静置校零或编码器/IMU 配对失败";
                 break;
             }

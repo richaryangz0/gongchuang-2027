@@ -38,6 +38,19 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(observe(.65, (6.2, 3.)).state, "unknown")
         self.assertEqual(observe(.7, (25., 3.)).state, "unknown")
 
+    def test_block_velocity_independent_of_camera(self):
+        # 采样 20 Hz，mm/s。相机与物块等速时图像静止，物块实际仍在动。
+        for camera_v, block_v, expected in ((70., 70., "moving"), (40., -72., "moving"),
+                                            (50., 0., "still"), (0., 0., "still"),
+                                            (50., 24., "unknown")):
+            tracker = RelativeMotion()
+            for t in (0., .05, .10):
+                frame = CameraPlane(t, camera_v*t, 0., 0.)
+                result = tracker.update(t, 1, ((block_v-camera_v)*t, 0.), frame, t+.01)
+            self.assertEqual(result.state, expected)
+            self.assertAlmostEqual(result.speed, abs(block_v))
+            self.assertAlmostEqual(result.vx, block_v)
+
     def test_exposure_time_and_interlocks(self):
         sent = []
         servo = NearServo(sent.append, 0., 640.)
@@ -78,6 +91,21 @@ class AlignmentTests(unittest.TestCase):
                     self.assertFalse(servo.finishing)
         self.assertTrue(servo.finishing)
         self.assertEqual(sent[-1], "near_end")
+
+    def test_mid_window_wobble_and_gap_prevent_lock(self):
+        for gap in (False, True):
+            servo = NearServo(lambda _: None, 0., 850.)
+            for i in range(141):
+                t = i*.005
+                if gap and 1 < i % 10 < 9:
+                    continue
+                # 每次曝光光轴都回到同一点，帧间移开 1 mm 或缺少采样。
+                servo.pose(t, 1.2+(.001 if not gap and i % 10 == 5 else 0.), 2.105, math.pi/2)
+                if i % 10 == 0:
+                    servo.tick(t+.01, Observation(t, "centering", [], color=1,
+                                                 center_mm=(0., 0.), block_conf=1.))
+            self.assertFalse(servo.finishing)
+            self.assertEqual(servo.align.centered, 0)
 
     def test_missing_pose_no_lock(self):
         sent = []

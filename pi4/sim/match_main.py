@@ -48,6 +48,7 @@ class Match:
         self.world.raw_offset = args.raw_offset_mm
         self.world.raw_phase_s = args.raw_phase_s
         self.locks = []
+        self.arrivals = []
         self.vision = VisionNode(args, obs, cmd, self.send_view)
         self.io = CompetitionIO(args.zone, G.start_pose(args.zone),
                                 G.START_GIMBAL_DEG, nav, cmd, self.observe, args.calibration,
@@ -88,11 +89,17 @@ class Match:
         if event == "depart":
             self.world.depart()
         elif event == "waypoint":
-            self.error_mm = math.dist(map_center(self.sim)[:2], value[:2])*1000
+            actual = map_center(self.sim)
+            self.error_mm = math.dist(actual[:2], value[:2])*1000
+            self.goal_yaw = value[2]
+            self.error_deg = math.degrees(math.remainder(actual[2]-self.goal_yaw, math.tau))
             if self.error_mm > 25:
                 raise RuntimeError(f"估计到位但模型中心偏离 {self.error_mm:.1f} mm")
         elif event == "station":
             self.world.arrive(value, now)
+            self.arrivals.append(dict(station=value, mm=round(self.error_mm, 3),
+                                      yaw_deg=round(self.error_deg, 3),
+                                      within_20mm_3deg=self.error_mm <= 20 and abs(self.error_deg) <= 3))
             self.trace.append(value)
             print("[match] 到位", value, f"{self.error_mm:.1f} mm", flush=True)
         elif event == "near_lock":
@@ -100,7 +107,10 @@ class Match:
             point = grip_xyz(self.sim.snapshot())
             ref = next((self.world.raw_xyz(i, now) for i, block in self.world.raw.items()
                         if block.color == value["current"]), None)
-            value = dict(value, model_mm=round(math.dist(point[:2], ref[:2]), 3) if ref else None)
+            residual = math.dist(point[:2], ref[:2]) if ref else math.inf
+            yaw = math.degrees(math.remainder(map_center(self.sim)[2]-self.goal_yaw, math.tau))
+            value = dict(value, model_mm=round(residual, 3) if ref else None,
+                         yaw_deg=round(yaw, 3), within_3mm_1deg=residual <= 3 and abs(yaw) <= 1)
             self.locks.append(value)
             print("[near]", value, flush=True)
         elif event == "seek":
@@ -195,7 +205,8 @@ class Match:
                           "raw_stop_s": self.world.raw_stop_s,
                           "raw_grips": self.world.raw_grips,
                           "firmware": self.args.firmware, "profile": self.args.profile,
-                          "near_locks": self.locks, "field_1219": self.args.field_1219,
+                          "near_locks": self.locks, "station_errors": self.arrivals,
+                          "field_1219": self.args.field_1219,
                           "pod_yaw_mm": self.args.pod_yaw_mm, "camera": self.vision.stats(),
                           "display": self.result, "stacks": {
                               ring: [b.color for b in stack]
@@ -308,7 +319,9 @@ def main():
         args.gyro_bias, args.gyro_noise = GYRO_BIAS, GYRO_NOISE
     if not 0 < args.axis_rate <= 10 or not 100 <= args.rear_focal <= 5000:
         ap.error("检查机构倍率和焦距")
-    cv2.setNumThreads(1)
+    # 720p 地胶仿射投影与双摄 MJPEG 都在 100 ms 对中有效期内完成。
+    # 限制并行度，为串口时钟和决策进程留出余量。
+    cv2.setNumThreads(2)
     if args.backend != "sim":
         from devices import run_input
         return run_input(args)
@@ -343,6 +356,7 @@ def main():
             metadata["pod_yaw_mm"] = args.pod_yaw_mm
             if args.field_1219:
                 metadata["field_calibration"] = FIELD_CONFIG.name
+                metadata["refine_still"] = True
             args.recorder = Recorder(args.record_dir, metadata)
             stack.callback(args.recorder.close)
         decision, obs, cmd = launch_decision(stack, args.zone, G.start_pose(args.zone), args.record_dir)
@@ -371,6 +385,7 @@ def main():
         nav_cmd.append(G.pod_option(args.pod_yaw_mm))
         if args.field_1219:
             nav_cmd.append(f"--field-config={FIELD_CONFIG}")
+            nav_cmd.append("--refine-still")
         if args.record_dir:
             nav_cmd.append(f"--pty-log={args.record_dir/'motion.evlog'}")
         nav = stack.enter_context(child(

@@ -32,16 +32,37 @@ class NearServo:
             raise RuntimeError("原料伺服位姿时序异常")
         self.poses.append((stamp, x, y, theta))
 
+    @staticmethod
+    def optical_axis(stamp, x, y, theta):
+        yaw = math.remainder(math.pi/2-theta, math.tau)
+        return CameraPlane(stamp, -1000*x-RAW[1]*math.sin(yaw),
+                           1000*y+RAW[1]*math.cos(yaw), yaw)
+
     def camera(self, stamp):
         # 地图 +x 朝左、+y 朝前，theta 顺时针。转为装配系右、前、逆时针。
         for a, b in zip(self.poses, list(self.poses)[1:]):
             if a[0] <= stamp <= b[0] and b[0]-a[0] <= .020:
                 k = (stamp-a[0])/(b[0]-a[0])
                 x, y, theta = (u+k*(v-u) for u, v in zip(a[1:], b[1:]))
-                yaw = math.remainder(math.pi/2-theta, math.tau)
-                return CameraPlane(stamp, -1000*x-RAW[1]*math.sin(yaw),
-                                   1000*y+RAW[1]*math.cos(yaw), yaw)
+                return self.optical_axis(stamp, x, y, theta)
         return None
+
+    def stopped_at(self, t, camera):
+        if camera is None or (self.last_drive is not None and t-self.last_drive < .10):
+            return False
+        # 检查整个 100 ms 窗口，防止端点相同但中途晃动或有采样空洞。
+        last = t-.10
+        before = self.camera(last)
+        if before is None or math.hypot(camera.x_mm-before.x_mm, camera.y_mm-before.y_mm) > .3:
+            return False
+        for pose in self.poses:
+            if not last < pose[0] < t:
+                continue
+            p = self.optical_axis(*pose)
+            if pose[0]-last > .020 or math.hypot(camera.x_mm-p.x_mm, camera.y_mm-p.y_mm) > .3:
+                return False
+            last = pose[0]
+        return t-last <= .020
 
     def tick(self, now, obs):
         if now-self.start >= 14.:
@@ -71,11 +92,7 @@ class NearServo:
             if self.first_mm is None:
                 self.first_mm = self.last_mm
         # 曝光前 100 ms 内光轴仍在移动时，不能把路过画面中心当成停车。
-        before = self.camera(t-.10) if camera is not None else None
-        if (before is None or math.hypot(camera.x_mm-before.x_mm, camera.y_mm-before.y_mm) > .3
-                or self.last_drive is not None and t-self.last_drive < .10):
-            self.align.centered = 0
-        error = self.align.update(motion, obs.color, point, t)
+        error = self.align.update(motion, obs.color, point, t, stopped=self.stopped_at(t, camera))
         if self.align.conflict:
             self.send("near_stop")
             raise RuntimeError("对中期间原料盘旋向矛盾")

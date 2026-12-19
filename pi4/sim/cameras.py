@@ -64,6 +64,7 @@ class SyntheticCapture:
         self.role = role
         self.focal = focal
         self.snap = None
+        self._static_key = self._static_image = None
         if role == "top":
             # 固定于世界坐标的哑光地胶。低对比度无彩纹理，不引入新的导航地标。
             rng = np.random.default_rng(1005)
@@ -192,8 +193,16 @@ class SyntheticCapture:
         if self.snap is None:
             return False, None
         self.eye, self.axes = project_pose(self.snap, self.role)
-        self.image = np.empty((HEIGHT, WIDTH, 3), np.uint8)
-        self.floor()
+        # 每台相机只缓存一幅静态背景。外参或场地一变即重新投影，禁止复用
+        # 物块、指尖和画面标注。静止时也逐帧渲染转盘物块并重新编码。
+        key = (self.eye.tobytes(), self.axes.tobytes(), self.focal,
+               tuple(self.snap.get("raw_offset_mm", (0., 0.))))
+        if key != self._static_key:
+            self.image = np.empty((HEIGHT, WIDTH, 3), np.uint8)
+            self.floor()
+            self._static_image = self.image
+            self._static_key = key
+        self.image = self._static_image.copy()
         if self.role == "rear":
             self.board()
         else:

@@ -40,7 +40,7 @@ class NearAlignment:
         self.turn_colors = set()
         self.adjacent = False
 
-    def update(self, motion, color, center_mm, stamp):
+    def update(self, motion, color, center_mm, stamp, *, stopped=True):
         """返回本拍允许送给伺服外环的中心偏差，None 要求零速。每次重新对准新建实例。"""
         if self.locked or self.conflict:
             return None
@@ -73,7 +73,7 @@ class NearAlignment:
         self.turn_colors.clear()
         self.last_still = stamp
         self.wait_for_change = None
-        self.centered = self.centered+1 if max(map(abs, center_mm)) <= 2. else 0
+        self.centered = self.centered+1 if stopped and max(map(abs, center_mm)) <= 2. else 0
         self.locked = self.centered >= 3
         return None if self.locked else center_mm
 

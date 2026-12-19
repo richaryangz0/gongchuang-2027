@@ -61,6 +61,19 @@ class MatchTests(unittest.TestCase):
         for n in range(5):
             self.assertIsNone(self.vision.read("qr", "raw", 1.+n/10.).measure)
 
+    def test_static_background_never_freezes_blocks(self):
+        self.pose(0., jaw_deg=OPEN, **above(RAW))
+        before = self.top.read()[1]
+        floor = self.top._static_image
+        self.top.snap["blocks"] = []
+        empty = self.top.read()[1]
+        self.assertIs(self.top._static_image, floor)
+        self.assertGreater(cv2.absdiff(before, empty).mean(), 1.)
+        self.top.snap["raw_offset_mm"] = (20., 0.)
+        self.top.read()
+        self.assertIsNot(self.top._static_image, floor)
+        self.assertLessEqual(floor.nbytes, 1280*720*3)
+
     def test_cameras_move_independently_after_qr(self):
         def live(tray, jaw):
             self.pose(tray_deg=tray, jaw_deg=jaw, **above(RAW))

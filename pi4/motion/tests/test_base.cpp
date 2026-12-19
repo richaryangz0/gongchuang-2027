@@ -18,6 +18,7 @@
 #include <motion/odom_v2.h>
 #include <motion/chassis_odom.h>
 #include <motion/chassis_samples.h>
+#include "../sim/odom_options.h"
 
 // ---- 极简测试框架 ----
 static int g_checks = 0;
@@ -444,6 +445,49 @@ TEST(v2_sim_odom_sample_time_wrap_and_axes) {
     CHECK_NEAR(o.theta, 1.65806279, 1e-7);
     m.ts_us = e.ts_us = 402500;
     CHECK(!o.update(e, m)); // 300ms 空洞不外推
+}
+
+TEST(field_still_bias_gates) {
+    motion::ZeroTarget target;
+    motion::StatusMsg st{};
+    st.token = 9;
+    st.capabilities = motion::CAP_IMU;
+    st.state = motion::STATE_ARMED;
+    CHECK(!target.encoder(0xfffffff0));
+    target.status(st);
+    CHECK(target.encoder(5000));
+    CHECK(!target.encoder(50000));
+    st.wheel[3] = 1;
+    target.status(st);
+    CHECK(!target.encoder(55000));
+    st.wheel[3] = 0;
+    st.faults = 4;
+    target.status(st);
+    CHECK(!target.encoder(60000));
+
+    // 先用一秒静止样本建立锚点，再分别注入非零目标、计数变化、IMU 异常等。
+    for (int mode=0; mode<=6; ++mode) {
+        sim_v2::FieldCalibration f;
+        f.enabled = f.refine = true;
+        f.ready = false;
+        motion::odom_v2::Odom o;
+        motion::EncoderMsg e{};
+        motion::ImuMsg m{};
+        m.accel[2] = motion::ACCEL_LSB_PER_G;
+        bool ok = true;
+        for (int i=0; i<=401; ++i) {
+            e.ts_us += mode==3 && i==300 ? 25000 : 5000;
+            m.ts_us = e.ts_us;
+            if (i>200) m.gyro[2] = mode==4 ? 4 : 1;
+            if (i==300 && mode==2) ++e.tot[0];
+            if (i==300 && mode==5) m.accel[0] = 1200;
+            if (i==300 && mode==6) m.gyro[0] = 100;
+            ok &= f.sample(o, e, m, mode != 1);
+        }
+        CHECK(ok && f.ready);
+        CHECK(f.bias.accepted == (mode ? 0u : 201u));
+        CHECK_NEAR(o.gyro_bias_dps, mode ? 0. : 201./401./motion::GYRO_LSB_PER_DEGPS, 1e-10);
+    }
 }
 
 TEST(chassis_samples_do_not_overwrite_gyro_history) {

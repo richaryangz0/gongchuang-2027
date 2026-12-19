@@ -47,6 +47,7 @@ def audit(path):
     matched = sum(seq in sent and sent[seq][1] == target for seq, target in echoes)
     t, x, y = poses[-1]
     start, x0, y0 = next(p for p in poses if p[0] >= t-2_000_000)
+    last_half = [(u, v) for ts, u, v in poses if ts >= t-500_000]
     # FL/FR/RL/RR 的安装极性为 + - + -，映射到车体系前/右。
     wheels = [(a, -b, c, -d) for ts, (a, b, c, d) in sent.values() if start <= ts <= t]
     diagonal = sum(min(abs(a), abs(d)) > 300 and max(abs(b), abs(c)) < 50
@@ -55,6 +56,7 @@ def audit(path):
     return dict(completed=len(legs), reached=bool(int(end["reached"])),
                 stopped=bool(int(end["stopped"])), matched=matched, unmatched=len(echoes)-matched,
                 tail_s=(t-start)/1e6, tail_pi_mm=round(1000*math.hypot(x-x0, y-y0), 3),
+                last_500ms_peak_mm=round(1000*max(math.hypot(x-u, y-v) for u,v in last_half), 3),
                 tail_commands=len(wheels), tail_fl_rr=diagonal,
                 tail_forward_mm_s=round(k*sum(a+b+c+d for a, b, c, d in wheels), 2),
                 tail_right_mm_s=round(k*sum(a-b-c+d for a, b, c, d in wheels), 2))

@@ -202,6 +202,18 @@ class RuntimeTests(unittest.TestCase):
             monitor = devices.Monitor(self.args, stack)
             return dict(**devices.replay(self.args, monitor), **monitor.report())
 
+    def test_chapters_distinguish_batches_and_failed_lift(self):
+        with closing(Recorder(self.path, {"backend": "sim"})) as log:
+            stages = ["高位移车对中", "高位对中 1.2 mm", "夹爪闭合", "抬升校验", "高位对中 8.0 mm"]
+            for n, stage in enumerate(stages):
+                scene = dict(stage=stage, pick=dict(failure="抬升判空" if n == 3 else None))
+                log.pair(float(n), "", "raw", b"a", b"b", scene=scene)
+            log.complete = True
+        index = PairIndex(self.path)
+        self.assertEqual(index.chapters["高位对中"], 0)
+        self.assertEqual(index.chapters["二批对中"], 4)
+        self.assertEqual(index.chapters["抬升判空"], 1)
+
     def test_no_motion_before_stow_feedback(self):
         s = Firmware407(boot_id=41)
         with closing(PtyLink()) as link, subprocess.Popen(

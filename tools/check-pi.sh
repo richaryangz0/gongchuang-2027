@@ -7,7 +7,7 @@ cmake -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$SRC/build" --parallel 2
 ctest --test-dir "$SRC/build" --output-on-failure
 python3 -m unittest discover -s "$ROOT/pi4/tests" -v
-python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools"
+python3 -m compileall -q "$ROOT/pi4/tools" "$SRC/tools" "$SRC"/*.py
 
 # v2 链路使用临时 PTY 和本机 UDP。关节正解测试用 NumPy，3D 网格与 Open3D 留在开发机。
 python3 "$ROOT/pi4/sim/tests/test_f407sim.py"
