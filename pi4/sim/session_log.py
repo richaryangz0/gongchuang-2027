@@ -176,6 +176,7 @@ class PairIndex:
         size = self.path.stat().st_size
         with self.path.open("rb") as f:
             prev = last_pose = None
+            was_centering = False
             while header := pair_header(f, prev):
                 stamp, meta_len, a, b = header
                 self.stamps.append(stamp)
@@ -184,12 +185,17 @@ class PairIndex:
                 scene = json.loads(f.read(meta_len)).get("scene", {})
                 stage, pose = scene.get("stage"), scene.get("pose")
                 index = len(self.stamps)-1
-                if stage and stage.startswith(("高位移车对中", "高位对中")):
-                    self.chapters.setdefault("高位对中", index)
+                centering = bool(stage and stage.startswith(("高位移车对中", "高位对中")))
+                if centering and not was_centering:
+                    key = "二批对中" if "高位对中" in self.chapters else "高位对中"
+                    self.chapters.setdefault(key, index)
+                was_centering = centering
                 if stage in ("远程读码", "夹爪闭合", "后盘换位", "抬升校验", "追踪下一位"):
                     self.chapters.setdefault(stage, index)
                 if scene.get("pick", {}).get("failure"):
                     self.chapters.setdefault("首次失败", self.at(max(0., stamp-self.stamps[0]-1.5)))
+                    if scene["pick"]["failure"] == "抬升判空":
+                        self.chapters.setdefault("抬升判空", self.at(max(0., stamp-self.stamps[0]-1.5)))
                 if (pose and last_pose and math.dist(pose[:2], last_pose[:2]) < 1. and
                         abs(math.remainder(pose[2]-last_pose[2], 360.)) > 15.*(stamp-prev)):
                     self.chapters.setdefault("原地转向", index-1)

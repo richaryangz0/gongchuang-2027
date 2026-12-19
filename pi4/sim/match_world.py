@@ -75,6 +75,16 @@ MARKERS = [((x, y), (225., 225.)) for x in (-425., 425.) for y in (-425., 425.)]
 MARKERS += [(G.FIELD_STORAGE_CENTER, (75., 290.)), (G.FIELD_ROUGH_CENTER, (290., 75.))]
 
 
+def raw_offset(value):
+    try:
+        xy = tuple(map(float, value.replace("，", ",").split(",")))
+        if len(xy) == 2 and math.hypot(*xy) <= 60.:
+            return xy
+    except ValueError:
+        pass
+    raise ValueError("原料盘偏移填右,前，合计不超过 60 mm")
+
+
 def validate_scene(task, order):
     """赛题场景与决策解析相互独立。order 是每批三个槽的取料序号。"""
     if not re.fullmatch(r"[1-6]{3}\+[1-3]{3}\+[1-6]{3}\+[1-3]{3}", task):
@@ -149,7 +159,7 @@ class World:
 
     def raw_xyz(self, slot, now):
         # 匀速阶段 8 s/圈，停留时间仅供场地使用，不能传给抓取控制器。
-        elapsed = 0. if self.raw_since is None else max(0., now - self.raw_since)
+        elapsed = self.raw_phase_s if self.raw_since is None else max(0., now - self.raw_since)
         count, phase = divmod(elapsed, self.raw_stop_s + 8./3.)
         steps = count + max(0., phase - self.raw_stop_s) * 3./8.
         x, y = rotate(0., -100., 120.*(self.direction*steps - slot))

@@ -10,7 +10,7 @@ import sys
 import time
 
 import geometry as G
-from field_profile import field_plant
+from field_profile import FIELD_CONFIG, field_plant
 from f407sim import STATE_DISARMED, TYPE_IMU
 from sim_main import NAV_BIN, map_center
 from transport import PtyLink
@@ -37,7 +37,7 @@ def run(dropout=False, log=None):
     with closing(PtyLink()) as link, child(
             [NAV_BIN.with_name("motion_main"), "--match-pty", str(link.master),
              "--stream-axes", ".275,2.125,0", "0", "braking", G.pod_option(G.POD_YAW_MM),
-             f"--field-config={SIM/'field_1219.cfg'}"] + ([f"--pty-log={log}"] if log else []),
+             f"--field-config={FIELD_CONFIG}"] + ([f"--pty-log={log}"] if log else []),
             pass_fds=(link.master,),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as nav:
         def send(line):

@@ -270,6 +270,24 @@ class ChassisTests(unittest.TestCase):
                 print(mode, value, fault, result, "SW", sim.pose, "F1", sim.speed_writes)
                 return directions, sim.pose
 
+    def test_observed_diagonal_demand_is_not_arrival(self):
+        from route_check import run
+        with tempfile.TemporaryDirectory() as tmp:
+            control = run("nudge", Path(tmp)/"nudge.evlog")
+            blocked = run("blocked", Path(tmp)/"blocked.evlog")
+        self.assertTrue(control["passed"], control)
+        self.assertFalse(blocked["passed"], blocked)
+        self.assertTrue(blocked["stop_verified"], blocked)
+        self.assertFalse(blocked["pi"]["reached"])
+        self.assertIn("超时", blocked["reason"])
+        trace = blocked["trace"]
+        self.assertGreater(trace["matched"], 0)
+        self.assertEqual(trace["unmatched"], 0)
+        self.assertGreater(trace["tail_fl_rr"], .9*trace["tail_commands"])
+        self.assertGreater(trace["tail_forward_mm_s"], 30.)
+        self.assertGreater(trace["tail_right_mm_s"], 30.)
+        self.assertLess(trace["tail_pi_mm"], 1.)
+
     def test_motion_main_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

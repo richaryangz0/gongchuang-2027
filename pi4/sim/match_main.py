@@ -18,7 +18,7 @@ import time
 import cv2
 import geometry as G
 from f407sim import STATE_DISARMED
-from match_world import World, validate_scene, grip_xyz
+from match_world import World, validate_scene, grip_xyz, raw_offset
 from match_clock import MatchClock, LIMIT_S
 from cameras import REAR_FOCAL, TOP_FOCAL
 from sim_main import NAV_BIN, make_sim, map_center
@@ -32,7 +32,7 @@ from arm_config import load_arm_config
 from course import center
 from match_vision import VisionNode
 from firmware import Firmware407
-from field_profile import field_plant, GYRO_BIAS, GYRO_NOISE
+from field_profile import FIELD_CONFIG, field_plant, GYRO_BIAS, GYRO_NOISE
 from session_log import Recorder
 from mechanism import AXES
 
@@ -238,16 +238,6 @@ def pod_calibration(value):
         raise argparse.ArgumentTypeError("OPS9 标定请写为前向,右向两个数，单位 mm/rad") from exc
 
 
-def raw_offset(value):
-    try:
-        xy = tuple(map(float, value.split(",")))
-        if len(xy) == 2 and math.hypot(*xy) <= 60.:
-            return xy
-    except ValueError:
-        pass
-    raise argparse.ArgumentTypeError("原料盘偏移为右,前，合计不超过 60 mm")
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--zone", choices=(1, 2), default=1, type=int)
@@ -351,6 +341,8 @@ def main():
             metadata["arm_config"] = asdict(args.calibration)
             metadata["estimate_servos"] = args.estimate_servos
             metadata["pod_yaw_mm"] = args.pod_yaw_mm
+            if args.field_1219:
+                metadata["field_calibration"] = FIELD_CONFIG.name
             args.recorder = Recorder(args.record_dir, metadata)
             stack.callback(args.recorder.close)
         decision, obs, cmd = launch_decision(stack, args.zone, G.start_pose(args.zone), args.record_dir)
@@ -378,7 +370,7 @@ def main():
             nav_cmd.append("braking")
         nav_cmd.append(G.pod_option(args.pod_yaw_mm))
         if args.field_1219:
-            nav_cmd.append(f"--field-config={PI/'sim/field_1219.cfg'}")
+            nav_cmd.append(f"--field-config={FIELD_CONFIG}")
         if args.record_dir:
             nav_cmd.append(f"--pty-log={args.record_dir/'motion.evlog'}")
         nav = stack.enter_context(child(

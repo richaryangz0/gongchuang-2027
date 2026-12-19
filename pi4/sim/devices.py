@@ -49,7 +49,7 @@ def replay_decision(folder):
 
 
 def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_only=False,
-                field_1219=False):
+                field_config=None):
     binary = PI/"motion/build/sim_replay_v2"
     pose = center(G.start_pose(zone)) if zone else (0., 0., 0.)
     command = [binary, *map(str, pose), str(tolerance)]
@@ -58,8 +58,8 @@ def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_onl
     if linear_only:
         command.append("--linear-only")
     command.append(G.pod_option(pod_yaw_mm))
-    if field_1219:
-        command.append(f"--field-config={PI/'sim/field_1219.cfg'}")
+    if field_config is not None:
+        command.append(f"--field-config={field_config}")
     with (folder/"wire.bin").open("rb") as data:
         result = subprocess.run(command, stdin=data, stdout=subprocess.PIPE, check=True)
     data = json.loads(result.stdout)
@@ -179,8 +179,17 @@ def replay(args, monitor):
         arms = args.pod_yaw_mm if args.pod_yaw_mm is not None else meta.get("pod_yaw_mm", (0., 0.))
         trace = [] if meta.get("backend") == "sim" and meta.get("zone") else None
         linear_only = meta.get("estimate_servos") is True
+        field_config = None
+        if meta.get("field_1219") is True:
+            from field_profile import FIELD_CONFIG
+            # 首版场地录像没有配置标记，必须用当时的换算比例。
+            name = meta.get("field_calibration", "field_1219.cfg")
+            if name not in ("field_1219.cfg", FIELD_CONFIG.name):
+                raise ValueError("未知场地录像标定版本")
+            field_config = FIELD_CONFIG.with_name(name)
+            report["field_calibration"] = name
         report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace, linear_only,
-                                     meta.get("field_1219") is True)
+                                     field_config)
         report["odom"]["axes_feedback"] = "linear" if linear_only else "all"
         if trace:
             audit = PoseAudit(trace)
