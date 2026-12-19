@@ -78,7 +78,7 @@ class VisionNode(WorkcellFeedback):
                       and stamp >= self.next_detection and self.detecting is None)
             if detect:
                 self.detecting = worker.submit(self.detect, top, rear, tag, site, stamp)
-                # 原料只停 4 s。定位与夹持前测量用每个可用新帧，仍最多一个检测在途。
+                # 停盘时间有限。定位与夹持前测量用每个可用新帧，仍最多一个检测在途。
                 urgent = site == "raw" and tag.partition(":")[0] in ("near", "block", "baseline")
                 self.next_detection = stamp + (0. if urgent else .075)
             if self.recorder:

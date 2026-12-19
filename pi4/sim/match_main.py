@@ -42,7 +42,8 @@ class Match:
         self.sim = sim
         self.pty = pty
         self.viewer = viewer
-        self.world = World(sim, args.fail_first_pick, args.clockwise, args.task_code, args.raw_order)
+        self.world = World(sim, args.fail_first_pick, args.clockwise, args.task_code, args.raw_order,
+                           args.raw_stop_s)
         self.vision = VisionNode(args, obs, cmd, self.send_view)
         self.io = CompetitionIO(args.zone, G.start_pose(args.zone),
                                 G.START_GIMBAL_DEG, nav, cmd, self.observe, args.calibration,
@@ -87,10 +88,12 @@ class Match:
             print("[match] 到位", value, f"{self.error_mm:.1f} mm", flush=True)
         elif event == "seek":
             color, position, direction = value
-            self.pick_log.append(dict(color=color, predicted=position, direction=direction))
+            self.pick_log.append(dict(color=color, predicted=position, direction=direction,
+                                      start_s=round(now-self.start, 3)))
         elif event == "pick_result":
             ok, position, searches = value
-            self.pick_log[-1].update(ok=ok, actual=position, searches=searches)
+            self.pick_log[-1].update(ok=ok, actual=position, searches=searches,
+                                     end_s=round(now-self.start, 3))
             if not ok:
                 self.pick_log[-1]["failure"] = self.arm.failure
             print("[pick]", self.pick_log[-1], flush=True)
@@ -169,6 +172,8 @@ class Match:
         if self.clock.last[0] > LIMIT_S:
             print(f"[match] 已超出初赛时限 {timing['overrun_s']} s，流程跑通，比赛超时", flush=True)
         print(json.dumps({"zone": self.args.zone, "stations": self.trace, "timing": timing,
+                          "raw_stop_s": self.world.raw_stop_s,
+                          "raw_grips": self.world.raw_grips,
                           "firmware": self.args.firmware, "profile": self.args.profile,
                           "pod_yaw_mm": self.args.pod_yaw_mm, "camera": self.vision.stats(),
                           "display": self.result, "stacks": {
@@ -221,6 +226,7 @@ def main():
     ap.add_argument("--nav-bin", default=NAV_BIN, type=Path)
     ap.add_argument("--fail-first-pick", action="store_true")
     ap.add_argument("--clockwise", action="store_true")
+    ap.add_argument("--raw-stop-s", type=float, default=4., help="仅模拟场地每转 120° 的停留秒数")
     ap.add_argument("--capture-dir", type=Path)
     ap.add_argument("--axis-rate", type=float, default=1.)
     ap.add_argument("--arm-config", type=Path, help="Pi 机械臂标定 JSON，开赛时读取")
@@ -252,6 +258,8 @@ def main():
     ap.add_argument("--pod-yaw-mm", type=pod_calibration, metavar="FWD,RIGHT",
                     help="只改里程计的偏航补偿量 (mm/rad)，不改变虚拟测量轮")
     args = parse_config(ap)
+    if not math.isfinite(args.raw_stop_s) or args.raw_stop_s <= 0:
+        ap.error("检查原料盘停留时间")
     if args.watch_viewer:
         # WSL 向同一 Windows 日志转发两条流时可能交错，子进程共用一条管道。
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -294,7 +302,7 @@ def main():
         if args.record_dir:
             options = ("backend", "zone", "seed", "firmware", "profile", "axis_rate", "slip", "gyro_bias",
                        "gyro_noise", "camera_drop", "link_delay_ms", "stall_axis", "top_focal",
-                       "rear_focal", "clockwise", "fail_first_pick", "task_code", "raw_order",
+                       "rear_focal", "clockwise", "fail_first_pick", "task_code", "raw_order", "raw_stop_s",
                        "imu_offset_us", "pair_us")
             metadata = {k: getattr(args, k) for k in options}
             metadata["sensor_pod_yaw_mm"] = G.POD_YAW_MM
