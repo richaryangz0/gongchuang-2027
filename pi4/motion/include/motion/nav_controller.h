@@ -102,6 +102,14 @@ inline float translationYaw(const NavLimits& lim, float previous, double error,
     return std::clamp(target, previous - step, previous + step);
 }
 
+// 航向保持平移，前视只用于沿 x 正向长直行。
+inline BodyVel fixedHeadingStep(const NavLimits& lim, BodyVel prev, double dx, double dy,
+                                double heading, double yaw_error, double dt, bool long_forward) {
+    auto v = translationStep(lim, prev, long_forward ? forwardLookahead(lim, dx) : dx, dy, heading, dt);
+    v.w = translationYaw(lim, prev.w, yaw_error, std::hypot(dx, dy), dt);
+    return v;
+}
+
 // 世界系位姿（激光点口径）
 struct NavPose {
     float x = 0, y = 0, theta = 0;

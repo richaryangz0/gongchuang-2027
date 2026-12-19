@@ -7,6 +7,8 @@
 
 int main(int argc, char** argv) {
     motion::odom_v2::Odom odom;
+    sim_v2::FieldCalibration field;
+    if (!field.read(argc, argv, odom)) return 2;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
     const bool linear_only = argc > 5 && std::strcmp(argv[argc-1], "--linear-only") == 0;
     if (linear_only) --argc;
@@ -70,9 +72,9 @@ int main(int argc, char** argv) {
             else have_enc = false;
             continue;
         }
-        if (!odom.update(enc, imu)) {
+        if (!field.sample(odom, enc, imu)) {
             ++bad;
-        } else if (trace) {
+        } else if (trace && field.ready) {
             std::printf("%s[%u,%.9f,%.9f,%.9f]", odom.pairs == 1 ? "" : ",",
                         enc.ts_us, odom.x, odom.y, odom.theta);
         }

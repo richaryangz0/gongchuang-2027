@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from raw_alignment_bench import run, sweep, ZERO, PickMachine
 from relative_motion import CameraPlane, Motion, RelativeMotion, normalize_plate
 from raw_alignment import NearAlignment, reach_margin
+from near_servo import NearServo
+from workcell import Observation
 
 
 class AlignmentTests(unittest.TestCase):
@@ -35,6 +37,58 @@ class AlignmentTests(unittest.TestCase):
             self.assertEqual(row.state, "unknown")
         self.assertEqual(observe(.65, (6.2, 3.)).state, "unknown")
         self.assertEqual(observe(.7, (25., 3.)).state, "unknown")
+
+    def test_exposure_time_and_interlocks(self):
+        sent = []
+        servo = NearServo(sent.append, 0., 640.)
+
+        def frame(t, x, confidence=1., age=.01):
+            obs = Observation(t, "centering", [], color=1, center_mm=(x, 0.), block_conf=confidence)
+            servo.tick(t+age, obs)
+
+        for i in range(81):
+            t = i*.005
+            servo.pose(t, 1.2-.02*t, 2.105, math.pi/2)
+            if i in (10, 20, 30):
+                frame(t-.0025, 15.-20.*(t-.0025))
+        self.assertTrue(sent[-1].startswith("grasp "))
+        self.assertAlmostEqual(servo.camera(.25).x_mm, -1195.)
+        frame(.25, 20.)
+        self.assertEqual(sent[-1], "near_stop")
+        frame(.30, 0., .49)
+        frame(.35, 0., age=.101)
+        self.assertFalse(servo.finishing)
+        self.assertEqual(servo.requests, 1)
+        with self.assertRaises(RuntimeError):
+            servo.tick(14., None)
+        with self.assertRaises(RuntimeError):
+            servo.report(14.)
+
+    def test_passing_through_center_must_stop_first(self):
+        sent = []
+        servo = NearServo(sent.append, 0., 850.)
+        for i in range(161):
+            t = i*.005
+            # 两者同速 8 mm/s，低于盘动判据，图像始终在中心。
+            servo.pose(t, 1.2-.008*min(t, .45), 2.105, math.pi/2)
+            if i % 10 == 0:
+                servo.tick(t+.01, Observation(t, "centering", [], color=1,
+                                             center_mm=(0., 0.), block_conf=1.))
+                if t < .55:
+                    self.assertFalse(servo.finishing)
+        self.assertTrue(servo.finishing)
+        self.assertEqual(sent[-1], "near_end")
+
+    def test_missing_pose_no_lock(self):
+        sent = []
+        servo = NearServo(sent.append, 0., 640.)
+        for i in range(8):
+            t = .1*i
+            servo.pose(t, 1.2, 2.105, math.pi/2)
+            servo.tick(t+.01, Observation(t, "centering", [], color=1, center_mm=(0., 0.), block_conf=1.))
+        self.assertFalse(servo.finishing)
+        self.assertTrue(all(line == "near_stop" for line in sent[1:]))
+        self.assertEqual(servo.unknown, 8)
 
     def test_no_chase_or_guess_across_occlusion(self):
         a = NearAlignment()

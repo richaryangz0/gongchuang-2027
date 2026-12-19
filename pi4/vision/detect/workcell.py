@@ -105,6 +105,7 @@ class WorkcellVision:
         self.top, self.rear = top, rear
         self.focal = focal
         self.preview = preview
+        self.half_centering = True
         self.voter = QrVoter()
         self.tracker = TurntableTracker(window_s=.55, min_frames=3, jump_px=105., free_sign=-1)
         self.last_mode = ""
@@ -182,7 +183,14 @@ class WorkcellVision:
         if mode in ("verify", "baseline"):
             distance = 53.
         meta = self.calibration(frame, distance)
-        blocks = detect_blocks(frame, meta)
+        if mode == "centering" and self.half_centering and frame.shape[:2] == (720, 1280):
+            # 只在高位使用半分辨率，像素中心 (u,v) 在原图为 (2u+0.5,2v+0.5)。
+            sub = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+            meta["H"] = meta["H"] @ np.array([[2., 0., .5], [0., 2., .5], [0., 0., 1.]])
+            blocks = [b._replace(u=2*b.u+.5, v=2*b.v+.5, r_px=2*b.r_px)
+                      for b in detect_blocks(sub, meta)]
+        else:
+            blocks = detect_blocks(frame, meta)
         candidates = [b for b in blocks if not color or b.cid == int(color)]
         t = result.stamp
         if mode in ("baseline", "verify"):
@@ -223,6 +231,8 @@ class WorkcellVision:
         result.center_mm = (b.cx_mm, b.cy_mm)
         result.block_conf = b.conf
         cv2.circle(frame, (round(b.u), round(b.v)), round(b.r_px), (15, 222, 38), 3)
+        if mode == "centering":
+            return  # 车在动，交给采样时刻的相机位姿消去自运动
         if mode == "baseline":
             self.grip_color = b.cid
             return

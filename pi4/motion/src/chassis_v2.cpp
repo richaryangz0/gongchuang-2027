@@ -197,21 +197,14 @@ int run(const char* device, Trial& t, const char* log_path) {
                 const float max_change = float(lim.acc_ang * dt);
                 velocity.w += std::clamp(yaw_rate - velocity.w, -max_change, max_change);
             } else {
-                const float w = original > 0.
-                    ? motion::translationYaw(lim, velocity.w, angle, distance, dt) : yaw_rate;
-                const double ahead = long_forward ? motion::forwardLookahead(lim, dx) : dx;
-                velocity = motion::translationStep(lim, velocity, ahead, dy, o.theta, dt);
-                velocity.w = w;
+                velocity = motion::fixedHeadingStep(lim, velocity, dx, dy, o.theta, angle, dt, long_forward);
+                if (!original) velocity.w = yaw_rate;
             }
             if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th ||
                 velocity.vx != 0 || velocity.vy != 0 || velocity.w != 0)
                 settled = now;
             reached = now-settled >= 200ms;
-            target = motion::wheelCmd(velocity);
-            int peak = wheel_limit;
-            for (int speed : target.wheel) peak = std::max(peak, std::abs(speed));
-            for (int i = 0; i < 4; ++i)
-                target.wheel[i] = int16_t(t.sign[i] * target.wheel[i] * wheel_limit / peak);
+            target = motion::installedWheels(velocity, t.sign, wheel_limit);
         }
         if (log.enabled()) {
             const auto now_us = motion::evlogNowUs();

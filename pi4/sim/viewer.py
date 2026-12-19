@@ -135,6 +135,9 @@ class Scene:
             self.blocks.clear()
         if "blocks" in snap:
             self.update_blocks(snap["blocks"])
+            raw_pose = np.eye(4)
+            raw_pose[:2, 3] = snap.get("raw_offset_mm", (0., 0.))
+            self.scene.set_geometry_transform("raw", raw_pose)
         if trace and not self.pod_view:
             self.draw_track(snap["pose"])
         self.widget.force_redraw()
@@ -437,7 +440,7 @@ class Inspector:
             if jumps:
                 buttons(jumps)
             attempts = [(label, lambda key=key: self.jump(key))
-                        for label, key in (("验抓", "抬升校验"), ("追盘", "追踪下一位"),
+                        for label, key in (("对中", "高位对中"), ("验抓", "抬升校验"), ("追盘", "追踪下一位"),
                                            ("首次失败", "首次失败")) if key in self.record.chapters]
             if attempts:
                 buttons(attempts)
@@ -668,7 +671,7 @@ class Inspector:
     def jump(self, key):
         self.seek(self.record.chapters[key])
         self.model.view({"原地转向": "pods", "夹爪闭合": "tool", "抬升校验": "tool",
-                         "首次失败": "tool"}.get(key, "robot"))
+                         "首次失败": "tool", "高位对中": "tool"}.get(key, "robot"))
 
     def toggle_play(self):
         if not self.playing and self.index == len(self.record.stamps)-1:
@@ -751,6 +754,10 @@ class Inspector:
             self.command.append("--fail-first-pick")
         if self.args.estimate_servos:
             self.command.append("--estimate-servos")
+        if self.args.field_1219:
+            self.command.append("--field-1219")
+        self.command += ["--raw-offset-mm="+self.args.raw_offset_mm,
+                         "--raw-phase-s", str(self.args.raw_phase_s)]
         self.unlocked(False)
         turn = "顺时针" if self.turn_box.selected_index else "逆时针"
         self.hint.text = f"录制中   {turn}   机构 {self.args.speed:g}x"
@@ -984,6 +991,9 @@ def main():
     mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
     ap.add_argument("--clockwise", action="store_true", help="原料盘顺时针")
     ap.add_argument("--estimate-servos", action="store_true", help="仅两直线轴回传有效位置")
+    ap.add_argument("--field-1219", action="store_true", help="场地档，实测轮序、噪声及前向少读")
+    ap.add_argument("--raw-offset-mm", default="0,0", help="偏移原料盘，右,前")
+    ap.add_argument("--raw-phase-s", type=float, default=0., help="第一次到站时盘面已运行秒数")
     ap.add_argument("--fail-first-pick", action="store_true", help="模拟首次空抓")
     ap.add_argument("--autostart", action="store_true", help="跳过赛前设置")
     ap.add_argument("--task-code", default=G.TASK, help="整场任务码")

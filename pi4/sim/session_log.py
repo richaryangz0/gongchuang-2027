@@ -15,7 +15,9 @@ class Recorder:
     def __init__(self, folder, meta):
         self.path = Path(folder)
         self.path.mkdir(parents=True, exist_ok=False)
-        (self.path/"session.json").write_text(json.dumps(dict(meta, version=2)), encoding="utf-8")
+        (self.path/"session.json").write_text(
+            json.dumps(dict(meta, version=2, centering_observations=True, half_centering=True)),
+            encoding="utf-8")
         self.queue = Queue(maxsize=256)
         self.complete = False
         self.error = None
@@ -84,16 +86,20 @@ class Recorder:
             json.dumps(dict(complete=self.complete, sizes=sizes)), encoding="utf-8")
 
 
-LOG_FILES = ("vision.jsonl", "cameras.bin", "wire.bin", "arrival.bin", "params.json", "decision.jsonl")
+LOG_FILES = ("vision.jsonl", "cameras.bin", "wire.bin", "arrival.bin", "params.json",
+             "decision.jsonl", "motion.evlog")
 
 
-def observation_line(result):
+def observation_line(result, centering=True):
     # 比对视觉线上发出的文本和供工位动作使用的测量。坐标只保留到微米，避免浮点尾差。
     value = result.measure
     if isinstance(value, tuple):
         value = [round(float(v), 3) for v in value]
     elif isinstance(value, float):
         value = round(float(value), 3)
+    if centering and result.mode == "centering":
+        point = None if result.center_mm is None else [round(float(x), 3) for x in result.center_mm]
+        value = [int(result.color), point, round(float(result.block_conf), 4)]
     return (json.dumps([result.stamp, result.mode, result.lines, value]) + "\n").encode()
 
 
@@ -178,6 +184,8 @@ class PairIndex:
                 scene = json.loads(f.read(meta_len)).get("scene", {})
                 stage, pose = scene.get("stage"), scene.get("pose")
                 index = len(self.stamps)-1
+                if stage and stage.startswith(("高位移车对中", "高位对中")):
+                    self.chapters.setdefault("高位对中", index)
                 if stage in ("远程读码", "夹爪闭合", "后盘换位", "抬升校验", "追踪下一位"):
                     self.chapters.setdefault(stage, index)
                 if scene.get("pick", {}).get("failure"):

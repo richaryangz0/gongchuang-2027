@@ -41,15 +41,8 @@ extern "C" bool gc_servo_wheels(const char* line, double mm_per_px, int16_t* out
     motion::GraspObs err{};
     if (!motion::parseGraspLine(line, err) || !std::isfinite(mm_per_px) || mm_per_px <= 0.)
         return false;
-    // 仅适用固定近点俯视。du,dv 是目标减实测，图像右/下，
-    // servoDrive 输入转换到前/左，wheelCmd 接收前/右。
-    std::swap(err.du_px, err.dv_px);
-    motion::ServoDriveConfig cfg;
-    cfg.mm_per_px = mm_per_px;
-    auto drive = motion::servoDrive(err, cfg);
-    const float norm = std::hypot(drive.vx, drive.vy);
-    const float scale = cfg.v_max_mps / std::max(norm, cfg.v_max_mps);
-    auto cmd = motion::wheelCmd({drive.vx * scale, -drive.vy * scale, 0.f});
+    const auto drive = motion::nearServo(err, mm_per_px);
+    const auto cmd = motion::wheelCmd(drive);
     std::copy_n(cmd.wheel, 4, out);
-    return drive.active;
+    return drive.vx || drive.vy;
 }

@@ -61,6 +61,8 @@ public:
     void endSession() { ending_ = true; }
     // 实车底盘在主线程收到足量且新鲜的编码器/IMU 配对前不发 HELLO。
     void chassisSensorsReady() { chassis_ready_ = true; }
+    // 仅在线程启动前选择。PTY 整场同样逐拍配对，保留实车底盘拒绝逻辑。
+    void pairBeforeHello() { pair_before_hello_ = true; }
     ChassisSamples chassis_samples;
 
     // 会话状态快照（主线程查询）
@@ -91,6 +93,7 @@ private:
     Mailbox<DisplayMsg>* mb_display_;
     AxesChannel* axes_;
     bool chassis_;
+    bool pair_before_hello_ = false;
     std::atomic<bool> chassis_ready_{false};
     uint32_t boot_id_ = 0;
     uint32_t axes_seq_ = 0;

@@ -122,11 +122,12 @@ class SyntheticCapture:
                                     INK, max(1, round(scale*G.RING_STROKE)), cv2.LINE_AA)
                 cv2.putText(self.image, str(index), (center[0]-round(8*scale), center[1]+round(10*scale)),
                             cv2.FONT_HERSHEY_SIMPLEX, scale, INK, max(1, round(2*scale)), cv2.LINE_AA)
-        surface = circle((*G.RAW_CENTER, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
+        raw = tuple(a+b for a, b in zip(G.RAW_CENTER, self.snap.get("raw_offset_mm", (0., 0.))))
+        surface = circle((*raw, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
         if self.role == "rear":
             for r, low, high, color in [(90., 0., 80., (95, 90, 86)),
                                        (G.RAW_RADIUS, 80., G.RAW_HEIGHT, (195, 195, 195))]:
-                base = circle((*G.RAW_CENTER, G.GROUND_Z+low), r)
+                base = circle((*raw, G.GROUND_Z+low), r)
                 self.side(base, base + (0., 0., high-low), color)
         self.polygon(surface, WHITE)
 

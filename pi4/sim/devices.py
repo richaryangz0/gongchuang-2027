@@ -48,7 +48,8 @@ def replay_decision(folder):
     return dict(ticks=ticks, commands=actions, final=engine.state.value)
 
 
-def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_only=False):
+def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_only=False,
+                field_1219=False):
     binary = PI/"motion/build/sim_replay_v2"
     pose = center(G.start_pose(zone)) if zone else (0., 0., 0.)
     command = [binary, *map(str, pose), str(tolerance)]
@@ -57,6 +58,8 @@ def replay_wire(folder, zone, tolerance, pod_yaw_mm, trajectory=None, linear_onl
     if linear_only:
         command.append("--linear-only")
     command.append(G.pod_option(pod_yaw_mm))
+    if field_1219:
+        command.append(f"--field-config={PI/'sim/field_1219.cfg'}")
     with (folder/"wire.bin").open("rb") as data:
         result = subprocess.run(command, stdin=data, stdout=subprocess.PIPE, check=True)
     data = json.loads(result.stdout)
@@ -158,6 +161,7 @@ def replay(args, monitor):
         raise ValueError("回放只接受本地 --source，不接外设或写入记录")
     meta = json.loads((folder/"session.json").read_text(encoding="utf-8"))
     version = meta.get("version")
+    monitor.vision.half_centering = meta.get("half_centering") is True
     if version not in (1, 2):
         raise ValueError("未知录像格式")
     report = {}
@@ -175,7 +179,8 @@ def replay(args, monitor):
         arms = args.pod_yaw_mm if args.pod_yaw_mm is not None else meta.get("pod_yaw_mm", (0., 0.))
         trace = [] if meta.get("backend") == "sim" and meta.get("zone") else None
         linear_only = meta.get("estimate_servos") is True
-        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace, linear_only)
+        report["odom"] = replay_wire(folder, meta.get("zone"), tolerance, arms, trace, linear_only,
+                                     meta.get("field_1219") is True)
         report["odom"]["axes_feedback"] = "linear" if linear_only else "all"
         if trace:
             audit = PoseAudit(trace)
@@ -201,7 +206,7 @@ def replay(args, monitor):
             result = monitor.process(stamp, info, top, rear)
             if expected and result:
                 checked += 1
-                if expected.readline() != observation_line(result):
+                if expected.readline() != observation_line(result, meta.get("centering_observations", False)):
                     raise RuntimeError(f"视觉第 {checked} 帧分歧，{stamp:.6f} s，模式 {result.mode}")
         if expected and expected.read(1):
             raise ValueError("视觉记录多于已处理的图像")

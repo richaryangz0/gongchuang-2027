@@ -123,7 +123,11 @@ set_tests_properties(base m1 audit_regressions evlog servo obs_node motion_cmd m
 # ================================================================
 
 # v2 仿真专用，入口为 pi4/sim/sim_main.py --demo
-add_executable(sim_nav_v2 sim/nav_v2.cpp)
+add_library(pty_match STATIC sim/nav_v2.cpp)
+target_link_libraries(pty_match PUBLIC motion_core)
+target_compile_options(pty_match PRIVATE -Wall -Wextra)
+target_link_libraries(motion_main PRIVATE pty_match)
+add_executable(sim_nav_v2 sim/pty_main.cpp)
 add_library(sim_raw_servo SHARED sim/raw_servo.cpp src/kinematics.cpp src/protocol.cpp)
 target_include_directories(sim_raw_servo PRIVATE include)
 target_compile_options(sim_raw_servo PRIVATE -Wall -Wextra)
@@ -150,7 +154,8 @@ add_executable(sim_replay_v2 sim/replay_v2.cpp)
 target_link_libraries(sim_replay_v2 PRIVATE motion_core)
 target_compile_options(sim_replay_v2 PRIVATE -Wall -Wextra)
 add_dependencies(sim_nav_v2 sim_replay_v2)
-target_link_libraries(sim_nav_v2 PRIVATE motion_core)
+target_link_libraries(sim_nav_v2 PRIVATE pty_match)
+add_dependencies(sim_nav_v2 motion_main)
 target_compile_options(sim_nav_v2 PRIVATE -Wall -Wextra)
 
 # sim_f407：假 F407 模拟器（PTY 串口，配合 bench_main 或真链路测试）

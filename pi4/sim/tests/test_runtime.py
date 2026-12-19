@@ -289,6 +289,22 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(s.axis_id, 0)
                     self.assertEqual(s.state, STATE_DISARMED)
 
+    def test_match_pty_stale_camera_then_imu_dropout(self):
+        from field_check import run
+        result = run(dropout=True, log=self.path)
+        lines = self.path.read_text().splitlines()
+        self.assertTrue(any(",SESSION_ARMED,token=" in line for line in lines))
+        sent = {row[3]: row[5:] for row in (line.split(",") for line in lines)
+                if row[0] == "C" and any(map(int, row[5:]))}
+        self.assertTrue(any(row[0] == "F" and sent.get(row[3]) == row[7:]
+                            for row in (line.split(",") for line in lines)))
+        self.assertIn("disarmed=1", lines[-1])
+        # 100/300 ms 判据后，给线程调度、虚拟串口与状态轮询留出观测余量。
+        self.assertLess(result["image_to_zero_ms"], 180., result)
+        self.assertLess(result["dropout_to_zero_ms"], 400., result)
+        self.assertTrue(result["disarmed"])
+        self.assertEqual(result["arrived"], 0)
+
     def test_pose_audit_wrap_gap_and_peak(self):
         audit = devices.PoseAudit([(2**32-2500, 1.1, 1.2, np.pi/2),
                                    (2500, 1.3, 1.2, np.pi/2),
@@ -408,7 +424,7 @@ class RuntimeTests(unittest.TestCase):
             return dict(sim.snapshot(), station="moving", blocks=[])
 
         def submit(fn, *values):
-            self.assertEqual(fn, vision.capture)
+            self.assertIn(fn, (vision.capture, vision.capture_rear))
             result = Future()
             result.set_result(fn(*values))
             return result

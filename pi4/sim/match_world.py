@@ -106,6 +106,8 @@ class World:
         self.placed_xyz = {}
         self.held = None
         self.raw_since = None
+        self.raw_offset = (0., 0.)
+        self.raw_phase_s = 0.
         self.fail_first = fail_first
         self.direction = -1 if clockwise else 1
         self.failed_attempts = 0
@@ -143,7 +145,7 @@ class World:
     def arrive(self, station, now):
         self.station = station
         if station == "raw" and self.raw_since is None:
-            self.raw_since = now
+            self.raw_since = now - self.raw_phase_s
 
     def raw_xyz(self, slot, now):
         # 匀速阶段 8 s/圈，停留时间仅供场地使用，不能传给抓取控制器。
@@ -151,7 +153,8 @@ class World:
         count, phase = divmod(elapsed, self.raw_stop_s + 8./3.)
         steps = count + max(0., phase - self.raw_stop_s) * 3./8.
         x, y = rotate(0., -100., 120.*(self.direction*steps - slot))
-        return (G.RAW_CENTER[0]+x, G.RAW_CENTER[1]+y, G.GROUND_Z+G.RAW_HEIGHT)
+        return (G.RAW_CENTER[0]+self.raw_offset[0]+x, G.RAW_CENTER[1]+self.raw_offset[1]+y,
+                G.GROUND_Z+G.RAW_HEIGHT)
 
     def clearance(self, pose):
         if self.last_pose == pose:
