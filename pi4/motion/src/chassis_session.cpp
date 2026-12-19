@@ -94,7 +94,8 @@ int run(const char* device, Trial& t, const char* log_path) {
     std::chrono::duration<double> trial_timeout{};
     double origin_x = 0., origin_y = 0., heading = 0.;
     size_t leg_index = 0;
-    double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0.;
+    double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0., last_progress_y = 0.;
+    int axis_lock = 0;   // 末段分轴收尾的轴锁（Issue #98），每段开始清零
     motion::BodyVel velocity{};
     uint32_t ss = 0, token = 0, boot = 0;
     const auto start = Clock::now();
@@ -114,6 +115,8 @@ int run(const char* device, Trial& t, const char* log_path) {
         trial_timeout = std::chrono::duration<double>(std::max(6., nominal+4.));
         settled = last_progress = leg_started = now;
         last_progress_x = (o.x-origin_x)*std::cos(heading)+(o.y-origin_y)*std::sin(heading);
+        last_progress_y = -(o.x-origin_x)*std::sin(heading)+(o.y-origin_y)*std::cos(heading);
+        axis_lock = 0;
         velocity = {};
         if (log.enabled())
             log.event(motion::evlogNowUs(), "pi:chassis", "LEG_BEGIN",
@@ -223,8 +226,20 @@ int run(const char* device, Trial& t, const char* log_path) {
                     error = "长直行没有持续向前进展";
                     break;
                 }
+            }
+            // 末段停滞快失败：平移有速度给定、车体估计却几乎不动时 1 s 就报错，
+            // 不必拖到整段超时（Issue #98 的实车末段 24 s 空转）。
+            if (!spin && now-leg_started >= 1s && now-last_progress >= 1s) {
+                const double speed = std::hypot(double(velocity.vx), double(velocity.vy));
+                if (speed > .015 && std::hypot(x-last_progress_x, y-last_progress_y) < .001) {
+                    error = "平移给出速度但车体没有移动，请复核接地与四轮出力";
+                    break;
+                }
+            }
+            if (now-last_progress >= 1s) {
                 last_progress = now;
                 last_progress_x = x;
+                last_progress_y = y;
             }
             const float yaw_rate = std::abs(angle) > lim.arrive_th
                 ? std::clamp(float(lim.kp_th*angle), -lim.w_max, lim.w_max) : 0.f;
@@ -235,8 +250,13 @@ int run(const char* device, Trial& t, const char* log_path) {
             } else {
                 const float w = original > 0.
                     ? motion::translationYaw(lim, velocity.w, angle, distance, dt) : yaw_rate;
-                const double ahead = long_forward ? motion::forwardLookahead(lim, dx) : dx;
-                velocity = motion::translationStep(lim, velocity, ahead, dy, o.theta-heading, dt);
+                // 末段分轴收尾：剩余十几毫米且两轴都超 2 mm 时只给一个轴，
+                // 避开近 45° 对角指令（实车对角只剩两只轮出力，会停滞）。
+                const auto split = motion::endgameAxisSplit(dx, dy, axis_lock);
+                axis_lock = split.lock;
+                const double ahead = long_forward ? motion::forwardLookahead(lim, split.dx) : split.dx;
+                velocity = motion::translationStep(lim, velocity, ahead, split.dy,
+                                                   o.theta-heading, dt);
                 velocity.w = w;
             }
             if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th ||

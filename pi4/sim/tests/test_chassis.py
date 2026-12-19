@@ -170,6 +170,9 @@ class ChassisTests(unittest.TestCase):
                              drop_disable_ack=1 if fault == "disable" else 0,
                              moving_at_verify=4 if fault == "moving" else 0)
         sim.imu_offset_us = 1200
+        if fault == "stall":
+            # Issue #98：开始运动 1 s 后接地停滞，轮子照转、车体不动。
+            sim.stall_after_motion_s = 1.0
         # 仿真装配独立于 Pi 标定文件。两轮通道互换，右向和陀螺原始轴为负。
         sim.forward_channel = 1
         sim.pod_mm_per_count = (.0452261, -.0464231)
@@ -233,6 +236,9 @@ class ChassisTests(unittest.TestCase):
                 if batch_ms:
                     self.assertGreater(result["pairs"], 150*result["active_seconds"])
                 self.assertEqual(result["max_skew_us"], 1200)
+                if fault == "stall":
+                    self.assertIn("车体没有移动", err.decode())
+                    self.assertLess(result["active_seconds"], 8.)
                 if route == ("--zero",):
                     self.assertEqual(directions, [0]*4)
                 else:
@@ -293,6 +299,16 @@ class ChassisTests(unittest.TestCase):
             rows = drop.read_text()
             self.assertNotIn(",LEG_END,", rows)
             self.assertIn("reached=0;stopped=1", rows)
+
+    def test_motion_main_stall_fails_fast(self):
+        # Issue #98：给了平移速度但车体不走时，1 s 内报错撤销，
+        # 不能像实车末段那样空转到整段超时（24 s）。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"stall.evlog"
+            _, pose = self.trial("--forward-mm", 300, fault="stall", trace=trace,
+                                 route=("--forward-mm", "300"))
+            self.assertLess(math.hypot(pose[0], pose[1]), .12)
+            self.assertNotIn(",LEG_END,", trace.read_text())
 
     def test_driving(self):
         directions, pose = self.trial("--forward-mm", 50)

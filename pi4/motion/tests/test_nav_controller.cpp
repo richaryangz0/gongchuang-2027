@@ -70,6 +70,28 @@ int main() {
         }
     }
 
+    // ---- 末段分轴收尾（Issue #98）：近 45° 剩余量只给一个轴 ----
+    {
+        auto far = endgameAxisSplit(.20, .20, 0);
+        check(far.dx == .20 && far.dy == .20 && far.lock == 0, "远距离不分轴");
+
+        auto diagonal = endgameAxisSplit(-.0092, .0097, 0);
+        check(diagonal.lock == 2 && diagonal.dx == 0. && diagonal.dy == .0097,
+              "45° 末段只给较大轴");
+
+        auto held = endgameAxisSplit(.0096, .0090, 2);
+        check(held.lock == 2 && held.dx == 0. && held.dy == .0090,
+              "锁定后不因平局来回切换");
+
+        auto single = endgameAxisSplit(.0130, .0010, 0);
+        check(single.dx == .0130 && single.dy == .0010 && single.lock == 0,
+              "接近单轴时不拆分");
+
+        auto both = endgameAxisSplit(.0010, .0010, 0);
+        check(both.dx == .0010 && both.dy == .0010 && both.lock == 0,
+              "两轴都进到位圈不拆分");
+    }
+
     // ---- 1. 直线目标收敛 E2E：(0,0,0) → (0.4, 0, 0) ----
     {
         NavController c;
