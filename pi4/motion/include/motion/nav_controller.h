@@ -85,12 +85,21 @@ inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, do
 // 只剩两只对角轮出力，近 45° 平移会停滞。这里把较小轴压到较大轴的 1/4：5:4 的残差
 // 变成约 14°，既避开 45°，也不会像"把另一轴置 0"那样造出小于到位圈的纯单轴子目标。
 inline void endgameAxisBias(double& dx, double& dy) {
-    if (std::hypot(dx, dy) > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
+    const double len = std::hypot(dx, dy);
+    if (len > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
+    double bx = dx, by = dy;
     const double limit = .25 * std::max(std::abs(dx), std::abs(dy));
     if (std::abs(dx) > std::abs(dy))
-        dy = std::copysign(std::min(std::abs(dy), limit), dy);
+        by = std::copysign(std::min(std::abs(dy), limit), by);
     else
-        dx = std::copysign(std::min(std::abs(dx), limit), dx);
+        bx = std::copysign(std::min(std::abs(dx), limit), bx);
+    // 只改方向，不改长度：压轴会把矢长压到到位圈以内，translationStep 便当作
+    // 已到位输出零速，车停在 5~6 mm 不动（100/100 斜行在仿真里复现）。
+    const double biased = std::hypot(bx, by);
+    if (biased > 0) {
+        dx = bx * len / biased;
+        dy = by * len / biased;
+    }
 }
 
 // 长直行用约 1 s 巡航距离作前视点，近终点恢复实际距离。

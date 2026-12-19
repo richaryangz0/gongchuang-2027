@@ -302,6 +302,18 @@ class ChassisTests(unittest.TestCase):
             vx = [float(row.split("vx_cmd=")[1].split(";")[0])
                   for row in speed_log.read_text().splitlines() if "vx_cmd=" in row]
             self.assertGreater(max(vx), .10)
+            # 斜行：一段里同时给 x 和 y（--also-right-mm 修饰上一段）。
+            diag_log = root/"diag.evlog"
+            _, diag = self.trial("--forward-mm", 100, trace=diag_log,
+                                 route=("--forward-mm", "100", "--also-right-mm", "100"))
+            self.assertAlmostEqual(diag[0], .100, delta=.010)   # 右向
+            self.assertAlmostEqual(diag[1], .100, delta=.010)   # 前向
+            # 微步：5 mm 下限放开后，10 mm 段要能动且停在 4–12 mm（到位圈 5 mm）。
+            micro_log = root/"micro.evlog"
+            _, micro = self.trial("--forward-mm", 10, trace=micro_log,
+                                  route=("--forward-mm", "10",))
+            self.assertGreater(micro[1], .004)
+            self.assertLess(micro[1], .012)
             rows = log.read_text()
             self.assertEqual(rows.count(",SESSION_ARMED,"), 1)
             self.assertEqual(rows.count(",LEG_END,"), 3)

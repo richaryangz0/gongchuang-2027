@@ -64,7 +64,10 @@ bool parseLeg(const std::string& action, const char* arg, Leg& t) {
         return std::abs(value) >= 5 && std::abs(value) <= 360;
     }
     t.fast_forward = action == "--fast-forward-mm";
-    if (std::abs(value) < 20 || value < (t.fast_forward ? 20 : -100)) return false;
+    // 平移段下限 5 mm：视觉伺服的微步（5/10/20 mm）要在同一入口验，
+    // 快档不做微步，保持 20 mm 下限。
+    const double floor_mm = t.fast_forward ? 20. : 5.;
+    if (std::abs(value) < floor_mm || value < (t.fast_forward ? 20 : -100)) return false;
     if (value > (t.fast_forward || action == "--forward-mm" ? 2400 : 100)) return false;
     if (t.fast_forward || action == "--forward-mm") t.x = value * .001;
     else if (action == "--right-mm") t.y = value * .001;
@@ -147,7 +150,9 @@ int run(const char* device, Trial& t, const char* log_path) {
         // 转角与平移分开到位门限（Issue #96）：平移沿用 1.43°，原地转收到 0.29°，
         // 否则控制器在"自认为还差 1.43°"时就判 settled，系统性少转。
         lim.arrive_th = spin ? .005f : .025f;
-        const double nominal = std::max(leg.x/lim.v_max, std::abs(leg.yaw)/lim.w_max);
+        // 平移段按斜边长度估时（斜行时 x、y 都有分量，只看 x 会把预算算少一半）。
+        const double nominal = std::max(std::hypot(leg.x, leg.y)/lim.v_max,
+                                        std::abs(leg.yaw)/lim.w_max);
         trial_timeout = std::chrono::duration<double>(std::max(6., nominal+4.));
         settled = last_progress = leg_started = now;
         last_progress_x = (o.x-origin_x)*std::cos(heading)+(o.y-origin_y)*std::sin(heading);
@@ -407,12 +412,12 @@ int motion::runChassisRoute(int argc, char** argv) {
         std::filesystem::exists(argv[3], log_error) || log_error) {
         std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG [--clear-fault] "
                              "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE "
-                             "[--speed-mmps VALUE] ...)\n");
+                             "[--speed-mmps VALUE] [--also-right-mm VALUE] ...)\n");
         return 2;
     }
     if (zero) trial.legs.emplace_back().zero = true;
     else for (int i = 4; i < argc; i += 2) {
-        // --speed-mmps 修饰上一段（20–500 mm/s），本身不新开一段。
+        // 两个修饰项都作用在上一段，本身不新开一段。
         if (std::string(argv[i]) == "--speed-mmps") {
             double mmps;
             char extra;
@@ -423,6 +428,22 @@ int motion::runChassisRoute(int argc, char** argv) {
                 return 2;
             }
             trial.legs.back().speed_mps = float(mmps * .001);
+            continue;
+        }
+        // 斜行：给上一段补一个横向分量，与已有的纵向分量合成一条斜线。
+        // 只允许作用在纯纵向平移段（x 非零、y 与角度为 0），避免把转角改坏。
+        if (std::string(argv[i]) == "--also-right-mm") {
+            double mm;
+            char extra;
+            if (trial.legs.empty()) return 2;
+            auto& last = trial.legs.back();
+            if (last.yaw != 0. || last.y != 0. || !last.x ||
+                std::sscanf(argv[i+1], "%lf%c", &mm, &extra) != 1 || !std::isfinite(mm) ||
+                std::abs(mm) < 5 || std::abs(mm) > 100) {
+                std::fprintf(stderr, "无效的 --also-right-mm：须跟在纵向平移段后，5–100 mm\n");
+                return 2;
+            }
+            last.y = mm * .001;
             continue;
         }
         // 连续路线首轮沿用低速档，所有段在打开设备前校验。

@@ -77,9 +77,11 @@ int main() {
         check(dx == .20 && dy == .20, "远距离不限比");
 
         dx = -.0092; dy = .0097;
+        const double len0 = std::hypot(dx, dy);
         endgameAxisBias(dx, dy);
-        check(dy == .0097 && std::abs(std::abs(dx) - .002425) < 1e-9,
-              "45° 末段把较小轴压到 1/4");
+        // 只改方向不改长度：压轴若把矢长压进到位圈，translationStep 会当已到位输出零速。
+        check(std::abs(std::hypot(dx, dy) - len0) < 1e-12, "限比保持矢量长度");
+        check(std::abs(std::abs(dy / dx) - 4.) < 1e-9, "45° 末段压成 1:4");
 
         dx = .0130; dy = .0010;
         endgameAxisBias(dx, dy);
