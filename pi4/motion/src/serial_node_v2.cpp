@@ -125,8 +125,7 @@ void SerialNodeV2::sendSessionCmdTick() {
     const size_t len = buildFrame(TYPE_SESSION_CMD, uint16_t(st_.tx_session & 0xFFFF),
                                   payload, sizeof(payload), frame);
     if (writeAll(frame, len)) {
-        // PTY 整场按线上序号记录实际写出的会话帧。实车 chassis_v2 保持按控制周期记账。
-        if (pair_before_hello_ && evlog_)
+        if ((chassis_ || pair_before_hello_) && evlog_)
             evlog_->cmd(evlogNowUs(), "pi:link", uint16_t(st_.tx_session), sc.mode, sc.wheel);
         ++st_.tx_session;
     }
