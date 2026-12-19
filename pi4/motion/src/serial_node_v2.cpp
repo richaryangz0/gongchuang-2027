@@ -193,7 +193,8 @@ void SerialNodeV2::handleStatusFrame() {
     }
     const bool chassis_peer = (s.capabilities & CAP_MOTION) && !(s.capabilities & CAP_AXES);
     if (chassis_) {
-        if (!boot_id_ && (s.state != STATE_DISARMED || s.token)) {
+        if (!boot_id_ && (s.state != STATE_DISARMED || s.token) &&
+            !(clear_fault_ && s.state == STATE_FAULT && !s.token)) {
             ending_ = true;
             return;
         }

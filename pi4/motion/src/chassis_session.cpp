@@ -197,9 +197,11 @@ int run(const char* device, Trial& t, const char* log_path) {
             if (now - start > 3s) { error = t.clear_fault ? "清故障或握手超时" : "握手或传感器启动超时"; break; }
             if (!requested) {
                 if (!ss || o.pairs < 30 || now-last_pair > 20ms || now-last_status > 50ms) continue;
-                if (st.state != motion::STATE_DISARMED || st.token || !st.boot_id ||
-                    !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU) ||
-                    (st.capabilities & motion::CAP_AXES)) {
+                const bool wait_clear = t.clear_fault && st.state == motion::STATE_FAULT && !st.token;
+                if (!wait_clear &&
+                    (st.state != motion::STATE_DISARMED || st.token || !st.boot_id ||
+                     !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU) ||
+                     (st.capabilities & motion::CAP_AXES))) {
                     error = "需要空闲的底盘联调固件";
                     break;
                 }
