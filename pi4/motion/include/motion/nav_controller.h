@@ -80,25 +80,16 @@ inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, do
     return {float(prev.vx + gain*dvx), float(prev.vy + gain*dvy), 0};
 }
 
-// 末段分轴收尾（Issue #98）。实车剩余十几毫米、且前后与左右误差接近相等时，
-// 麦轮逆解只剩两只对角轮出力，近 45° 平移会停滞。这里在末段把两轴拆开：
-// 只给误差较大的轴，另一轴置 0，收到 2 mm 以内再放开。
-// lock 用来锁住本次选轴，避免两轴接近平局时每拍来回切换；出窗口即清零。
-struct EndgameSplit {
-    double dx, dy;
-    int lock;   // 0 未锁定，1 锁定 x，2 锁定 y
-};
-
-inline EndgameSplit endgameAxisSplit(double dx, double dy, int lock) {
-    EndgameSplit out{dx, dy, lock};
-    if (std::hypot(dx, dy) > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) {
-        out.lock = 0;
-        return out;
-    }
-    if (!out.lock) out.lock = std::abs(dx) >= std::abs(dy) ? 1 : 2;
-    if (out.lock == 1) out.dy = 0.;
-    else out.dx = 0.;
-    return out;
+// 末段限比（Issue #98）。实车剩余十几毫米、且前后与左右误差接近相等时，麦轮逆解
+// 只剩两只对角轮出力，近 45° 平移会停滞。这里把较小轴压到较大轴的 1/4：5:4 的残差
+// 变成约 14°，既避开 45°，也不会像"把另一轴置 0"那样造出小于到位圈的纯单轴子目标。
+inline void endgameAxisBias(double& dx, double& dy) {
+    if (std::hypot(dx, dy) > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
+    const double limit = .25 * std::max(std::abs(dx), std::abs(dy));
+    if (std::abs(dx) > std::abs(dy))
+        dy = std::copysign(std::min(std::abs(dy), limit), dy);
+    else
+        dx = std::copysign(std::min(std::abs(dx), limit), dx);
 }
 
 // 长直行用约 1 s 巡航距离作前视点，近终点恢复实际距离。

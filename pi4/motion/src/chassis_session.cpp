@@ -122,7 +122,6 @@ int run(const char* device, Trial& t, const char* log_path) {
     double origin_x = 0., origin_y = 0., heading = 0.;
     size_t leg_index = 0;
     double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0., last_progress_y = 0.;
-    int axis_lock = 0;   // 末段分轴收尾的轴锁（Issue #98），每段开始清零
     motion::BodyVel velocity{};
     uint32_t ss = 0, token = 0, boot = 0;
     const auto start = Clock::now();
@@ -143,7 +142,6 @@ int run(const char* device, Trial& t, const char* log_path) {
         settled = last_progress = leg_started = now;
         last_progress_x = (o.x-origin_x)*std::cos(heading)+(o.y-origin_y)*std::sin(heading);
         last_progress_y = -(o.x-origin_x)*std::sin(heading)+(o.y-origin_y)*std::cos(heading);
-        axis_lock = 0;
         velocity = {};
         if (log.enabled())
             log.event(motion::evlogNowUs(), "pi:chassis", "LEG_BEGIN",
@@ -280,17 +278,18 @@ int run(const char* device, Trial& t, const char* log_path) {
             } else {
                 const float w = original > 0.
                     ? motion::translationYaw(lim, velocity.w, angle, distance, dt) : yaw_rate;
-                // 末段分轴收尾：剩余十几毫米且两轴都超 2 mm 时只给一个轴，
+                // 末段限比：剩余十几毫米且两轴接近相等时，把较小轴压到 1/4，
                 // 避开近 45° 对角指令（实车对角只剩两只轮出力，会停滞）。
-                const auto split = motion::endgameAxisSplit(dx, dy, axis_lock);
-                axis_lock = split.lock;
-                const double ahead = long_forward ? motion::forwardLookahead(lim, split.dx) : split.dx;
-                velocity = motion::translationStep(lim, velocity, ahead, split.dy,
+                double aim_x = dx, aim_y = dy;
+                motion::endgameAxisBias(aim_x, aim_y);
+                const double ahead = long_forward ? motion::forwardLookahead(lim, aim_x) : aim_x;
+                velocity = motion::translationStep(lim, velocity, ahead, aim_y,
                                                    o.theta-heading, dt);
                 velocity.w = w;
             }
-            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th ||
-                velocity.vx != 0 || velocity.vy != 0 || velocity.w != 0)
+            // 到站只看位姿误差：末段航向残余会给出远低于起步门槛的角速度指令，
+            // 若要求速度严格为 0 就永远到不了站（Issue #98 实车 6.4 mm 超时）。
+            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th)
                 settled = now;
             leg_reached = now-settled >= 200ms;
             target = motion::wheelCmd(velocity);
