@@ -441,6 +441,8 @@ void SerialNodeV2::step() {
                         ++st_.bad_encoder;
                     }
                 }
+            } else if (parser_.inFrame()) {
+                text_len_ = 0;   // 帧内：payload 里的 0x0A 不能当换行
             } else {
                 handleTextByte(buf[i]);   // 帧外字节：只按文本记录（Issue #94）
             }
