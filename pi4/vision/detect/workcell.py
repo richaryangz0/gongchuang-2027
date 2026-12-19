@@ -43,18 +43,26 @@ class StopEdge:
     def update(self, result):
         t, center = result.stamp, result.center_mm
         key = result.mode, result.color
-        if self.last and t <= self.last[0]:
+        if not math.isfinite(t) or (self.last and t <= self.last[0]):
             return None
-        if (not self.last or self.last[1] != key or not center or not self.last[2]
-                or t - self.last[0] > .18):
+        if (not self.last or self.last[1][0] != result.mode
+                or (not self.last[2] and not center)):
+            # 换视角不能跨帧算速度。取走近点后连续看到空槽也不代表断轨。
+            self.moving = None
+        elif (self.last[1] != key or not center or not self.last[2]
+              or t - self.last[0] > .18):
+            # 同一视角断轨后重新入画，单凭静止画面无法知道剩余停盘时间。
+            self.anchor = None
             self.moving = None
         else:
             dt = t - self.last[0]
             speed = math.dist(center, self.last[2])/dt
             # R100、8 s/圈，标称线速度约 78.5 mm/s。用运动段较早的一帧保守计时。
             if 30. <= speed <= 125.:
+                self.anchor = None
                 self.moving = self.last[0]
             elif speed > 125.:
+                self.anchor = None
                 self.moving = None
             elif (self.moving is not None and speed <= 10. and
                   .14 <= t-self.moving <= .85 and result.measure is not None):

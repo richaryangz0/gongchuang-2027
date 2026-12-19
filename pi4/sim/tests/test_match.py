@@ -210,6 +210,14 @@ class MatchTests(unittest.TestCase):
         self.assertIsNone(sample(.6, 2.))
         self.assertIsNone(sample(.6, 2., stable=True))
         self.assertEqual(sample(.72, 2., stable=True), .5)
+        # 正常切换到抓前复查视角不应丢失本停起点，也不能跨视角计算速度。
+        block = Observation(.8, "block:1", [], (30., 0.), color=1, center_mm=(30., 0.))
+        self.assertEqual(edge.update(block), .5)
+        # 近点已取走，空槽不能阻止同一停顿内复查另一处物料。
+        for t in (4., 4.1):
+            edge.update(Observation(t, "near", [], None))
+        other = Observation(4.3, "block:2", [], (1., 0.), color=2, center_mm=(1., 0.))
+        self.assertEqual(edge.update(other), .5)
 
     def test_short_window_stays_up_and_does_not_allocate_pocket(self):
         arm = Handling(self.axes)
@@ -310,6 +318,54 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(arm.last_stop, 8.7)
         self.assertAlmostEqual(arm.pick_window(26.3, 26.3, 26.1), 30.1)
         self.assertEqual(arm.dwell_s, arm.config.stop_s)
+
+    def test_second_raw_arrival_starts_with_configured_budget(self):
+        arm = Handling(self.axes)
+        # 走真实的两次进站顺序。第一批学习到约 6.92 s 的窗口。
+        list(arm.prepare("raw"))
+        arm.pick_window(.2, .2, 0.)
+        edge = 7. + arm.config.turn_s
+        arm.stop_end = arm.pick_window(edge+.2, edge+.2, edge)
+        self.assertAlmostEqual(arm.dwell_s, 7. - arm.config.drift_s)
+        self.assertIsNotNone(arm.stop_end)
+        list(arm.prepare("rough"))
+        list(arm.prepare("temp"))
+        arm.retry_pose = (1, 2)
+        arm.start(arm.prepare("raw"), 99.)
+        self.assertEqual(arm.batch, 2)
+        self.assertIsNone(arm.retry_pose)
+        self.assertIsNone(arm.pick_window(99.2, 99.2, 98.9))
+        self.assertIsNone(arm.last_stop)
+        self.assertIsNone(arm.stop_end)
+        self.assertIsNone(arm.pick_window(101.5, 101.5, 100.))
+        self.assertEqual(arm.dwell_s, arm.config.stop_s)
+        # 同一批重新观察到相邻停稳沿后仍能学习长停。
+        self.assertIsNotNone(arm.pick_window(101.5+edge, 101.5+edge, 100.+edge))
+
+    def test_reentry_without_prepare_needs_new_stop_evidence(self):
+        for reason in ("lost", "change", "gap", "moving", "jump"):
+            with self.subTest(reason=reason):
+                edge = StopEdge()
+                def sample(t, x, color=1, stable=False):
+                    center = None if x is None else (x, 0.)
+                    return edge.update(Observation(t, "near", [], center if stable else None,
+                                                   color=color, center_mm=center))
+                sample(0., 10.)
+                sample(.1, 2.)
+                self.assertEqual(sample(.2, 2., stable=True), 0.)
+                if reason == "lost":
+                    self.assertIsNone(sample(.25, None, 0))
+                elif reason == "change":
+                    self.assertIsNone(sample(.25, 2., 3))
+                elif reason == "moving":
+                    self.assertIsNone(sample(.25, 6.))
+                elif reason == "jump":
+                    self.assertIsNone(sample(.25, 22.))
+                # 间断后只有静止画面，不能用旧起点放行，也不能重新开窗。
+                again = .5 if reason == "gap" else .30
+                self.assertIsNone(sample(again, 2., stable=True))
+                sample(again+.1, 10.)
+                self.assertAlmostEqual(sample(again+.2, 10., stable=True), again)
 
     def test_field_dwell_independent_of_arm(self):
         for bad in (0., -1., math.inf, math.nan):

@@ -73,6 +73,7 @@ class Handling:
         self.last_stop = None
         self.dwell_s = self.config.stop_s
         self.station = "home"
+        self.raw_since = None
         self.batch = 0
         self.slots = []
         self.rough = []
@@ -146,7 +147,8 @@ class Handling:
     def pick_window(self, now, stamp, anchor):
         """只使用图像测出的停稳起点。过期起点不按预设周期外推。"""
         if (anchor is None or not 0 <= now-stamp < .25 or
-                not math.isfinite(anchor) or anchor > stamp):
+                not math.isfinite(anchor) or anchor > stamp
+                or (self.raw_since is not None and anchor < self.raw_since)):
             return None
         c = self.config
         if self.last_stop is not None and anchor != self.last_stop:
@@ -167,8 +169,11 @@ class Handling:
         self.station = station
         if station == "raw":
             self.batch += 1
+            self.raw_since = self.started
             self.last_stop = None
             self.stop_end = None
+            self.dwell_s = self.config.stop_s
+            self.retry_pose = None
             self.rough.clear()
             if self.batch == 1:
                 yield Step("后相机转向码板", {"tray_deg": LOOK_QR})
