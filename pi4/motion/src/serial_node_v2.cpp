@@ -125,7 +125,7 @@ void SerialNodeV2::sendSessionCmdTick() {
     const size_t len = buildFrame(TYPE_SESSION_CMD, uint16_t(st_.tx_session & 0xFFFF),
                                   payload, sizeof(payload), frame);
     if (writeAll(frame, len)) {
-        if (chassis_ && evlog_)
+        if ((chassis_ || pair_before_hello_) && evlog_)
             evlog_->cmd(evlogNowUs(), "pi:link", uint16_t(st_.tx_session), sc.mode, sc.wheel);
         ++st_.tx_session;
     }
@@ -176,6 +176,7 @@ void SerialNodeV2::handleTextByte(uint8_t b) {
 void SerialNodeV2::handleStatusFrame() {
     StatusMsg s{};
     unpackStatus(parser_.lastPayload, s);
+    if (pair_before_hello_) chassis_samples.status(s);
     state_ = s.state;
     axes_enabled_ = axes_ && s.state == STATE_ARMED && s.token && s.token == token_ &&
                     !s.faults && (s.capabilities & CAP_AXES);
@@ -281,7 +282,7 @@ void SerialNodeV2::handleImuFrame() {
     unpackImu(parser_.lastPayload, m);
     m.seq = parser_.lastSeq;                 // SEQ 在帧头，不在载荷
     ++st_.rx_imu;
-    if (chassis_) chassis_samples.imu(m);
+    if (chassis_ || pair_before_hello_) chassis_samples.imu(m);
     mb_imu_.publish(m);
 }
 
@@ -334,6 +335,7 @@ void SerialNodeV2::step() {
         break;
     case Hs::HELLO:
         if (chassis_ && (!boot_id_ || !chassis_ready_)) break;
+        if (pair_before_hello_ && !chassis_ready_) break;
         if (now >= next_ctrl_) {
             next_ctrl_ = now + CTRL_PERIOD;
             sendControl(CTRL_HELLO, 0);
@@ -435,7 +437,7 @@ void SerialNodeV2::step() {
                     if (unpackEncoder(parser_.lastPayload, parser_.lastLen, m)) {
                         m.seq = parser_.lastSeq;
                         ++st_.rx_encoder;
-                        if (chassis_) chassis_samples.encoder(m);
+                        if (chassis_ || pair_before_hello_) chassis_samples.encoder(m);
                         if (mb_encoder_) mb_encoder_->publish(m);
                     } else {
                         ++st_.bad_encoder;

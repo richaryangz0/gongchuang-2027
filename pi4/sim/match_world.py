@@ -75,6 +75,16 @@ MARKERS = [((x, y), (225., 225.)) for x in (-425., 425.) for y in (-425., 425.)]
 MARKERS += [(G.FIELD_STORAGE_CENTER, (75., 290.)), (G.FIELD_ROUGH_CENTER, (290., 75.))]
 
 
+def raw_offset(value):
+    try:
+        xy = tuple(map(float, value.replace("，", ",").split(",")))
+        if len(xy) == 2 and math.hypot(*xy) <= 60.:
+            return xy
+    except ValueError:
+        pass
+    raise ValueError("原料盘偏移填右,前，合计不超过 60 mm")
+
+
 def validate_scene(task, order):
     """赛题场景与决策解析相互独立。order 是每批三个槽的取料序号。"""
     if not re.fullmatch(r"[1-6]{3}\+[1-3]{3}\+[1-6]{3}\+[1-3]{3}", task):
@@ -88,8 +98,12 @@ def validate_scene(task, order):
 
 
 class World:
-    def __init__(self, sim, fail_first=False, clockwise=False, task=G.TASK, order="123+123"):
+    def __init__(self, sim, fail_first=False, clockwise=False, task=G.TASK, order="123+123",
+                 raw_stop_s=4.):
         validate_scene(task, order)
+        if not math.isfinite(raw_stop_s) or raw_stop_s <= 0:
+            raise ValueError("原料盘停留时间必须为有限正数")
+        self.raw_stop_s = raw_stop_s
         self.task = task
         self.order = order.split("+")
         self.sim = sim
@@ -102,6 +116,8 @@ class World:
         self.placed_xyz = {}
         self.held = None
         self.raw_since = None
+        self.raw_offset = (0., 0.)
+        self.raw_phase_s = 0.
         self.fail_first = fail_first
         self.direction = -1 if clockwise else 1
         self.failed_attempts = 0
@@ -110,6 +126,7 @@ class World:
         self.last_pose = None
         self.min_gap = math.inf
         self.events = []
+        self.raw_grips = []
         self.fingers = FingerGuard()
         self.colors, self.rings = [], []
         groups = task.split("+")
@@ -138,15 +155,16 @@ class World:
     def arrive(self, station, now):
         self.station = station
         if station == "raw" and self.raw_since is None:
-            self.raw_since = now
+            self.raw_since = now - self.raw_phase_s
 
     def raw_xyz(self, slot, now):
-        # 匀速阶段 8 s/圈，每转 120° 停 4 s。场地转盘独立计时。
-        elapsed = 0. if self.raw_since is None else max(0., now - self.raw_since)
-        count, phase = divmod(elapsed, 4. + 8./3.)
-        steps = count + max(0., phase - 4.) * 3./8.
+        # 匀速阶段 8 s/圈，停留时间仅供场地使用，不能传给抓取控制器。
+        elapsed = self.raw_phase_s if self.raw_since is None else max(0., now - self.raw_since)
+        count, phase = divmod(elapsed, self.raw_stop_s + 8./3.)
+        steps = count + max(0., phase - self.raw_stop_s) * 3./8.
         x, y = rotate(0., -100., 120.*(self.direction*steps - slot))
-        return (G.RAW_CENTER[0]+x, G.RAW_CENTER[1]+y, G.GROUND_Z+G.RAW_HEIGHT)
+        return (G.RAW_CENTER[0]+self.raw_offset[0]+x, G.RAW_CENTER[1]+self.raw_offset[1]+y,
+                G.GROUND_Z+G.RAW_HEIGHT)
 
     def clearance(self, pose):
         if self.last_pose == pose:
@@ -182,6 +200,11 @@ class World:
             if origin == "tray":
                 self.check_transfer(snap, grip)
             self.held = getattr(self, origin).pop(slot)
+            if origin == "raw" and self.raw_since is not None:
+                # 仅供赛后核对同一次停顿抓了几件，禁止反馈给控制器。
+                elapsed = now - self.raw_since
+                stop, phase = divmod(elapsed, self.raw_stop_s + 8./3.)
+                self.raw_grips.append(dict(block=block.name, stop=int(stop), phase_s=round(phase, 3)))
             self.placed_xyz.pop(block, None)
             self.log("grip", block, origin, slot)
             return

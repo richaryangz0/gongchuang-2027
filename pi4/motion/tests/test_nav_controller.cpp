@@ -11,6 +11,8 @@
 // 模型积分与 cmd_server.h 的 simStep 同口径（车中心 BodyVel → 激光点位姿，
 // kLaserOffset 杆臂）；这里独立实现一份，防止两处悄悄漂移——若改口径需同步。
 #include <motion/nav_controller.h>
+#include <motion/drive_v2.h>
+#include "../sim/near_bridge.h"
 #include <motion/fusion_node.h>   // kLaserOffset（与 cmd_server simStep 同口径）
 
 #include <cmath>
@@ -209,6 +211,33 @@ int main() {
         c.setTarget(0.05f, 0.0f, 0.0f);
         check(!c.arrived() && c.phase() == NavController::Phase::TurnToBearing,
               "重复 setTarget 重置 arrived 与相位");
+    }
+
+    {
+        sim_v2::NearBridge s;
+        odom_v2::Odom pose;
+        check(!s.input("grasp 1 30 0 107 -100 0 1", 1.) &&
+              s.begin("near_begin 0.3", .9, pose), "伺服必须先进入高位观察");
+        const std::string line = "grasp 1 30 -30 107 -100 100 1";
+        check(s.input(line, 1.01), "解析高位图像误差");
+        const auto v = s.output(1.099);
+        check(v.vx > 0 && v.vy > 0 && v.w == 0 && std::hypot(v.vx,v.vy) <= .050001,
+              "右上目标向右前移，合速度限幅 50 mm/s");
+        check(!s.output(1.101).vx && s.input(line, 1.11) && !s.output(1.11).vx,
+              "相机断流与重复帧不续动");
+        s.input("grasp 1.2 10 0 107 -33 0 1", 1.21);
+        check(s.output(1.21).vy > 0 && s.input("near_stop", 1.22) && !s.output(1.22).vy,
+              "盘转立即要求零速");
+        pose.theta += .081;
+        check(!s.withinBounds(pose, 1.23), "异常偏航中止伺服");
+        const int signs[] = {1,-1,1,-1};
+        auto lim = NavLimits::matchProfile();
+        lim.v_max = .2f;
+        const auto step = fixedHeadingStep(lim, {}, 1.6, .01, 0., -.03, .02, true);
+        const auto wheels = installedWheels(step, signs, 2600);
+        check(step.vy > 0 && std::abs(step.w+.01) < 1e-6 && wheels.wheel[0] > 0 &&
+              wheels.wheel[1] < 0 && wheels.wheel[2] > 0 && wheels.wheel[3] < 0,
+              "定向行驶同时做横偏和偏航修正，应用实测轮极性");
     }
 
     // ---- 5. 未设目标（Idle）：输出零速、不发相位 ----

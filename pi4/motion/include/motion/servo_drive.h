@@ -18,6 +18,7 @@
 //
 // 纪律：所有输入必须有限；z_mm<=0 / conf 过低 → 不驱动（active=false，调用方停车）。
 #include <motion/obs.h>
+#include <motion/kinematics.h>
 
 #include <algorithm>
 #include <cmath>
@@ -74,6 +75,17 @@ inline DriveCmd servoDrive(const GraspObs& obs, const ServoDriveConfig& cfg) {
     out.vy = clamp_v(dy_car);
     out.active = true;
     return out;
+}
+
+// 工位高位下视。图像右/下，车体系前/右。偏差为目标像素减实测像素。
+inline BodyVel nearServo(GraspObs obs, float mm_per_px) {
+    if (!std::isfinite(mm_per_px) || mm_per_px <= 0.f) return {};
+    std::swap(obs.du_px, obs.dv_px);
+    ServoDriveConfig cfg;
+    cfg.mm_per_px = mm_per_px;
+    const auto d = servoDrive(obs, cfg);
+    const auto scale = cfg.v_max_mps / std::max(std::hypot(d.vx, d.vy), cfg.v_max_mps);
+    return {d.vx * scale, -d.vy * scale, 0.f};
 }
 
 } // namespace motion

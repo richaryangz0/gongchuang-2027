@@ -202,6 +202,18 @@ class RuntimeTests(unittest.TestCase):
             monitor = devices.Monitor(self.args, stack)
             return dict(**devices.replay(self.args, monitor), **monitor.report())
 
+    def test_chapters_distinguish_batches_and_failed_lift(self):
+        with closing(Recorder(self.path, {"backend": "sim"})) as log:
+            stages = ["高位移车对中", "高位对中 1.2 mm", "夹爪闭合", "抬升校验", "高位对中 8.0 mm"]
+            for n, stage in enumerate(stages):
+                scene = dict(stage=stage, pick=dict(failure="抬升判空" if n == 3 else None))
+                log.pair(float(n), "", "raw", b"a", b"b", scene=scene)
+            log.complete = True
+        index = PairIndex(self.path)
+        self.assertEqual(index.chapters["高位对中"], 0)
+        self.assertEqual(index.chapters["二批对中"], 4)
+        self.assertEqual(index.chapters["抬升判空"], 1)
+
     def test_no_motion_before_stow_feedback(self):
         s = Firmware407(boot_id=41)
         with closing(PtyLink()) as link, subprocess.Popen(
@@ -288,6 +300,22 @@ class RuntimeTests(unittest.TestCase):
                     self.assertFalse(moved)
                     self.assertEqual(s.axis_id, 0)
                     self.assertEqual(s.state, STATE_DISARMED)
+
+    def test_match_pty_stale_camera_then_imu_dropout(self):
+        from field_check import run
+        result = run(dropout=True, log=self.path)
+        lines = self.path.read_text().splitlines()
+        self.assertTrue(any(",SESSION_ARMED,token=" in line for line in lines))
+        sent = {row[3]: row[5:] for row in (line.split(",") for line in lines)
+                if row[0] == "C" and any(map(int, row[5:]))}
+        self.assertTrue(any(row[0] == "F" and sent.get(row[3]) == row[7:]
+                            for row in (line.split(",") for line in lines)))
+        self.assertIn("disarmed=1", lines[-1])
+        # 100/300 ms 判据后，给线程调度、虚拟串口与状态轮询留出观测余量。
+        self.assertLess(result["image_to_zero_ms"], 180., result)
+        self.assertLess(result["dropout_to_zero_ms"], 400., result)
+        self.assertTrue(result["disarmed"])
+        self.assertEqual(result["arrived"], 0)
 
     def test_pose_audit_wrap_gap_and_peak(self):
         audit = devices.PoseAudit([(2**32-2500, 1.1, 1.2, np.pi/2),
@@ -408,7 +436,7 @@ class RuntimeTests(unittest.TestCase):
             return dict(sim.snapshot(), station="moving", blocks=[])
 
         def submit(fn, *values):
-            self.assertEqual(fn, vision.capture)
+            self.assertIn(fn, (vision.capture, vision.capture_rear))
             result = Future()
             result.set_result(fn(*values))
             return result
@@ -439,11 +467,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(frame(6*.1, False))  # 同一帧重送不能凑够 6 票
         self.assertIsNone(frame(.1, True))      # 迟到的反向帧不覆盖当前结论
         self.assertIs(frame(.7, False), False)
-        self.assertEqual(vision.missed_color, 5)
+        self.assertIs(vision.lift.value, False)
         self.assertEqual(len(sent), 4)
         self.assertTrue(all(b" 0 0.9" in line for line in sent))
         with self.assertRaisesRegex(RuntimeError, "停止后盘交接"):
             frame(.8, True)
+        # 原物料仍在近点也得发布新观测，不能把空抓等同于转走。
+        vision.cmd = SimpleNamespace(sendall=sent.append)
+        vision.deliver(SimpleNamespace(mode="near", stamp=.9, color=5, center_mm=(0., 0.),
+                                       measure=(0., 0.), lines=["block 0.9 5 0 0 1"]), "raw")
+        self.assertEqual(sent[-2:], [b"block 0.9 5 0 0 1\n", b"grasp_found 1\n"])
         vision.lift.reset()
         sent.clear()
         for stamp in (1., 1.1, 1.6, 1.7):

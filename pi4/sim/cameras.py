@@ -64,6 +64,7 @@ class SyntheticCapture:
         self.role = role
         self.focal = focal
         self.snap = None
+        self._static_key = self._static_image = None
         if role == "top":
             # 固定于世界坐标的哑光地胶。低对比度无彩纹理，不引入新的导航地标。
             rng = np.random.default_rng(1005)
@@ -122,11 +123,12 @@ class SyntheticCapture:
                                     INK, max(1, round(scale*G.RING_STROKE)), cv2.LINE_AA)
                 cv2.putText(self.image, str(index), (center[0]-round(8*scale), center[1]+round(10*scale)),
                             cv2.FONT_HERSHEY_SIMPLEX, scale, INK, max(1, round(2*scale)), cv2.LINE_AA)
-        surface = circle((*G.RAW_CENTER, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
+        raw = tuple(a+b for a, b in zip(G.RAW_CENTER, self.snap.get("raw_offset_mm", (0., 0.))))
+        surface = circle((*raw, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
         if self.role == "rear":
             for r, low, high, color in [(90., 0., 80., (95, 90, 86)),
                                        (G.RAW_RADIUS, 80., G.RAW_HEIGHT, (195, 195, 195))]:
-                base = circle((*G.RAW_CENTER, G.GROUND_Z+low), r)
+                base = circle((*raw, G.GROUND_Z+low), r)
                 self.side(base, base + (0., 0., high-low), color)
         self.polygon(surface, WHITE)
 
@@ -184,12 +186,23 @@ class SyntheticCapture:
         if self.eye[2] > z+G.BLOCK_HEIGHT:
             self.polygon(rings[-1], tuple(np.minimum(color*1.08, 255)))
 
+    def expose(self):
+        return self.image
+
     def read(self):
         if self.snap is None:
             return False, None
         self.eye, self.axes = project_pose(self.snap, self.role)
-        self.image = np.empty((HEIGHT, WIDTH, 3), np.uint8)
-        self.floor()
+        # 每台相机只缓存一幅静态背景。外参或场地一变即重新投影，禁止复用
+        # 物块、指尖和画面标注。静止时也逐帧渲染转盘物块并重新编码。
+        key = (self.eye.tobytes(), self.axes.tobytes(), self.focal,
+               tuple(self.snap.get("raw_offset_mm", (0., 0.))))
+        if key != self._static_key:
+            self.image = np.empty((HEIGHT, WIDTH, 3), np.uint8)
+            self.floor()
+            self._static_image = self.image
+            self._static_key = key
+        self.image = self._static_image.copy()
         if self.role == "rear":
             self.board()
         else:
@@ -200,6 +213,7 @@ class SyntheticCapture:
         for block in sorted(self.snap["blocks"], key=lambda b: math.dist(self.eye, b["xyz"]),
                             reverse=True):
             self.block(block)
+        self.image = self.expose()
         if self.role == "top":
             # 两个指尖在镜头两侧，开度随关节反馈变化。中心留出夹持物视野。
             opening = math.radians(self.snap["joints"]["jaw_deg"]["position"])

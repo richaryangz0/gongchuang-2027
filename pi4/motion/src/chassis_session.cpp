@@ -286,16 +286,9 @@ int run(const char* device, Trial& t, const char* log_path) {
                 const float max_change = float(lim.acc_ang * dt);
                 velocity.w += std::clamp(yaw_rate - velocity.w, -max_change, max_change);
             } else {
-                const float w = original > 0.
-                    ? motion::translationYaw(lim, velocity.w, angle, distance, dt) : yaw_rate;
-                // 末段限比：剩余十几毫米且两轴接近相等时，把较小轴压到 1/4，
-                // 避开近 45° 对角指令（实车对角只剩两只轮出力，会停滞）。
-                double aim_x = dx, aim_y = dy;
-                motion::endgameAxisBias(aim_x, aim_y);
-                const double ahead = long_forward ? motion::forwardLookahead(lim, aim_x) : aim_x;
-                velocity = motion::translationStep(lim, velocity, ahead, aim_y,
-                                                   o.theta-heading, dt);
-                velocity.w = w;
+                velocity = motion::fixedHeadingStep(lim, velocity, dx, dy, o.theta-heading,
+                                                    angle, dt, long_forward);
+                if (!original) velocity.w = yaw_rate;
             }
             // 到站只看位姿误差：末段航向残余会给出远低于起步门槛的角速度指令，
             // 若要求速度严格为 0 就永远到不了站（Issue #98 实车 6.4 mm 超时）。
@@ -305,11 +298,7 @@ int run(const char* device, Trial& t, const char* log_path) {
             if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > settle_th)
                 settled = now;
             leg_reached = now-settled >= 200ms;
-            target = motion::wheelCmd(velocity);
-            int peak = wheel_limit;
-            for (int speed : target.wheel) peak = std::max(peak, std::abs(speed));
-            for (int i = 0; i < 4; ++i)
-                target.wheel[i] = int16_t(t.sign[i] * target.wheel[i] * wheel_limit / peak);
+            target = motion::installedWheels(velocity, t.sign, wheel_limit);
         }
         if (log.enabled()) {
             const auto now_us = motion::evlogNowUs();

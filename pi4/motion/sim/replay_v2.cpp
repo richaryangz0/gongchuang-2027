@@ -1,12 +1,17 @@
 // 只从 stdin 取录制的 407 上行字节。无指令发送、设备名或 PTY。
 #include "odom_options.h"
 #include <motion/protocol.h>
+#include <motion/chassis_samples.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
 int main(int argc, char** argv) {
     motion::odom_v2::Odom odom;
+    sim_v2::FieldCalibration field;
+    motion::ZeroTarget targets;
+    bool zero_target = false;
+    if (!field.read(argc, argv, odom)) return 2;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
     const bool linear_only = argc > 5 && std::strcmp(argv[argc-1], "--linear-only") == 0;
     if (linear_only) --argc;
@@ -32,10 +37,17 @@ int main(int argc, char** argv) {
     for (int ch; (ch = std::getchar()) != EOF;) {
         const uint8_t b = uint8_t(ch);
         if (!parser.feed(&b, 1)) continue;
-        if (parser.lastType == motion::TYPE_ENCODER) {
+        if (parser.lastType == motion::TYPE_STATUS && field.refine) {
+            if (parser.lastLen != motion::STATUS_PAYLOAD_LEN) { ++bad; continue; }
+            motion::StatusMsg s{};
+            motion::unpackStatus(parser.lastPayload, s);
+            targets.status(s);
+            continue;
+        } else if (parser.lastType == motion::TYPE_ENCODER) {
             have_enc = motion::unpackEncoder(parser.lastPayload, parser.lastLen, enc);
             if (!have_enc) { ++bad; continue; }
             ++encoders;
+            zero_target = targets.encoder(enc.ts_us);
         } else if (parser.lastType == motion::TYPE_IMU) {
             if (parser.lastLen != motion::IMU_PAYLOAD_LEN) { ++bad; continue; }
             motion::unpackImu(parser.lastPayload, imu);
@@ -70,15 +82,17 @@ int main(int argc, char** argv) {
             else have_enc = false;
             continue;
         }
-        if (!odom.update(enc, imu)) {
+        if (!field.sample(odom, enc, imu, zero_target)) {
             ++bad;
-        } else if (trace) {
+        } else if (trace && field.ready) {
             std::printf("%s[%u,%.9f,%.9f,%.9f]", odom.pairs == 1 ? "" : ",",
                         enc.ts_us, odom.x, odom.y, odom.theta);
         }
         have_enc = have_imu = false;
     }
     if (trace) std::printf("],");
+    if (field.refine) std::printf("\"still_samples\":%u,\"bias_dps\":%.8f,",
+                                  field.bias.accepted, odom.gyro_bias_dps);
     if (axes_frames)
         std::printf("\"axes\":{\"frames\":%u,\"groups\":%u,\"reached\":%u,\"faults\":%u},",
                     axes_frames, axes_groups, axes_reached, axes_faults);

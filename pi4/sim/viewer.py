@@ -23,7 +23,7 @@ from mechanism import AXES, JointDemo
 from rig import forward
 from sim_main import make_sim
 from session_log import PairIndex
-from match_world import World, validate_scene
+from match_world import World, validate_scene, raw_offset
 from match_clock import timer_text, LIMIT_S
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -135,6 +135,9 @@ class Scene:
             self.blocks.clear()
         if "blocks" in snap:
             self.update_blocks(snap["blocks"])
+            raw_pose = np.eye(4)
+            raw_pose[:2, 3] = snap.get("raw_offset_mm", (0., 0.))
+            self.scene.set_geometry_transform("raw", raw_pose)
         if trace and not self.pod_view:
             self.draw_track(snap["pose"])
         self.widget.force_redraw()
@@ -273,6 +276,17 @@ def random_scene(rng):
     first = shuffle("123456")
     task = "+".join((first, shuffle("123"), shuffle(first), shuffle("123")))
     return task, shuffle(first)+"+"+shuffle(first), rng.randrange(2)
+
+
+def plate_settings(offset, timing):
+    xy = raw_offset(offset)
+    try:
+        phase, stop = map(float, timing.replace("，", ",").split(","))
+    except ValueError as exc:
+        raise ValueError("请填写初相秒数,停留秒数") from exc
+    if not math.isfinite(stop) or stop <= 0 or not 0 <= phase < 3*stop+8:
+        raise ValueError("停留须为正，初相须在一圈内")
+    return xy, phase, stop
 
 
 def start_backend(command, recording=None):
@@ -436,11 +450,12 @@ class Inspector:
                      if key in self.record.chapters]
             if jumps:
                 buttons(jumps)
-            attempts = [(label, lambda key=key: self.jump(key))
-                        for label, key in (("验抓", "抬升校验"), ("追盘", "追踪下一位"),
-                                           ("首次失败", "首次失败")) if key in self.record.chapters]
-            if attempts:
-                buttons(attempts)
+            for items in ((("一批对中", "高位对中"), ("二批对中", "二批对中"), ("判空", "抬升判空")),
+                          (("验抓", "抬升校验"), ("追盘", "追踪下一位"), ("首次失败", "首次失败"))):
+                attempts = [(label, lambda key=key: self.jump(key))
+                            for label, key in items if key in self.record.chapters]
+                if attempts:
+                    buttons(attempts)
             self.timeline = gui.Slider(gui.Slider.INT)
             self.timeline.set_limits(0, max(1, len(self.record.stamps)-1))
             self.timeline.set_on_value_changed(lambda v: self.seek(int(v)))
@@ -510,6 +525,17 @@ class Inspector:
         self.code_box = edit("二维码任务码", self.args.task_code)
         self.layout_box = edit("原料颜色   近 · 左远 · 右远   两批用 + 分开",
                                layout_colors(self.args.task_code, self.args.raw_order))
+        self.offset_box = edit("原料盘偏移   右,前 (mm)", self.args.raw_offset_mm)
+        self.timing_box = edit("到站初相,每次停留 (s)", f"{self.args.raw_phase_s:g},{self.args.raw_stop_s:g}")
+        row = gui.Horiz(5)
+        self.field_box = gui.Checkbox("场地参数")
+        self.field_box.checked = self.args.field_1219
+        self.estimate_box = gui.Checkbox("舵机估时")
+        self.estimate_box.checked = self.args.estimate_servos
+        for box in (self.field_box, self.estimate_box):
+            row.add_child(box)
+            self.controls.append(box)
+        self.setup.add_child(row)
         row = gui.Horiz(5)
         self.zone_box = choice(("一区", "二区"), self.zone-1)
         self.turn_box = choice(("逆时针", "顺时针"), int(self.args.clockwise))
@@ -555,6 +581,9 @@ class Inspector:
         self.zone_box.set_on_selection_changed(lambda *_: self.preview_scene())
         self.layout_box.set_on_value_changed(lambda _: self.preview_scene())
         self.code_box.set_on_value_changed(lambda _: self.preview_scene())
+        self.offset_box.set_on_value_changed(lambda _: self.preview_scene())
+        self.timing_box.set_on_value_changed(lambda _: self.preview_scene())
+        self.turn_box.set_on_selection_changed(lambda *_: self.preview_scene())
 
     def clear_trace(self):
         self.model.track.clear()
@@ -567,13 +596,16 @@ class Inspector:
         task = self.code_box.text_value.strip()
         try:
             order = layout_order(task, self.layout_box.text_value.strip())
+            offset, phase, stop = plate_settings(self.offset_box.text_value, self.timing_box.text_value)
         except ValueError as exc:
             self.hint.text = str(exc)
             return
         self.zone = self.zone_box.selected_index+1
         self.sim = make_sim(self.zone)
-        world = World(self.sim, task=task, order=order)
-        self.snap = dict(self.sim.snapshot(), task_code=task, blocks=world.blocks(0.))
+        world = World(self.sim, task=task, order=order, raw_stop_s=stop,
+                      clockwise=bool(self.turn_box.selected_index))
+        world.raw_offset, world.raw_phase_s = offset, phase
+        self.snap = dict(self.sim.snapshot(), task_code=task, blocks=world.blocks(0.), raw_offset_mm=offset)
         self.clear_trace()
         self.model.update(self.snap, False)
         self.refresh(self.snap)
@@ -605,6 +637,10 @@ class Inspector:
         self.zone_box.selected_index = data["zone"]-1
         self.turn_box.selected_index = int(data["clockwise"])
         self.fail_box.checked = data["fail_first_pick"]
+        self.field_box.checked = data.get("field_1219", False)
+        self.estimate_box.checked = data.get("estimate_servos", False)
+        self.offset_box.text_value = ",".join(map(str, data.get("raw_offset_mm", (0., 0.))))
+        self.timing_box.text_value = f"{data.get('raw_phase_s', 0.):g},{data.get('raw_stop_s', 4.):g}"
         speed = data["axis_rate"]
         if speed not in self.speeds:
             self.speeds.append(speed)
@@ -668,7 +704,8 @@ class Inspector:
     def jump(self, key):
         self.seek(self.record.chapters[key])
         self.model.view({"原地转向": "pods", "夹爪闭合": "tool", "抬升校验": "tool",
-                         "首次失败": "tool"}.get(key, "robot"))
+                         "首次失败": "tool", "抬升判空": "tool", "高位对中": "tool",
+                         "二批对中": "tool"}.get(key, "robot"))
 
     def toggle_play(self):
         if not self.playing and self.index == len(self.record.stamps)-1:
@@ -735,6 +772,7 @@ class Inspector:
         task = self.code_box.text_value.strip()
         try:
             order = layout_order(task, self.layout_box.text_value.strip())
+            offset, phase, stop = plate_settings(self.offset_box.text_value, self.timing_box.text_value)
         except ValueError as exc:
             self.hint.text = str(exc)
             self.window.set_needs_layout()
@@ -749,12 +787,16 @@ class Inspector:
             self.command.append("--clockwise")
         if self.fail_box.checked:
             self.command.append("--fail-first-pick")
-        if self.args.estimate_servos:
+        if self.estimate_box.checked:
             self.command.append("--estimate-servos")
+        if self.field_box.checked:
+            self.command.append("--field-1219")
+        self.command += [f"--raw-offset-mm={offset[0]},{offset[1]}",
+                         "--raw-phase-s", str(phase), "--raw-stop-s", str(stop)]
         self.unlocked(False)
         turn = "顺时针" if self.turn_box.selected_index else "逆时针"
         self.hint.text = f"录制中   {turn}   机构 {self.args.speed:g}x"
-        if self.args.estimate_servos:
+        if self.estimate_box.checked:
             self.hint.text += "   舵机估时"
         self.rx.poll()
         self.sim = make_sim(self.zone)
@@ -984,6 +1026,10 @@ def main():
     mode.add_argument("--tcp", action="store_true", help="只监听已有仿真器的 UDP 状态")
     ap.add_argument("--clockwise", action="store_true", help="原料盘顺时针")
     ap.add_argument("--estimate-servos", action="store_true", help="仅两直线轴回传有效位置")
+    ap.add_argument("--field-1219", action="store_true", help="场地档，实测轮序、噪声及前向少读")
+    ap.add_argument("--raw-offset-mm", default="0,0", help="偏移原料盘，右,前")
+    ap.add_argument("--raw-phase-s", type=float, default=0., help="第一次到站时盘面已运行秒数")
+    ap.add_argument("--raw-stop-s", type=float, default=4., help="每次停留秒数")
     ap.add_argument("--fail-first-pick", action="store_true", help="模拟首次空抓")
     ap.add_argument("--autostart", action="store_true", help="跳过赛前设置")
     ap.add_argument("--task-code", default=G.TASK, help="整场任务码")

@@ -1,6 +1,9 @@
 // pi4/sim/sim_main.py 启动的 PTY 专用闭环。只接受继承的 PTY master，
 // 由内核给出对应 slave，无硬件设备路径选项。motion_main 的默认行为不变。
 #include "odom_options.h"
+#include "near_bridge.h"
+#include <motion/pty_match.h>
+#include <motion/evlog.h>
 #include <motion/axes_bridge.h>
 #include <algorithm>
 #include <cerrno>
@@ -18,9 +21,8 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 #include <motion/drive_v2.h>
-using motion::wheelCmd;
 
-int main(int argc, char** argv) {
+int motion::runPtyMatch(int argc, char** argv) {
     char dev[128];
     if (argc < 3 || ptsname_r(std::atoi(argv[1]), dev, sizeof dev) != 0) {
         std::fprintf(stderr, "请用 pi4/sim/sim_main.py --demo 启动，需要继承 PTY master\n");
@@ -28,10 +30,17 @@ int main(int argc, char** argv) {
     }
     std::vector<motion::NavPose> goals;
     motion::odom_v2::Odom odom;
+    constexpr char log_key[] = "--pty-log=";
+    const char* log_path = nullptr;
+    if (!std::strncmp(argv[argc-1], log_key, sizeof(log_key)-1))
+        log_path = argv[--argc] + sizeof(log_key)-1;
+    sim_v2::FieldCalibration field;
+    if (!field.read(argc, argv, odom)) return 2;
     if (!sim_v2::readPodArms(argc, argv, odom)) return 2;
     if (argc < 3) return 2;
     const bool linear_only = std::strcmp(argv[2], "--stream-linear") == 0;
     const bool with_axes = linear_only || std::strcmp(argv[2], "--stream-axes") == 0;
+    if (field.enabled && !with_axes) return 2;
     const bool stream = with_axes || std::strcmp(argv[2], "--stream") == 0;
     bool departing = std::strcmp(argv[2], "--depart-zone") == 0;
     bool wait_stow = stream;
@@ -67,13 +76,31 @@ int main(int argc, char** argv) {
     motion::Mailbox<motion::DisplayMsg> display;
     motion::AxesBridge axes;
     axes.channel.linear_only = linear_only;
-    motion::SerialNodeV2 link(cmd, status, imu, dev, nullptr, &enc, stream ? &display : nullptr,
+    EventLog log;
+    if (log_path && (!with_axes || access(log_path, F_OK) == 0 || !log.open(log_path, "match-pty"))) {
+        std::fprintf(stderr, "PTY 整场日志需要新文件\n");
+        return 2;
+    }
+    log.setMinIntervalUs(0, 0, 0, 0, 0);
+    motion::SerialNodeV2 link(cmd, status, imu, dev, log_path ? &log : nullptr, &enc, stream ? &display : nullptr,
                               with_axes ? &axes.channel : nullptr);
     motion::StatusMsg st{};
     motion::ImuMsg im{};
     motion::EncoderMsg en{};
-    uint32_t ss = 0, is = 0, es = 0;
-    motion::NavController nav(braking ? motion::NavLimits::matchProfile() : motion::NavLimits{});
+    uint32_t ss = 0, is = 0, es = 0, boot = 0;
+    auto limits = braking ? motion::NavLimits::matchProfile() : motion::NavLimits{};
+    if (field.enabled) {
+        limits.v_max = .20f;
+        limits.w_max = .349066f;
+        limits.arrive_th = .005f;  // 与场地版原地转向控制死区一致
+    }
+    motion::NavController nav(limits);
+    const auto wheels = [&](BodyVel velocity) {
+        return field.enabled ? installedWheels(velocity, field.sign, 2600) : wheelCmd(velocity);
+    };
+    sim_v2::NearBridge servo;
+    ChassisSamples::Batch batch{};
+    if (with_axes) link.pairBeforeHello();
     // 仅供两角出发演示。先按 PlannerNode::TRANSLATE 的车体系投影内收，
     // 避免 NavController 原地对准目标时车角扫出场地。单位 m、rad。
     const double exit_x = odom.x + .125;
@@ -92,9 +119,41 @@ int main(int argc, char** argv) {
     auto last_pair = start, last_status = start, last_control = start, leg = start;
     link.start();
     while (stream || arrived < goals.size()) {
-        const bool got_imu = imu.consume(im, is, 5ms);
+        if (with_axes && !link.chassis_samples.take(batch, 5ms)) {
+            error = "传感器队列溢出";
+            break;
+        }
+        const bool got_imu = !with_axes && imu.consume(im, is, 5ms);
         const auto now = Clock::now();
-        if (status.consume(st, ss, 0ms)) last_status = now;
+        const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
+        if (status.consume(st, ss, 0ms)) {
+            last_status = now;
+            if (with_axes && (!st.boot_id || (boot && st.boot_id != boot))) {
+                error = "虚拟 407 启动号异常";
+                break;
+            }
+            boot = st.boot_id;
+        }
+        for (unsigned i=0; i<batch.size; ++i) {
+            const auto& p = batch.data[i];
+            en = p.enc;
+            if (!field.sample(odom, en, p.imu, p.zero_target)) {
+                error = "静置校零或编码器/IMU 配对失败";
+                break;
+            }
+            last_pair = p.received;
+            if (servo.active()) {
+                // PTY 采样戳为相同单调时钟低 32 位，按本次接收时间展开。
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                    now.time_since_epoch()).count();
+                const auto age = uint32_t(us) - en.ts_us;
+                if (age > 300000u) { error = "伺服位姿过期"; break; }
+                std::printf("near_pose %.6f %.9f %.9f %.9f\n",
+                            (us-age)*1e-6, odom.x, odom.y, odom.theta);
+            }
+        }
+        if (error) break;
+        if (servo.active() && batch.size) std::fflush(stdout);
         if (got_imu && enc.consume(en, es, 0ms) && odom.update(en, im))
             last_pair = now;
         if (st.faults || st.state == motion::STATE_FAULT ||
@@ -103,6 +162,7 @@ int main(int argc, char** argv) {
             break;
         }
         if (!active) {
+            if (with_axes && odom.pairs) link.chassisSensorsReady();
             cmd.publish(wheelCmd({})); // READY 零确认由 SerialNodeV2 处理
             if (now - start > 3s) { error = "握手或传感器启动超时"; break; }
             if (st.state != motion::STATE_ARMED || !odom.pairs) continue;
@@ -121,6 +181,10 @@ int main(int argc, char** argv) {
             error = "STATUS 或可配对的 ENCODER/IMU 断流";
             break;
         }
+        if (servo.active() && (!axes.settled() || !servo.withinBounds(odom, seconds))) {
+            error = "对中超时、偏航、越界或五轴未保持";
+            break;
+        }
         if (departing || parking) {
             if (now - leg > 12s) {
                 error = "启停区平移未收敛";
@@ -133,9 +197,12 @@ int main(int argc, char** argv) {
             const double dy = (parking ? park_y : exit_y) - odom.y;
             const double dist = std::hypot(dx, dy);
             const auto& lim = nav.limits();
+            const double heading = parking ? park_heading : start_heading;
+            const auto yaw_error = motion::angleWrap(float(heading-odom.theta));
             if (braking)
-                translation = motion::translationStep(lim, translation, dx, dy, odom.theta, dt);
-            if (dist < lim.arrive_m && translation.vx == 0 && translation.vy == 0) {
+                translation = fixedHeadingStep(lim, translation, dx, dy, odom.theta, yaw_error, dt, false);
+            if (dist < lim.arrive_m && translation.vx == 0 && translation.vy == 0 &&
+                (!braking || (std::abs(yaw_error) <= lim.arrive_th && !translation.w))) {
                 cmd.publish(wheelCmd({}));
                 departing = false;
                 if (parking) {
@@ -146,15 +213,13 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
-            const double heading = parking ? park_heading : start_heading;
-            const float w = std::clamp(motion::angleWrap(float(heading-odom.theta))*lim.kp_th,
-                                       -lim.w_max, lim.w_max);
             if (braking) {
-                cmd.publish(wheelCmd({translation.vx, translation.vy, w}));
+                cmd.publish(wheels(translation));
             } else {
+                const float w = std::clamp(yaw_error*lim.kp_th, -lim.w_max, lim.w_max);
                 const double c = std::cos(odom.theta), s = std::sin(odom.theta);
                 exit_speed = std::min({double(lim.v_max), dist*lim.kp_xy, exit_speed+lim.acc_lin*dt});
-                cmd.publish(wheelCmd({float(exit_speed*(dx*c+dy*s)/dist),
+                cmd.publish(wheels({float(exit_speed*(dx*c+dy*s)/dist),
                                       float(exit_speed*(dy*c-dx*s)/dist), w}));
             }
             continue;
@@ -178,12 +243,26 @@ int main(int argc, char** argv) {
             const auto end = input.find('\n');
             if (end == std::string::npos) {
                 if (input.size() >= sizeof buf) { error = "导航指令过长"; break; }
-                cmd.publish(wheelCmd({}));
+                cmd.publish(wheels(servo.output(seconds)));
                 continue;
             }
             const auto line = input.substr(0, end);
             input.erase(0, end + 1);
             if (line == "quit") break;
+            if (servo.active()) {
+                if (!servo.input(line, seconds)) { error = "伺服期间收到无效指令"; break; }
+                cmd.publish(wheels(servo.output(seconds)));
+                if (!servo.active()) { std::puts("near_done"); std::fflush(stdout); }
+                continue;
+            }
+            if (with_axes && !wait_stow && line.rfind("near_begin ", 0) == 0) {
+                if (!axes.settled() || !servo.begin(line, seconds, odom)) {
+                    error = "未满足近点伺服条件";
+                    break;
+                }
+                cmd.publish(wheelCmd({}));
+                continue;
+            }
             if (with_axes && line.rfind("axes ", 0) == 0) {
                 if (!axes.issue(line, now)) { error = "五轴目标无效或上一组未完成"; break; }
                 cmd.publish(wheelCmd({}));
@@ -247,7 +326,7 @@ int main(int argc, char** argv) {
         const double dt = std::chrono::duration<double>(now - last_control).count();
         last_control = now;
         const auto v = nav.update(odom.laserPose(), dt);
-        cmd.publish(nav.arrived() ? wheelCmd({}) : wheelCmd(v));
+        cmd.publish(nav.arrived() ? wheelCmd({}) : wheels(v));
         if (nav.arrived()) {
             ++arrived;
             std::fprintf(stderr, "[nav] 到位 %zu 估计车中心 (%.5f, %.5f, %.5f)\n",
@@ -271,6 +350,10 @@ int main(int argc, char** argv) {
         }
     }
     link.stop();
+    if (log.enabled())
+        log.event(evlogNowUs(), "pi:link", "MATCH_END",
+                  "boot="+std::to_string(boot)+";disarmed="+std::to_string(stopped)+
+                  ";arrived="+std::to_string(arrived)+";error="+std::to_string(error != nullptr));
     const auto& stats = link.stats();
     std::printf("{\"center\":[%.9f,%.9f,%.9f],\"arrived\":%zu,\"pairs\":%u,\"max_skew_us\":%u,"
                 "\"encoder\":%u,\"imu\":%u,\"status\":%u,\"commands\":%u,"

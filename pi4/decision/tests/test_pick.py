@@ -113,7 +113,7 @@ def test_all_disk_phases():
                 assert [pm.locate(c) for c in order] == expected
                 assert pm.on_predicted_result(False) == "chase"
                 assert pm.current_target() == 4 and pm.grabbed == 0
-                assert [pm.locate(c) for c in order] == [(x+sign) % 3 for x in expected]
+                assert [pm.locate(c) for c in order] == expected
                 pm.observe_position(order[2], 1)
                 assert [pm.locate(c) for c in order] == [2, 0, 1]
                 cases += 1

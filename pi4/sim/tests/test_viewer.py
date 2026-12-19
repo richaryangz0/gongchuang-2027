@@ -27,6 +27,14 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
+    def test_match_editor_plate_bounds(self):
+        from viewer import plate_settings
+        self.assertEqual(plate_settings("-20，7", "3.7,5"), ((-20., 7.), 3.7, 5.))
+        for offset, timing in [("50,50", "1,4"), ("0,0", "20,4"), ("nan,1", "0,4"),
+                               ("0,0", "0,inf"), ("1,2", "-1,4"), ("1,2", "0,0")]:
+            with self.assertRaises(ValueError):
+                plate_settings(offset, timing)
+
     def test_window_backend_keeps_logs_and_stdin(self):
         import tempfile
         from viewer import start_backend, stop_backend
