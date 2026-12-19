@@ -151,6 +151,28 @@ void SerialNodeV2::handleWheelFault() {
     if (evlog_) evlog_->event(evlogNowUs(), "pi:link", "WHEEL_FAULT", st_.wheel_fault);
 }
 
+void SerialNodeV2::handleTextByte(uint8_t b) {
+    // Issue #94：407 的诊断文本（首错 wfault、每秒 imutrace）和二进制帧走同一条
+    // USB CDC。帧之外的字节按行凑齐，写进 evlog 再转一份 stderr 方便现场看。
+    // 这里只记录：不计 crc_errors、不影响 80/100 ms 反馈超时、不参与控制。
+    if (b == '\r') return;
+    if (b == '\n') {
+        if (text_len_ >= 4) {
+            text_[text_len_] = '\0';
+            if (evlog_) evlog_->event(evlogNowUs(), "pi:f407", "F407_TEXT", text_);
+            std::fprintf(stderr, "[f407] %s\n", text_);
+            std::fflush(stderr);
+        }
+        text_len_ = 0;
+        return;
+    }
+    if (b < 0x20 || b > 0x7e) {   // 二进制噪声：丢掉半行，重新等行首
+        text_len_ = 0;
+        return;
+    }
+    if (text_len_ + 1 < sizeof text_) text_[text_len_++] = char(b);
+}
+
 void SerialNodeV2::handleStatusFrame() {
     StatusMsg s{};
     unpackStatus(parser_.lastPayload, s);
@@ -370,6 +392,7 @@ void SerialNodeV2::step() {
         last_rx_ = clock_::now();
         for (ssize_t i = 0; i < n; ++i) {
             if (parser_.feed(&buf[i], 1) > 0) {
+                text_len_ = 0;   // 帧完成：先前累积的可打印字节属于该帧，不能当文本
                 if (parser_.lastType == TYPE_STATUS && parser_.lastLen == STATUS_PAYLOAD_LEN)
                     handleStatusFrame();
                 else if (parser_.lastType == TYPE_WHEEL_FAULT && chassis_)
@@ -398,6 +421,8 @@ void SerialNodeV2::step() {
                         ++st_.bad_encoder;
                     }
                 }
+            } else {
+                handleTextByte(buf[i]);   // 帧外字节：只按文本记录（Issue #94）
             }
         }
         st_.crc_errors = parser_.crcErrors();

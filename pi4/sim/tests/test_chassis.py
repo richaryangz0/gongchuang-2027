@@ -162,7 +162,7 @@ class ChassisTests(unittest.TestCase):
             fit(runs[:-1]+[(runs[-1][0], -1000)], 1)
 
     def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
-              bias=0., batch_ms=0, route=None):
+              bias=0., batch_ms=0, route=None, text=None):
         sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
@@ -195,6 +195,7 @@ class ChassisTests(unittest.TestCase):
                 directions = [0]*4
                 reports = []
                 cutoff = False
+                injected = False
                 try:
                     while proc.poll() is None and time.monotonic()-start < timeout:
                         now = time.monotonic()
@@ -216,6 +217,10 @@ class ChassisTests(unittest.TestCase):
                         if fault in ("startup", "unstable"):
                             self.assertFalse(commands, "传感器缺失或校零失败时不得申请武装")
                         sim.feed(commands, now)
+                        # Issue #94：把 407 诊断文本夹在二进制帧之间注入一次。
+                        if text and not injected and any(sim.wheel_steps):
+                            pending.append(text)
+                            injected = True
                         for i, steps in enumerate(sim.wheel_steps):
                             if steps and not directions[i]:
                                 directions[i] = 1 if steps > 0 else -1
@@ -239,6 +244,8 @@ class ChassisTests(unittest.TestCase):
                 if fault == "stall":
                     self.assertIn("车体没有移动", err.decode())
                     self.assertLess(result["active_seconds"], 8.)
+                if text:
+                    self.assertEqual(result["crc_errors"], 0)
                 if route == ("--zero",):
                     self.assertEqual(directions, [0]*4)
                 else:
@@ -299,6 +306,18 @@ class ChassisTests(unittest.TestCase):
             rows = drop.read_text()
             self.assertNotIn(",LEG_END,", rows)
             self.assertIn("reached=0;stopped=1", rows)
+
+    def test_f407_text_is_logged(self):
+        # Issue #94：407 的诊断文本夹在二进制帧之间，要按行进 evlog，且不计坏帧。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"text.evlog"
+            text = b"wfault boot=88 stage=8 cause=5 addr=4\r\nimutrace ok\r\n"
+            self.trial("--forward-mm", 50, trace=trace,
+                       route=("--forward-mm", "50"), text=text)
+            rows = trace.read_text()
+            self.assertEqual(rows.count(",F407_TEXT,"), 2)
+            self.assertIn("wfault boot=88 stage=8 cause=5 addr=4", rows)
+            self.assertIn("imutrace ok", rows)
 
     def test_motion_main_stall_fails_fast(self):
         # Issue #98：给了平移速度但车体不走时，1 s 内报错撤销，

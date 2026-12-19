@@ -83,6 +83,9 @@ private:
     void handleStatusFrame();
     void handleWheelFault();
     void handleImuFrame();
+    // Issue #94：407 的诊断文本（wfault/imutrace）与二进制帧共用 USB CDC，
+    // 接收端按行收进 evlog。只做记录，不计 crc、不影响超时、不参与控制。
+    void handleTextByte(uint8_t b);
 
     Mailbox<CmdMsg>&    mb_cmd_;
     Mailbox<StatusMsg>& mb_status_;
@@ -103,6 +106,8 @@ private:
 
     FrameParser parser_;
     Stats       st_;
+    char     text_[160]{};     // 诊断文本累积：跨 read 保留，帧完成或遇二进制噪声即清空
+    unsigned text_len_ = 0;
 
     Hs       hs_    = Hs::HELLO;
     std::atomic<bool> ending_{false};
