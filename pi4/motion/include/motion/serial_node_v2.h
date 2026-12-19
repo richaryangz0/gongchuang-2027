@@ -61,6 +61,9 @@ public:
     void endSession() { ending_ = true; }
     // 实车底盘在主线程收到足量且新鲜的编码器/IMU 配对前不发 HELLO。
     void chassisSensorsReady() { chassis_ready_ = true; }
+    // 显式解锁存：只有操作者要求时调用。只在武装之前尝试，能否清由 407 判
+    // （协议要求当前 FAULT 且 live_faults=0），Pi 负责发起并记录 SESSION_CLEAR。
+    void enableFaultClear() { clear_fault_ = true; }
     ChassisSamples chassis_samples;
 
     // 会话状态快照（主线程查询）
@@ -116,6 +119,10 @@ private:
     bool     hello_logged_ = false;   // 每次重连只记一条 HELLO
     bool     arm_logged_   = false;   // 每次 READY 只记一条 ARM
     bool     rx_stale_logged_ = false;
+    bool     clear_fault_ = false;    // 操作者要求启动时清一次锁存
+    bool     clear_done_  = false;    // 已经清过（或本来就没有锁存）
+    unsigned clear_tries_ = 0;
+    std::chrono::steady_clock::time_point last_clear_{};
 
     CmdMsg                  last_cmd_{};
     uint32_t                cmd_seq_ = 0;

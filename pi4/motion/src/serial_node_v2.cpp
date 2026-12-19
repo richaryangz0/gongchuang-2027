@@ -198,6 +198,25 @@ void SerialNodeV2::handleStatusFrame() {
             return;
         }
         if (!boot_id_) boot_id_ = s.boot_id;
+        // 显式解锁存（#92 的 Pi 侧）。只在武装之前尝试；协议要求 407 当前 FAULT 且
+        // live_faults=0，这个门槛在 407 内部，Pi 每 100 ms 发起一次，最多 5 次。
+        if (clear_fault_ && !clear_done_ && hs_ == Hs::HELLO && !token_) {
+            if (s.faults || s.state == STATE_FAULT) {
+                const auto now = clock_::now();
+                if (clear_tries_ >= 5) {
+                    if (evlog_) evlog_->event(evlogNowUs(), "pi:link", "SESSION_CLEAR", "ok=0");
+                    ending_ = true;
+                } else if (now - last_clear_ > std::chrono::milliseconds(100)) {
+                    last_clear_ = now;
+                    sendControl(CTRL_CLEAR, 0);
+                    ++clear_tries_;
+                }
+                return;   // 等 407 处理完再看状态
+            }
+            clear_done_ = true;
+            if (clear_tries_ && evlog_)
+                evlog_->event(evlogNowUs(), "pi:link", "SESSION_CLEAR", "ok=1");
+        }
         if (!chassis_peer || !(s.capabilities & CAP_IMU) || !boot_id_ || s.boot_id != boot_id_ ||
             s.version != PROTO_V2_VERSION || s.reserved || s.faults ||
             (token_ && s.token != token_) ||

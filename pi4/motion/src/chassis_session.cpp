@@ -32,6 +32,7 @@ struct Trial {
     Odom odom;
     int sign[4]{};
     std::vector<Leg> legs;
+    bool clear_fault = false;   // 启动时向 407 发一次 CLEAR（#92 的 Pi 侧）
 };
 
 bool parseLeg(const std::string& action, const char* arg, Leg& t);
@@ -70,6 +71,19 @@ bool parseLeg(const std::string& action, const char* arg, Leg& t) {
     return true;
 }
 
+// 把 --clear-fault 从参数里摘出来（位置随意），其余参数顺序保持不变。
+int stripFaultClear(int argc, char** argv, Trial& t) {
+    int out = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (i > 0 && std::string(argv[i]) == "--clear-fault") {
+            t.clear_fault = true;
+            continue;
+        }
+        argv[out++] = argv[i];
+    }
+    return out;
+}
+
 int run(const char* device, Trial& t, const char* log_path) {
     motion::Mailbox<motion::CmdMsg> cmd;
     motion::Mailbox<motion::StatusMsg> status;
@@ -94,6 +108,7 @@ int run(const char* device, Trial& t, const char* log_path) {
         log.event(motion::evlogNowUs(), "pi:chassis", "ROUTE_BEGIN", route);
     }
     motion::SerialNodeV2 link(cmd, status, imu, device, log_path ? &log : nullptr, &enc, nullptr, nullptr, true);
+    if (t.clear_fault) link.enableFaultClear();
     using motion::odom_v2::StillStart;
     StillStart startup;
     bool calibrated = t.legs.front().jog != 0;
@@ -170,7 +185,8 @@ int run(const char* device, Trial& t, const char* log_path) {
             }
         }
         if (error) break;
-        if (st.faults || st.state == motion::STATE_FAULT ||
+        const bool clearing = t.clear_fault && !token;   // 清锁存期间容忍 FAULT 上报
+        if ((!clearing && (st.faults || st.state == motion::STATE_FAULT)) ||
             (token && (st.state != motion::STATE_ARMED || st.token != token || st.boot_id != boot ||
                        !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU)))) {
             error = "底盘会话、能力位或固件故障";
@@ -178,7 +194,7 @@ int run(const char* device, Trial& t, const char* log_path) {
         }
         if (!token) {
             cmd.publish(motion::wheelCmd({}));
-            if (now - start > 3s) { error = "握手或传感器启动超时"; break; }
+            if (now - start > 3s) { error = t.clear_fault ? "清故障或握手超时" : "握手或传感器启动超时"; break; }
             if (!requested) {
                 if (!ss || o.pairs < 30 || now-last_pair > 20ms || now-last_status > 50ms) continue;
                 if (st.state != motion::STATE_DISARMED || st.token || !st.boot_id ||
@@ -353,8 +369,9 @@ int motion::runChassisTrial(int argc, char** argv) {
         log_path = argv[argc-1];
         argc -= 2;
     }
+    argc = stripFaultClear(argc, argv, trial);
     if (!parse(argc, argv, trial)) {
-        std::fprintf(stderr, "chassis_v2 PORT --jog 1..4 | "
+        std::fprintf(stderr, "chassis_v2 [--clear-fault] PORT --jog 1..4 | "
                      "PORT (--forward-mm|--fast-forward-mm|--right-mm|--yaw-deg) SIGNED_VALUE CALIBRATION"
                      " [--log FILE]\n");
         return 2;
@@ -368,12 +385,13 @@ int motion::runChassisRoute(int argc, char** argv) {
     Trial trial;
     trial.odom.x = trial.odom.y = trial.odom.theta = 0.;
     trial.odom.tolerance_us = 2400;
+    argc = stripFaultClear(argc, argv, trial);
     const bool zero = argc == 5 && std::string(argv[4]) == "--zero";
     std::error_code log_error;
     if (argc < 5 || argc > 20 || (!zero && argc % 2) ||
         !motion::odom_v2::loadCalibration(argv[2], trial.odom, trial.sign) ||
         std::filesystem::exists(argv[3], log_error) || log_error) {
-        std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG "
+        std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG [--clear-fault] "
                              "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE ...)\n");
         return 2;
     }

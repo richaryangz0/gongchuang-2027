@@ -162,7 +162,7 @@ class ChassisTests(unittest.TestCase):
             fit(runs[:-1]+[(runs[-1][0], -1000)], 1)
 
     def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
-              bias=0., batch_ms=0, route=None, text=None):
+              bias=0., batch_ms=0, route=None, text=None, clear=False):
         sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
@@ -189,6 +189,8 @@ class ChassisTests(unittest.TestCase):
                 args.extend(("--log", trace))
             if route is not None:
                 args = [BIN.with_name("motion_main"), "--chassis-route", link.path, config, trace, *route]
+                if clear:
+                    args.append("--clear-fault")
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 start = last = sent = time.monotonic()
                 pending = []
@@ -306,6 +308,16 @@ class ChassisTests(unittest.TestCase):
             rows = drop.read_text()
             self.assertNotIn(",LEG_END,", rows)
             self.assertIn("reached=0;stopped=1", rows)
+
+    def test_clear_fault_is_noop_when_clean(self):
+        # 带 --clear-fault 但 407 本来没锁存时，不得发 CLEAR，也不得影响正常流程。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"noclear.evlog"
+            self.trial("--forward-mm", 50, trace=trace,
+                       route=("--forward-mm", "50"), clear=True)
+            rows = trace.read_text()
+            self.assertNotIn("SESSION_CLEAR", rows)
+            self.assertIn("reached=1;stopped=1", rows)
 
     def test_f407_text_is_logged(self):
         # Issue #94：407 的诊断文本夹在二进制帧之间，要按行进 evlog，且不计坏帧。
