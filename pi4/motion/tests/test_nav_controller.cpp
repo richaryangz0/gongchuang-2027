@@ -259,6 +259,53 @@ int main() {
               "斜向出库分量投影、合加速度和到站降速");
     }
 
+    // ---- 7. 全向模式（Issue #106 片 2）：不转身直接斜行到位 ----
+    {
+        NavController c;
+        check(c.mode() == NavController::Mode::ThreePhase, "默认仍是三段式");
+        check(c.setMode(NavController::Mode::Holonomic), "Idle 允许切全向");
+        NavPose p{0, 0, 0};
+        c.setTarget(0.30f, 0.30f, 0.0f);   // 目标在左前方 45°，朝向不变
+        double t = 0, peak_w = 0;
+        while (t < 20.0 && !c.arrived()) {
+            const BodyVel v = c.update(p, kDt);
+            simStep(p, v, kDt);
+            peak_w = std::max(peak_w, double(std::fabs(v.w)));
+            t += kDt;
+        }
+        check(c.arrived(), "全向模式收敛（<20s）", "t=" + std::to_string(t) + "s");
+        // 全程不该出现"先转到方位"的大角速度：航向本来就没变，w 只做微调
+        check(peak_w < 0.15, "全向模式不转身直接走", "peak_w=" + std::to_string(peak_w));
+        check(std::hypot(0.30f - p.x, 0.30f - p.y) < 0.006f &&
+              std::fabs(angleWrap(-p.theta)) < 0.05f,
+              "全向模式位置与航向同时到位");
+        // 到位后输出零速
+        const BodyVel stop = c.update(p, kDt);
+        check(stop.vx == 0 && stop.vy == 0 && stop.w == 0, "全向模式到位后零速");
+        // 跑动中不允许换模式
+        NavController d;
+        d.setTarget(.5f, 0, 0);
+        d.update(NavPose{0, 0, 0}, kDt);
+        check(!d.setMode(NavController::Mode::Holonomic), "运动中拒绝换模式");
+    }
+
+    // ---- 8. 全向模式：带航向变化（边走边转），三个量同时收敛 ----
+    {
+        NavController c;
+        c.setMode(NavController::Mode::Holonomic);
+        NavPose p{0, 0, 0};
+        c.setTarget(0.20f, -0.20f, 1.0f);   // 到右前方并把朝向转 1 rad
+        double t = 0;
+        while (t < 25.0 && !c.arrived()) { simStep(p, c.update(p, kDt), kDt); t += kDt; }
+        check(c.arrived(), "边走边转收敛（<25s）", "t=" + std::to_string(t) + "s");
+        // 位姿是激光点口径：中心到位 5 mm + 杆臂 0.14 m × 角度残差 0.05 rad ≈ 12 mm，
+        // 与 3b 的上界推导同口径（中心判据本身仍由控制器保证）。
+        const float laser_d = std::hypot(0.20f - p.x, -0.20f - p.y);
+        const float laser_eth = std::fabs(angleWrap(1.0f - p.theta));
+        check(laser_d < 0.014f && laser_eth < 0.05f, "边走边转位置与朝向同时到位",
+              "d=" + std::to_string(laser_d) + " eth=" + std::to_string(laser_eth));
+    }
+
     std::printf("\n=== motion_nav: %d 通过 / %d 失败 ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

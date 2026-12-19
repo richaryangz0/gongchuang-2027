@@ -140,8 +140,19 @@ inline void laserToCenter(const NavPose& p, float& cx, float& cy) {
 class NavController {
 public:
     enum class Phase : uint8_t { Idle, TurnToBearing, Drive, TurnToTheta, Arrived };
+    // Holonomic：位置与航向同时闭环，不再"先转到方位"。麦轮可以直接横移，
+    // 省掉整段转身时间；默认仍是 ThreePhase，调用方显式选择（Issue #106 片 2）。
+    enum class Mode : uint8_t { ThreePhase, Holonomic };
 
     explicit NavController(NavLimits lim = NavLimits()) : lim_(lim) {}
+
+    // 模式只在 Idle/Arrived 时切换，避免跑到一半换控制律。
+    bool setMode(Mode m) {
+        if (phase_ != Phase::Idle && phase_ != Phase::Arrived) return false;
+        mode_ = m;
+        return true;
+    }
+    Mode mode() const { return mode_; }
 
     // 下发新目标（世界系）：重置相位与斜坡状态。重复同一目标 = 幂等重走。
     void setTarget(float x, float y, float theta) {
@@ -162,6 +173,8 @@ public:
         const float dist = std::sqrt(ex * ex + ey * ey);
         const float eth = angleWrap(tgt_.theta - p.theta);
         const float ebear = angleWrap(std::atan2(ey, ex) - p.theta);
+
+        if (mode_ == Mode::Holonomic) return holonomicStep(ex, ey, dist, eth, p.theta, dt);
 
         float vx = 0, vy = 0, w = 0;   // vy 恒 0：三段式只在车头方向直行
         switch (phase_) {
@@ -221,11 +234,33 @@ public:
     const NavLimits& limits() const { return lim_; }
 
 private:
+    // 全向一步：位置误差直接按二维平移闭环（含末段限比保长），航向走同一套 P + 斜坡。
+    // 到位要求位置与航向**同时**进容差并保持 hold_s，避免"路过朝向"就判到位。
+    // 没有目标（Idle）或已到位（Arrived）时输出零速，与三段式一致。
+    BodyVel holonomicStep(double ex, double ey, double dist, double eth,
+                          double heading, double dt) {
+        if (phase_ == Phase::Idle || phase_ == Phase::Arrived) return BodyVel{};
+        double aim_x = ex, aim_y = ey;
+        endgameAxisBias(aim_x, aim_y);
+        BodyVel v = translationStep(lim_, BodyVel{prev_vx_, prev_vy_, 0.f}, aim_x, aim_y,
+                                    heading, dt);
+        v.w = translationYaw(lim_, prev_w_, eth, dist, dt);
+        prev_vx_ = v.vx; prev_vy_ = v.vy; prev_w_ = v.w;
+        if (dist < lim_.arrive_m && std::fabs(eth) < lim_.arrive_th) {
+            hold_t_ += dt;
+            if (hold_t_ >= lim_.hold_s) { phase_ = Phase::Arrived; arrived_ = true; }
+        } else {
+            hold_t_ = 0;
+        }
+        return v;
+    }
+
     float clampW(float w) const { return std::clamp(w, -lim_.w_max, lim_.w_max); }
 
     NavLimits lim_;
     NavPose tgt_{};
     Phase phase_ = Phase::Idle;
+    Mode mode_ = Mode::ThreePhase;
     float hold_t_ = 0;
     float prev_vx_ = 0, prev_vy_ = 0, prev_w_ = 0;
     bool arrived_ = false;
