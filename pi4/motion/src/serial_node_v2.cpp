@@ -124,7 +124,53 @@ void SerialNodeV2::sendSessionCmdTick() {
     uint8_t frame[FRAME_MAX];
     const size_t len = buildFrame(TYPE_SESSION_CMD, uint16_t(st_.tx_session & 0xFFFF),
                                   payload, sizeof(payload), frame);
-    if (writeAll(frame, len)) ++st_.tx_session;
+    if (writeAll(frame, len)) {
+        if (chassis_ && evlog_)
+            evlog_->cmd(evlogNowUs(), "pi:link", uint16_t(st_.tx_session), sc.mode, sc.wheel);
+        ++st_.tx_session;
+    }
+}
+
+void SerialNodeV2::handleWheelFault() {
+    const auto* p = parser_.lastPayload;
+    if (st_.wheel_fault[0] || parser_.lastLen != WHEEL_FAULT_PAYLOAD_LEN ||
+        p[0] != PROTO_V2_VERSION || p[1] > 10 || !p[2] || p[2] > 7 ||
+        p[3] > 4 || p[22] > 8 || p[23] || (boot_id_ && getU32(p+4) != boot_id_))
+        return;
+    char raw[17]{};
+    for (unsigned i=0; i<p[22]; ++i)
+        std::snprintf(raw+2*i, 3, "%02X", unsigned(p[28+i]));
+    const uint32_t esr = getU32(p+16);
+    std::snprintf(st_.wheel_fault, sizeof st_.wheel_fault,
+                  "boot=%u;at_us=%u;stage=%u;cause=%u;addr=%u;fn=%02X;pass=%u;elapsed_us=%u;"
+                  "rpm_valid=%u;rpm=%d;esr=%08X;tec=%u;rec=%u;lec=%u;limit=%u;rx_id=%X;rx=%s",
+                  getU32(p+4), getU32(p+8), unsigned(p[1]), unsigned(p[2]), unsigned(p[3]),
+                  unsigned(p[20]), unsigned(p[21]), getU32(p+12), unsigned(p[2]==5),
+                  int(getI16(p+24)), esr, (esr>>16)&255u, esr>>24, (esr>>4)&7u,
+                  unsigned(getU16(p+26)), getU32(p+36), p[22] ? raw : "none");
+    if (evlog_) evlog_->event(evlogNowUs(), "pi:link", "WHEEL_FAULT", st_.wheel_fault);
+}
+
+void SerialNodeV2::handleTextByte(uint8_t b) {
+    // Issue #94：407 的诊断文本（首错 wfault、每秒 imutrace）和二进制帧走同一条
+    // USB CDC。帧之外的字节按行凑齐，写进 evlog 再转一份 stderr 方便现场看。
+    // 这里只记录：不计 crc_errors、不影响 80/100 ms 反馈超时、不参与控制。
+    if (b == '\r') return;
+    if (b == '\n') {
+        if (text_len_ >= 4) {
+            text_[text_len_] = '\0';
+            if (evlog_) evlog_->event(evlogNowUs(), "pi:f407", "F407_TEXT", text_);
+            std::fprintf(stderr, "[f407] %s\n", text_);
+            std::fflush(stderr);
+        }
+        text_len_ = 0;
+        return;
+    }
+    if (b < 0x20 || b > 0x7e) {   // 二进制噪声：丢掉半行，重新等行首
+        text_len_ = 0;
+        return;
+    }
+    if (text_len_ + 1 < sizeof text_) text_[text_len_++] = char(b);
 }
 
 void SerialNodeV2::handleStatusFrame() {
@@ -147,11 +193,31 @@ void SerialNodeV2::handleStatusFrame() {
     }
     const bool chassis_peer = (s.capabilities & CAP_MOTION) && !(s.capabilities & CAP_AXES);
     if (chassis_) {
-        if (!boot_id_ && (s.state != STATE_DISARMED || s.token)) {
+        if (!boot_id_ && (s.state != STATE_DISARMED || s.token) &&
+            !(clear_fault_ && s.state == STATE_FAULT && !s.token)) {
             ending_ = true;
             return;
         }
         if (!boot_id_) boot_id_ = s.boot_id;
+        // 显式解锁存（#92 的 Pi 侧）。只在武装之前尝试；协议要求 407 当前 FAULT 且
+        // live_faults=0，这个门槛在 407 内部，Pi 每 100 ms 发起一次，最多 5 次。
+        if (clear_fault_ && !clear_done_ && hs_ == Hs::HELLO && !token_) {
+            if (s.faults || s.state == STATE_FAULT) {
+                const auto now = clock_::now();
+                if (clear_tries_ >= 5) {
+                    if (evlog_) evlog_->event(evlogNowUs(), "pi:link", "SESSION_CLEAR", "ok=0");
+                    ending_ = true;
+                } else if (now - last_clear_ > std::chrono::milliseconds(100)) {
+                    last_clear_ = now;
+                    sendControl(CTRL_CLEAR, 0);
+                    ++clear_tries_;
+                }
+                return;   // 等 407 处理完再看状态
+            }
+            clear_done_ = true;
+            if (clear_tries_ && evlog_)
+                evlog_->event(evlogNowUs(), "pi:link", "SESSION_CLEAR", "ok=1");
+        }
         if (!chassis_peer || !(s.capabilities & CAP_IMU) || !boot_id_ || s.boot_id != boot_id_ ||
             s.version != PROTO_V2_VERSION || s.reserved || s.faults ||
             (token_ && s.token != token_) ||
@@ -215,6 +281,7 @@ void SerialNodeV2::handleImuFrame() {
     unpackImu(parser_.lastPayload, m);
     m.seq = parser_.lastSeq;                 // SEQ 在帧头，不在载荷
     ++st_.rx_imu;
+    if (chassis_) chassis_samples.imu(m);
     mb_imu_.publish(m);
 }
 
@@ -345,8 +412,11 @@ void SerialNodeV2::step() {
         last_rx_ = clock_::now();
         for (ssize_t i = 0; i < n; ++i) {
             if (parser_.feed(&buf[i], 1) > 0) {
+                text_len_ = 0;   // 帧完成：先前累积的可打印字节属于该帧，不能当文本
                 if (parser_.lastType == TYPE_STATUS && parser_.lastLen == STATUS_PAYLOAD_LEN)
                     handleStatusFrame();
+                else if (parser_.lastType == TYPE_WHEEL_FAULT && chassis_)
+                    handleWheelFault();
                 else if (parser_.lastType == TYPE_IMU && parser_.lastLen == IMU_PAYLOAD_LEN)
                     handleImuFrame();
                 else if (parser_.lastType == TYPE_AXES_STATE && axes_enabled_) {
@@ -365,11 +435,16 @@ void SerialNodeV2::step() {
                     if (unpackEncoder(parser_.lastPayload, parser_.lastLen, m)) {
                         m.seq = parser_.lastSeq;
                         ++st_.rx_encoder;
+                        if (chassis_) chassis_samples.encoder(m);
                         if (mb_encoder_) mb_encoder_->publish(m);
                     } else {
                         ++st_.bad_encoder;
                     }
                 }
+            } else if (parser_.inFrame()) {
+                text_len_ = 0;   // 帧内：payload 里的 0x0A 不能当换行
+            } else {
+                handleTextByte(buf[i]);   // 帧外字节：只按文本记录（Issue #94）
             }
         }
         st_.crc_errors = parser_.crcErrors();

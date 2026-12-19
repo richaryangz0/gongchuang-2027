@@ -5,25 +5,27 @@ from pathlib import Path
 import struct
 import time
 
-from f407sim import SimF407, POD_MM_PER_COUNT, STEPS_PER_MOTOR_REV
+from f407sim import SimF407, STEPS_PER_MOTOR_REV
 
 
 @lru_cache(maxsize=1)
 def load_core():
-    path = Path(__file__).resolve().parents[1]/"motion/build/libsim_f407_core.so"
+    name = "libsim_f407_core.so"
+    path = Path(__file__).resolve().parents[1]/"motion/build"/name
     if not path.is_file():
-        raise RuntimeError("缺少 libsim_f407_core.so，请先构建 sim_nav_v2")
+        raise RuntimeError(f"缺少 {name}，请先构建 sim_nav_v2")
     lib = ct.CDLL(str(path))
     ptr, u16, u32, size = ct.c_void_p, ct.c_uint16, ct.c_uint32, ct.c_size_t
     for f, ret, params in (
         (lib.gc_host_size, size, []),
-        (lib.gc_host_enable_bus, None, [ptr, ct.c_uint8, ct.c_uint8]),
+        (lib.gc_host_enable_bus, None, [ptr] + [ct.c_uint8]*4),
         (lib.gc_host_wheels, u32, [ptr, ptr]),
         (lib.gc_host_drive, size, [ct.c_uint8, ct.c_int32, u16, ptr]),
         (lib.gc_host_init, ct.c_int, [ptr, u32]),
         (lib.gc_host_poll, ct.c_int, [ptr, u32, ct.c_char_p, size, ptr]),
         (lib.gc_host_axes, size, [ptr, u32, u16, ct.c_char_p, ptr]),
         (lib.gc_host_status, size, [ptr, u32, u16, ptr]),
+        (lib.gc_host_wheel_fault, size, [ptr, u16, ptr]),
         (lib.gc_host_fast, size, [ptr, u32, u16, u16, u32, u32, ct.c_int16, ct.c_int32, ptr]),
     ):
         f.argtypes, f.restype = params, ret
@@ -40,13 +42,21 @@ class Firmware407(SimF407):
         self.drive_frames = {}
         self.wheel_input = self.wheel_output = None
         self.bus_steps = None
+        self.next_fault_us = 0
+        self.motor_signs = (1, 1, 1, 1)
         self.speed_writes = 0
         if not self.lib.gc_host_init(self.ctx, self.boot_id):
             raise RuntimeError("虚拟 MPU6050 初始化失败")
 
-    def enable_wheel_bus(self, chassis_only=False, drop_speed_ack=0):
+    def enable_wheel_bus(self, chassis_only=False, drop_speed_ack=0, *,
+                         drop_disable_ack=0, moving_at_verify=0, installed=False):
+        """故障按 CAN 地址注入，0 表示关闭。实车 Pi 配置已经对右侧电机反号。"""
+        faults = (drop_speed_ack, drop_disable_ack, moving_at_verify)
+        if any(addr not in range(5) for addr in faults):
+            raise ValueError("CAN 地址应为 1..4，0 表示不注入")
+        self.motor_signs = (1, -1, 1, -1) if installed else (1, 1, 1, 1)
         self.bus_steps = (ct.c_int16 * 4)()
-        self.lib.gc_host_enable_bus(self.ctx, chassis_only, drop_speed_ack)
+        self.lib.gc_host_enable_bus(self.ctx, chassis_only, *faults)
 
     def _request(self, addr, value, rpm=0):
         n = self.lib.gc_host_drive(addr, value, rpm, self.buf)
@@ -60,7 +70,9 @@ class Firmware407(SimF407):
     def _wheel_targets(self):
         if self.bus_steps is not None:
             self.speed_writes = self.lib.gc_host_wheels(self.ctx, self.bus_steps)
-            return list(self.bus_steps)
+            # 物理装配由逐轴观察独立给出，避免直接逆用固件配置把错线抵消。
+            rr, rl, fl, fr = self.bus_steps
+            return [step*sign for step, sign in zip((fl, fr, rl, rr), self.motor_signs)]
         if self.wheel_input != tuple(self.targets):
             applied = []
             for addr, value in enumerate(self.targets, 1):
@@ -118,7 +130,7 @@ class Firmware407(SimF407):
         self._poll(round((time.monotonic() if now is None else now)*1e6), data)
 
     def _fast_frames(self, now_us):
-        a, b = (round(d/POD_MM_PER_COUNT) for d in self.pod_disp)
+        a, b = self._pod_counts()
         n = self.lib.gc_host_fast(self.ctx, now_us, self.tx_seq, self.enc_seq,
                                   a, b, self._gyro_raw(), self.imu_offset_us, self.buf)
         if n != 60:
@@ -133,6 +145,17 @@ class Firmware407(SimF407):
         if n != 46:
             raise RuntimeError("407 Core 五轴反馈失败")
         return self.buf[:n]
+
+    def tick(self, now, dt):
+        frames = super().tick(now, dt)
+        now_us = round(now*1e6)
+        if self.bus_steps is not None and self.faults & 4 and now_us >= self.next_fault_us:
+            n = self.lib.gc_host_wheel_fault(self.ctx, self.tx_seq, self.buf)
+            if n:
+                frames.append(self.buf[:n])
+                self.tx_seq += 1
+                self.next_fault_us = now_us + 250000
+        return frames
 
     def _status_frame(self, now_us):
         n = self.lib.gc_host_status(self.ctx, now_us, self.tx_seq, self.buf)

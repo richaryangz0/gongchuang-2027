@@ -1,15 +1,15 @@
 [CmdletBinding()]
-param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed, [switch]$Chassis, [switch]$ImuDiag, [switch]$ChassisImuDiag)
+param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed, [switch]$Chassis, [switch]$ImuDiag, [switch]$ChassisImuDiag, [switch]$ChassisFast)
 $ErrorActionPreference = 'Stop'
 $gcRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Uv4Path) { $Uv4Path = 'D:\Keil5\UV4\UV4.exe' }
 if (-not (Test-Path -LiteralPath $Uv4Path)) { throw 'Set GC_KEIL_UV4 or pass -Uv4Path to locate UV4.exe.' }
 $gcProject = Join-Path $gcRoot '407\407_pj.uvprojx'
 $gcBuildName = 'keil-build'
-if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent + [int]$Chassis.IsPresent + [int]$ImuDiag.IsPresent + [int]$ChassisImuDiag.IsPresent) -gt 1) {
+if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent + [int]$Chassis.IsPresent + [int]$ImuDiag.IsPresent + [int]$ChassisImuDiag.IsPresent + [int]$ChassisFast.IsPresent) -gt 1) {
     throw 'Select one diagnostic build.'
 }
-if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisImuDiag) {
+if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisImuDiag -or $ChassisFast) {
     $gcConfig = [IO.File]::ReadAllText($gcProject)
     $gcDefine = '<Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>'
     if (-not $gcConfig.Contains($gcDefine)) { throw 'CAN6: expected Target 1 preprocessor options not found.' }
@@ -20,14 +20,11 @@ if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisI
         $gcOutput = 'ImuDiag'
         $gcFlags = ',BOARD_USB_TEST=5,BOARD_CHASSIS_ENABLE=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=0,BOARD_LCD_ENABLE=0,BOARD_IMU_ENABLE=1'
     }
-    if ($Chassis) {
-        $gcOutput = 'Chassis'
+    if ($Chassis -or $ChassisImuDiag -or $ChassisFast) {
+        $gcOutput = if ($ChassisFast) { 'ChassisFast' } elseif ($ChassisImuDiag) { 'ChassisImuDiag' } else { 'Chassis' }
         $gcFlags = ',BOARD_CHASSIS_ENABLE=1,BOARD_USB_TEST=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=1,BOARD_IMU_ENABLE=1,BOARD_LCD_ENABLE=1'
-    }
-    if ($ChassisImuDiag) {
-        # 底盘主循环 + IMU 诊断探针：与 Chassis 完全相同的入口与宏，仅多 BOARD_IMU_TRACE=1。
-        $gcOutput = 'ChassisImuDiag'
-        $gcFlags = ',BOARD_CHASSIS_ENABLE=1,BOARD_USB_TEST=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=1,BOARD_IMU_ENABLE=1,BOARD_LCD_ENABLE=1,BOARD_IMU_TRACE=1'
+        if ($ChassisImuDiag) { $gcFlags += ',BOARD_IMU_TRACE=1' }
+        if ($ChassisFast) { $gcFlags += ',CHASSIS_MAX_STEPS_S=2600' }
     }
     $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', "$gcFlags</Define>"))
     $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', "<OutputName>F407_$gcOutput</OutputName>")

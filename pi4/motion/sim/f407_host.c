@@ -35,10 +35,13 @@ static int reg_write(void *ctx, uint8_t address, uint8_t reg, uint8_t val) {
 
 size_t gc_host_size(void) { return sizeof(Host); }
 
-void gc_host_enable_bus(Host *h, uint8_t chassis_only, uint8_t drop_speed_ack) {
+void gc_host_enable_bus(Host *h, uint8_t chassis_only, uint8_t drop_speed_ack,
+                        uint8_t drop_disable_ack, uint8_t moving_at_verify) {
     h->wheels.active = 1;
     h->wheels.chassis_only = chassis_only;
     h->wheels.drop_speed_ack = drop_speed_ack;
+    h->wheels.drop_disable_ack = drop_disable_ack;
+    h->wheels.moving_at_verify = moving_at_verify;
 }
 
 uint32_t gc_host_wheels(Host *h, int16_t *out) {
@@ -117,6 +120,14 @@ int gc_host_poll(Host *h, uint32_t now, const uint8_t *data, size_t n, uint8_t o
     for (unsigned i=0; i<5; ++i)
         wire_put32(out+64+4*i, (uint32_t)h->axes.goal[i]);
     return length;
+}
+
+size_t gc_host_wheel_fault(Host *h, uint16_t seq, uint8_t *out) {
+    WireFrame f;
+    if (!wheel_fault_frame(&h->wheels.group, &f, h->safety.boot_id, 0))
+        return 0;
+    f.seq = seq;
+    return wire_encode(out, &f);
 }
 
 size_t gc_host_status(Host *h, uint32_t now, uint16_t seq, uint8_t *out) {

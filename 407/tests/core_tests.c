@@ -127,7 +127,7 @@ static void test_safety(void) {
     CHECK(!safety_receive(&s, &f, 230001, 0));
     f = command(old_token, 1, 100);
     CHECK(!safety_receive(&s, &f, 240000, 0));
-    f = command(s.token, 1, 4001);
+    f = command(s.token, 1, CMD_LIMIT_STEPS_S + 1);
     CHECK(!safety_receive(&s, &f, 240001, 0));
     f = command(s.token, 1, 100);
     f.data[14] = 1;
@@ -237,22 +237,33 @@ typedef struct {
     int status, sends, aborts;
     uint8_t len[4], bytes[32];
     unsigned used;
+    uint8_t busy[PD42_MAX_FRAGS]; /* 模拟三个 CAN 邮箱 */
 } FakeCAN;
 static int send_can(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     FakeCAN *f = ctx;
+    int mb;
     CHECK((id == 0x1001 || id == 5 || id == 6) && f->sends < 4);
+    for (mb = 0; mb < (int)PD42_MAX_FRAGS; ++mb)
+        if (!f->busy[mb]) break;
+    CHECK(mb < (int)PD42_MAX_FRAGS);
+    f->busy[mb] = 1;
     f->len[f->sends++] = n;
     memcpy(f->bytes + f->used, p, n);
     f->used += n;
-    return 0;
+    return mb;
 }
 static int poll_can(void *ctx, int mb) {
-    CHECK(mb == 0);
-    return ((FakeCAN *)ctx)->status;
+    FakeCAN *f = ctx;
+    CHECK(mb >= 0 && mb < (int)PD42_MAX_FRAGS && f->busy[mb]);
+    if (f->status <= 0) return f->status;
+    f->busy[mb] = 0;
+    return 1;
 }
 static void abort_can(void *ctx, int mb) {
-    CHECK(mb == 0);
-    ++((FakeCAN *)ctx)->aborts;
+    FakeCAN *f = ctx;
+    CHECK(mb >= 0 && mb < (int)PD42_MAX_FRAGS && f->busy[mb]);
+    f->busy[mb] = 0;
+    ++f->aborts;
 }
 static void test_pd42(void) {
     PD42Request r;
@@ -294,18 +305,19 @@ static void test_pd42(void) {
     pd42_transaction_init(&t, b, 0);
     CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
     pd42_tick(&t, 1);
-    CHECK(fake.sends == 1);
+    /* 整帧一次排进两个邮箱，帧内间隔交给控制器，不再等上一片确认。 */
+    CHECK(fake.sends == 2 && fake.len[0] == 8 && fake.len[1] == 3);
+    CHECK(!memcmp(fake.bytes, speed, 11));
+    CHECK(t.state == PD42_TX && t.pos == 0);
     pd42_tick(&t, 2);
-    CHECK(fake.sends == 1 && t.state == PD42_TX); /* Pending */
+    CHECK(t.state == PD42_TX); /* Pending */
     pd42_receive(&t, 1, 1, 0, ack, 6, 3);
     CHECK(t.state == PD42_TX); /* premature ACK */
     fake.status = 1;
     pd42_tick(&t, 4);
+    CHECK(t.state == PD42_TX && t.pos == 8); /* 第一片完成 */
     pd42_tick(&t, 5);
-    CHECK(fake.sends == 2 && fake.len[0] == 8 && fake.len[1] == 3);
-    CHECK(!memcmp(fake.bytes, speed, 11));
-    pd42_tick(&t, 6);
-    CHECK(t.state == PD42_ACK);
+    CHECK(t.state == PD42_ACK);              /* 第二片完成 */
     pd42_receive(&t, 2, 1, 0, ack, 6, 7);
     CHECK(t.state == PD42_ACK);
     pd42_receive(&t, 1, 0, 0, ack, 6, 7);
@@ -321,14 +333,15 @@ static void test_pd42(void) {
     fake.status = 0;
     pd42_tick(&t, 11001);
     pd42_tick(&t, 14000);
-    CHECK(t.state == PD42_ERROR && fake.aborts == 1);
+    CHECK(t.state == PD42_ERROR && fake.aborts == 2);
+    CHECK(t.failure == PD42_TX_TIMEOUT);
     CHECK(!pd42_begin(&t, 0x1001, 1, &r, 50000)); /* no implicit retry */
     memset(&fake, 0, sizeof(fake));
     pd42_transaction_init(&t, b, 0);
     CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
     pd42_tick(&t, 0);
     pd42_cancel(&t, 1);
-    CHECK(fake.aborts == 1);
+    CHECK(fake.aborts == 2);
     CHECK(pd42_speed_mode(&r, 1) && r.bytes[4] == 0x29);
     CHECK(pd42_enable(&r, 1, 1) && r.bytes[3] == 0 && r.bytes[4] == 0xc0);
     CHECK(pd42_enable(&r, 1, 0) && r.bytes[3] == 1 && r.bytes[4] == 0xc1);
@@ -372,7 +385,7 @@ static void test_pd42_replies(void) {
     pd42_transaction_init(&t, bus, 0);
     now = deliver_tx(&t, &fake, &r);
     pd42_receive(&t, 1, 1, 0, wrong_echo, 7, now);
-    CHECK(t.state == PD42_ERROR);
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_BAD_STATUS);
     CHECK(pd42_read_rpm(&r, 1));
     pd42_transaction_init(&t, bus, 0);
     now = deliver_tx(&t, &fake, &r);
@@ -383,7 +396,7 @@ static void test_pd42_replies(void) {
     pd42_transaction_init(&t, bus, 0);
     (void)deliver_tx(&t, &fake, &r);
     pd42_receive(&t, 1, 1, 0, rpm, 8, 30000); /* late valid ACK */
-    CHECK(t.state == PD42_ERROR);
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_ACK_TIMEOUT);
     pd42_transaction_init(&t, bus, 0);
     memset(&fake, 0, sizeof(fake));
     fake.status = -1;
@@ -391,6 +404,37 @@ static void test_pd42_replies(void) {
     pd42_tick(&t, 0);
     pd42_tick(&t, 1);
     CHECK(t.state == PD42_ERROR && fake.aborts == 1);
+    CHECK(t.failure == PD42_TX_FAILED);
+    ++checks;
+}
+static void test_pd42_early_reply_diag(void) {
+    PD42Transaction t;
+    PD42Request r;
+    FakeCAN fake = {0};
+    PD42Bus bus = {&fake, send_can, poll_can, abort_can};
+    /* 现场两次首错的原始回包：分片中途驱动器判帧尾错误。 */
+    const uint8_t tail_error[] = {0xc5, 1, 0xf1, 0xe3, 0x9c, 0x5c};
+    CHECK(pd42_speed(&r, 1, 60, 100));
+    pd42_transaction_init(&t, bus, 0);
+    CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
+    pd42_tick(&t, 0);
+    /* 两片在同一次调用里排进邮箱：帧内间隔不再由主循环周期决定。 */
+    CHECK(fake.sends == 2 && t.frags == 2);
+    CHECK(t.frag_sent_us[0] == 0 && t.frag_sent_us[1] == 0 && t.queued_end == 11);
+    pd42_tick(&t, 500); /* 两个邮箱都还在发 */
+    CHECK(t.state == PD42_TX && !t.frag_done_us[0]);
+    /* 回包早到：状态还是 TX，判定行为不变（仍然丢弃），只留时序。 */
+    pd42_receive(&t, 1, 1, 0, tail_error, 6, 600);
+    CHECK(t.state == PD42_TX && t.early_count == 1 && t.early_state == PD42_TX);
+    CHECK(t.early_us == 600 && t.early_sent == 11);
+    fake.status = 1;
+    pd42_tick(&t, 700);
+    CHECK(t.frag_done_us[0] == 700 && t.pos == 8 && t.state == PD42_TX);
+    pd42_tick(&t, 800);
+    CHECK(t.frag_done_us[1] == 800 && t.pos == 11 && t.state == PD42_ACK);
+    pd42_tick(&t, 30001); /* 30 ms 内没有第二包，仍按 ACK 超时收尾 */
+    CHECK(t.state == PD42_ERROR && t.failure == PD42_ACK_TIMEOUT);
+    CHECK(t.frags == 2 && t.frag_sent_us[1] == t.frag_sent_us[0]);
     ++checks;
 }
 typedef struct {
@@ -469,7 +513,7 @@ static void test_encoder(void) {
     CHECK(e.total == -2);
     CHECK(!encoder_update(&e, 0xfffffffcu)); /* 重复读数不产生增量 */
     CHECK(e.total == -2);
-    /* 16 位定时器（TIM4）：同样的回绕在 65536 处也必须连续 */
+    /* 16 位定时器（TIM3）：同样的回绕在 65536 处也必须连续 */
     encoder_init(&e, 65530u, 0xffffu);
     CHECK(encoder_update(&e, 3u) == 9);
     CHECK(encoder_update(&e, 65530u) == -9);
@@ -489,6 +533,13 @@ static void test_encoder(void) {
     encoder_init(&e, 0, 0xffffffffu);
     CHECK(encoder_update(&e, 0x7fffffffu) > 0);
     CHECK(encoder_distance_um(&e) > 0);
+    /* 累计字段是模 2^32 的补码，正反向跨 i32 边界时不允许有符号溢出。 */
+    CHECK(encoder_update(&e, 0x80000000u) == 1 && e.total == INT32_MIN);
+    CHECK(encoder_update(&e, 0x7fffffffu) == -1 && e.total == INT32_MAX);
+    encoder_init(&e, 0u, 0xffffu);
+    e.total = INT32_MAX;
+    CHECK(encoder_update(&e, 1u) == 1 && e.total == INT32_MIN);
+    CHECK(encoder_update(&e, 0xffffu) == -2 && e.total == INT32_MAX - 1);
     ++checks;
 }
 typedef struct {
@@ -840,6 +891,7 @@ int main(void) {
     test_can6_speed();
     test_drive();
     test_pd42_replies();
+    test_pd42_early_reply_diag();
     test_imu();
     test_encoder();
     test_pd42_sched();

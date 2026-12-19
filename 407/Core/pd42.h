@@ -15,8 +15,10 @@
 #define GC_PD42_H
 #include <stdint.h>
 #define PD42_MAX_PACKET 18u   /* 一帧最大字节数（含帧头尾和校验） */
+#define PD42_MAX_FRAGS 3u     /* 一帧最多拆几个标准 CAN 帧（8+8+2） */
 /* 事务状态 */
 enum { PD42_IDLE = 0, PD42_TX = 1, PD42_ACK = 2, PD42_OK = 3, PD42_ERROR = 4 };
+enum { PD42_ACK_TIMEOUT = 1, PD42_TX_TIMEOUT, PD42_TX_FAILED, PD42_BAD_STATUS };
 /* 一帧请求：bytes=帧字节, len=发送长度, reply_len=期望回帧长度 */
 typedef struct {
     uint8_t bytes[18], len, reply_len;
@@ -33,8 +35,24 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
-    uint8_t state, pos, fragment_len, rx_len, extended, reply[18];
-    int mailbox;
+    uint8_t state, pos, rx_len, extended, reply[18], failure;
+    /* ---- 分片排队 ----
+     * 整帧一次排进多个 CAN 邮箱，由控制器连续发送。若一片一片等上一片“发送完成”
+     * 再发下一片，帧内间隔就等于主循环周期（I2C 采样等阻塞可达 2 ms），超过手册
+     * 4.1 第 6 条的“字节间隔不超过 1 个字节周期”，驱动器会判帧尾错误（0xE3）。 */
+    int8_t mb[PD42_MAX_FRAGS];     /* 在途邮箱号，按发送顺序 */
+    uint8_t mb_len[PD42_MAX_FRAGS];/* 每个在途分片的字节数 */
+    uint8_t mb_count;              /* 在途邮箱数 */
+    uint8_t queued_end;            /* 已交给总线的字节数 */
+    /* ---- 分片与回包时序诊断（只观测，不参与判定）---- */
+    uint32_t frag_sent_us[PD42_MAX_FRAGS];  /* 每片交给总线的时刻，相对 started_us */
+    uint32_t frag_done_us[PD42_MAX_FRAGS];  /* 每片发送完成的时刻，相对 started_us */
+    uint32_t early_us;      /* 未进入 ACK 就收到合法回包的到达时刻，相对 started_us */
+    uint8_t frags;          /* 已成功交给总线的分片数 */
+    uint8_t frags_done;     /* 已确认发送完成的分片数 */
+    uint8_t early_state;    /* 收到上面那包时的状态；0 表示没有早到回包 */
+    uint8_t early_sent;     /* 收到上面那包时已交给总线的字节数 */
+    uint8_t early_count;    /* 早到回包累计次数 */
 } PD42Transaction;
 /* ---- 构造请求帧（返回 1=成功，0=参数非法）---- */
 int pd42_speed_mode(PD42Request *r, uint8_t address);  /* 设为速度模式 */
