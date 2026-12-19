@@ -136,7 +136,9 @@ int run(const char* device, Trial& t, const char* log_path) {
         lim.v_max = leg.fast_forward ? .20f : (long_forward ? .08f : .05f);
         wheel_limit = leg.fast_forward ? 2600 : 1066;
         lim.w_max = spin ? float(20. * radians_per_degree) : .20f;
-        lim.arrive_th = .025f;
+        // 转角与平移分开到位门限（Issue #96）：平移沿用 1.43°，原地转收到 0.29°，
+        // 否则控制器在"自认为还差 1.43°"时就判 settled，系统性少转。
+        lim.arrive_th = spin ? .005f : .025f;
         const double nominal = std::max(leg.x/lim.v_max, std::abs(leg.yaw)/lim.w_max);
         trial_timeout = std::chrono::duration<double>(std::max(6., nominal+4.));
         settled = last_progress = leg_started = now;
