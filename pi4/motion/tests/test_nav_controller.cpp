@@ -83,6 +83,22 @@ int main() {
         check(std::abs(std::hypot(dx, dy) - len0) < 1e-12, "限比保持矢量长度");
         check(std::abs(std::abs(dy / dx) - 4.) < 1e-9, "45° 末段压成 1:4");
 
+        // 四象限回归（PR #104 审查补充）：门外必须继续给速度、门内必须停。
+        // 4+4 mm 的欧氏距离 5.657 mm > arrive_m，限比后仍须非零给定。
+        const auto lim4 = NavLimits::matchProfile();
+        for (double a : {-.004, .004})
+            for (double b : {-.004, .004}) {
+                double bx = a, by = b;
+                endgameAxisBias(bx, by);
+                const auto v = translationStep(lim4, BodyVel{}, bx, by, 0., .020);
+                check(v.vx * a > 0 && v.vy * b > 0,
+                      "4+4 mm 在到位圈外，必须继续给速度");
+                bx = a * .75; by = b * .75;
+                endgameAxisBias(bx, by);
+                const auto stop = translationStep(lim4, BodyVel{}, bx, by, 0., .020);
+                check(stop.vx == 0 && stop.vy == 0, "3+3 mm 已在到位圈内，输出零速");
+            }
+
         dx = .0130; dy = .0010;
         endgameAxisBias(dx, dy);
         check(dx == .0130 && dy == .0010, "接近单轴时不限比");

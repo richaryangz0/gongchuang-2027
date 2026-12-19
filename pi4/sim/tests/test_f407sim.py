@@ -147,6 +147,17 @@ class SimTests(unittest.TestCase):
         s.feed(control(4), .22)
         self.assertEqual(s.state, STATE_DISARMED)
 
+    def test_wheel_envelope_bounds(self):
+        """包络边界：等于上限合法，超过 1 步整帧拒绝（PR #104 审查补充）。"""
+        self.arm()
+        s = self.sim
+        s.feed(command(self.token, 1, [MAX_WHEEL_STEPS]*4), 0)
+        self.assertEqual(s.targets, [MAX_WHEEL_STEPS]*4)
+        before = s.reject_count
+        s.feed(command(self.token, 2, [MAX_WHEEL_STEPS + 1]*4), .01)
+        self.assertEqual(s.reject_count, before + 1)
+        self.assertEqual(s.targets, [MAX_WHEEL_STEPS]*4)  # 拒绝后保留上一组合法目标
+
     def test_invalid_fields_do_not_feed_watchdog(self):
         self.arm()
         s = self.sim

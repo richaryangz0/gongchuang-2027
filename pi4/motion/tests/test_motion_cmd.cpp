@@ -176,7 +176,7 @@ int main() {
         if (w > wheelMax) wheelMax = w;
     }
     check(wheelOk, "轮速非零（闭环驱动中）");
-    check(wheelMax <= int(motion::MAX_WHEEL_STEPS), "轮速 ≤ ±4000 包络",
+    check(wheelMax <= int(motion::MAX_WHEEL_STEPS), "轮速在包络内（当前 ±6400）",
           std::to_string(wheelMax));
     bool servo0 = true;
     for (int i = 14; i < 20; ++i) servo0 = servo0 && p[i] == 0;
