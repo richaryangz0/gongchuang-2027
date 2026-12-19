@@ -124,7 +124,11 @@ void SerialNodeV2::sendSessionCmdTick() {
     uint8_t frame[FRAME_MAX];
     const size_t len = buildFrame(TYPE_SESSION_CMD, uint16_t(st_.tx_session & 0xFFFF),
                                   payload, sizeof(payload), frame);
-    if (writeAll(frame, len)) ++st_.tx_session;
+    if (writeAll(frame, len)) {
+        if (chassis_ && evlog_)
+            evlog_->cmd(evlogNowUs(), "pi:link", uint16_t(st_.tx_session), sc.mode, sc.wheel);
+        ++st_.tx_session;
+    }
 }
 
 void SerialNodeV2::handleWheelFault() {

@@ -50,8 +50,12 @@ add_executable(serial_v2_smoke src/serial_v2_smoke.cpp)
 target_link_libraries(serial_v2_smoke PRIVATE motion_core)
 target_compile_options(serial_v2_smoke PRIVATE -Wall -Wextra)
 
+add_library(chassis_session STATIC src/chassis_session.cpp)
+target_link_libraries(chassis_session PUBLIC motion_core)
+target_compile_options(chassis_session PRIVATE -Wall -Wextra)
+target_link_libraries(motion_main PRIVATE chassis_session)
 add_executable(chassis_v2 src/chassis_v2.cpp)
-target_link_libraries(chassis_v2 PRIVATE motion_core)
+target_link_libraries(chassis_v2 PRIVATE chassis_session)
 target_compile_options(chassis_v2 PRIVATE -Wall -Wextra)
 
 add_executable(ops9_replay src/ops9_replay.cpp)

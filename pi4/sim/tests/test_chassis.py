@@ -162,7 +162,7 @@ class ChassisTests(unittest.TestCase):
             fit(runs[:-1]+[(runs[-1][0], -1000)], 1)
 
     def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
-              bias=0., batch_ms=0):
+              bias=0., batch_ms=0, route=None):
         sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
@@ -184,11 +184,14 @@ class ChassisTests(unittest.TestCase):
                 args.append(config)
             if trace:
                 args.extend(("--log", trace))
+            if route is not None:
+                args = [BIN.with_name("motion_main"), "--chassis-route", link.path, config, trace, *route]
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 start = last = sent = time.monotonic()
                 pending = []
                 directions = [0]*4
                 reports = []
+                cutoff = False
                 try:
                     while proc.poll() is None and time.monotonic()-start < timeout:
                         now = time.monotonic()
@@ -197,6 +200,10 @@ class ChassisTests(unittest.TestCase):
                         last = now
                         if fault == "startup" or (fault == "encoder" and sim.speed_writes):
                             frames = [f for f in frames if f[2] != 0x14]
+                        if fault == "imu" and any(sim.wheel_steps):
+                            cutoff = True
+                        if cutoff:
+                            frames = [f for f in frames if f[2] != 0x13]
                         pending.extend(frames)
                         if (now-sent)*1000 >= batch_ms:
                             link.send(b"".join(pending))
@@ -226,7 +233,10 @@ class ChassisTests(unittest.TestCase):
                 if batch_ms:
                     self.assertGreater(result["pairs"], 150*result["active_seconds"])
                 self.assertEqual(result["max_skew_us"], 1200)
-                self.assertGreater(sim.speed_writes, 0)
+                if route == ("--zero",):
+                    self.assertEqual(directions, [0]*4)
+                else:
+                    self.assertGreater(sim.speed_writes, 0)
                 self.assertEqual(sim.wheel_steps, [0]*4)
                 self.assertEqual(sim.axis_id, 0)
                 self.assertEqual(sim.faults, 4 if fault in ("ack", "disable", "moving") else 0)
@@ -259,6 +269,30 @@ class ChassisTests(unittest.TestCase):
                         self.assertEqual(trace.read_text().count(",WHEEL_FAULT,"), 1)
                 print(mode, value, fault, result, "SW", sim.pose, "F1", sim.speed_writes)
                 return directions, sim.pose
+
+    def test_motion_main_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.trial("--forward-mm", 50, trace=root/"zero.evlog", route=("--zero",))
+            trial = ("--forward-mm", "50", "--yaw-deg", "90", "--forward-mm", "50")
+            log = root/"route.evlog"
+            _, pose = self.trial("--forward-mm", 50, trace=log, route=trial)
+            self.assertAlmostEqual(pose[0], .050, delta=.006)
+            self.assertAlmostEqual(pose[1], .050, delta=.006)
+            rows = log.read_text()
+            self.assertEqual(rows.count(",SESSION_ARMED,"), 1)
+            self.assertEqual(rows.count(",LEG_END,"), 3)
+            self.assertIn("reached=1;stopped=1", rows)
+            records = [line.split(",") for line in rows.splitlines()]
+            written = {row[3]: row[5:] for row in records
+                       if row[0] == "C" and row[2] == "pi:link" and any(map(int, row[5:]))}
+            self.assertTrue(any(row[0] == "F" and written.get(row[3]) == row[7:]
+                                for row in records))
+            drop = root/"drop.evlog"
+            self.trial("--forward-mm", 50, "imu", trace=drop, route=trial)
+            rows = drop.read_text()
+            self.assertNotIn(",LEG_END,", rows)
+            self.assertIn("reached=0;stopped=1", rows)
 
     def test_driving(self):
         directions, pose = self.trial("--forward-mm", 50)
