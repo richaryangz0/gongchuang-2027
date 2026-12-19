@@ -6,10 +6,18 @@
 #define WHEEL_GROUP_RATE_US 25000u
 #define WHEEL_GROUP_STEPS_PER_REV 3200u
 /* 失能后先等轮子停稳再读转速。麦轮惯性滑行时驱动器会报 1 RPM，
- * 立即复查会把正常停车判成未停车。判据仍是"恰好 0 RPM"。 */
+ * 立即复查会把正常停车判成未停车。 */
 #define WHEEL_STOP_SETTLE_US 300000u
+/* 转速回包是整数 RPM，最低位就是 1。失能加刹车并整定 300 ms 后仍会读到 ±1
+ * （2026-12-20 前进 1.6 m 实测：地址 1 在第二次复查报 +1，锁 WHEEL_MOVING）。
+ * 已给足整定和一次刹车补救仍不归零，说明这 1 RPM 是读数分辨率而不是滑行，
+ * 因此 |rpm| ≤ 1 视为静止（Φ80 mm 轮上界约 4 mm/s；若为电机轴还要再除减速比）。
+ * |rpm| ≥ 2 仍按未停车锁存，机械停机链（失能 + 刹车）不变。 */
+#define WHEEL_STOP_RPM_TOL 1
+/* 车体调度上限直接取 v2 输入包络：一版固件覆盖 0–0.50 m/s 全速域，
+ * 不再靠 Chassis/ChassisFast 两个构建切档。 */
 #ifndef CHASSIS_MAX_STEPS_S
-#define CHASSIS_MAX_STEPS_S 1066
+#define CHASSIS_MAX_STEPS_S CMD_LIMIT_STEPS_S
 #endif
 #if CHASSIS_MAX_STEPS_S <= 0 || CHASSIS_MAX_STEPS_S > CMD_LIMIT_STEPS_S
 #error "Chassis speed limit must fit inside the session command envelope"

@@ -87,6 +87,12 @@ public:
     uint8_t  lastPayload[PAYLOAD_MAX] = {};
     size_t   lastLen  = 0;
     uint32_t crcErrors() const { return crc_errors_; }
+    // 是否已确认处在帧内（帧头已匹配、整帧还没凑齐）。extract() 会把帧头前的
+    // 垃圾丢掉，只保留单个候选字节，所以这里判前两字节即可。帧内字节不能当
+    // 诊断文本（Issue #94）。
+    bool inFrame() const {
+        return n_ >= 2 && buf_[0] == FRAME_HEAD0 && buf_[1] == FRAME_HEAD1;
+    }
 
 private:
     void consume(size_t k);

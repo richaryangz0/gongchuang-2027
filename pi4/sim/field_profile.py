@@ -9,7 +9,7 @@ GYRO_BIAS, GYRO_NOISE = -1.3882, .04  # °/s
 
 
 def field_plant(zone, *, chassis_only=False):
-    s = make_sim(zone, lambda **kw: Firmware407(fast=True, **kw))
+    s = make_sim(zone, Firmware407)
     s.enable_wheel_bus(installed=True, chassis_only=chassis_only)
     s.forward_channel = 1
     # 前向读数比卷尺少 0.32%，仅作注入假设。单位 mm/count，顺序为前向、右向。

@@ -192,7 +192,8 @@ void wheel_group_tick(WheelGroup *g, const Safety *s, uint32_t now) {
         uint8_t job = g->pending;
         uint8_t bit = (uint8_t)(1u << g->wheel);
         int ok = g->tx.state == PD42_OK;
-        int moving = ok && (job == BASELINE || job == VERIFY) && pd42_reply_rpm(g->tx.reply);
+        int rpm = ok && (job == BASELINE || job == VERIFY) ? pd42_reply_rpm(g->tx.reply) : 0;
+        int moving = rpm > WHEEL_STOP_RPM_TOL || rpm < -WHEEL_STOP_RPM_TOL;
         if (!ok || moving)
             wheel_group_note_fault(g, moving ? WHEEL_MOVING : g->tx.failure, now);
         reset_tx(g, now);

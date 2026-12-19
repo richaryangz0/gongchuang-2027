@@ -63,6 +63,9 @@ public:
     void chassisSensorsReady() { chassis_ready_ = true; }
     // 仅在线程启动前选择。PTY 整场同样逐拍配对，保留实车底盘拒绝逻辑。
     void pairBeforeHello() { pair_before_hello_ = true; }
+    // 显式解锁存：只有操作者要求时调用。只在武装之前尝试，能否清由 407 判
+    // （协议要求当前 FAULT 且 live_faults=0），Pi 负责发起并记录 SESSION_CLEAR。
+    void enableFaultClear() { clear_fault_ = true; }
     ChassisSamples chassis_samples;
 
     // 会话状态快照（主线程查询）
@@ -85,6 +88,9 @@ private:
     void handleStatusFrame();
     void handleWheelFault();
     void handleImuFrame();
+    // Issue #94：407 的诊断文本（wfault/imutrace）与二进制帧共用 USB CDC，
+    // 接收端按行收进 evlog。只做记录，不计 crc、不影响超时、不参与控制。
+    void handleTextByte(uint8_t b);
 
     Mailbox<CmdMsg>&    mb_cmd_;
     Mailbox<StatusMsg>& mb_status_;
@@ -106,6 +112,8 @@ private:
 
     FrameParser parser_;
     Stats       st_;
+    char     text_[160]{};     // 诊断文本累积：跨 read 保留，帧完成或遇二进制噪声即清空
+    unsigned text_len_ = 0;
 
     Hs       hs_    = Hs::HELLO;
     std::atomic<bool> ending_{false};
@@ -114,6 +122,10 @@ private:
     bool     hello_logged_ = false;   // 每次重连只记一条 HELLO
     bool     arm_logged_   = false;   // 每次 READY 只记一条 ARM
     bool     rx_stale_logged_ = false;
+    bool     clear_fault_ = false;    // 操作者要求启动时清一次锁存
+    bool     clear_done_  = false;    // 已经清过（或本来就没有锁存）
+    unsigned clear_tries_ = 0;
+    std::chrono::steady_clock::time_point last_clear_{};
 
     CmdMsg                  last_cmd_{};
     uint32_t                cmd_seq_ = 0;

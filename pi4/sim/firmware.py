@@ -8,9 +8,9 @@ import time
 from f407sim import SimF407, STEPS_PER_MOTOR_REV
 
 
-@lru_cache(maxsize=2)
-def load_core(fast=False):
-    name = "libsim_f407_fast.so" if fast else "libsim_f407_core.so"
+@lru_cache(maxsize=1)
+def load_core():
+    name = "libsim_f407_core.so"
     path = Path(__file__).resolve().parents[1]/"motion/build"/name
     if not path.is_file():
         raise RuntimeError(f"缺少 {name}，请先构建 sim_nav_v2")
@@ -34,9 +34,9 @@ def load_core(fast=False):
 
 class Firmware407(SimF407):
     """用固定宽度 C ABI 传数据，Python 不依赖固件结构体布局。"""
-    def __init__(self, *, fast=False, **kwargs):
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.lib = load_core(fast)
+        self.lib = load_core()
         self.ctx = ct.create_string_buffer(self.lib.gc_host_size())
         self.buf = ct.create_string_buffer(144)
         self.drive_frames = {}

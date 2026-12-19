@@ -162,14 +162,17 @@ class ChassisTests(unittest.TestCase):
             fit(runs[:-1]+[(runs[-1][0], -1000)], 1)
 
     def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
-              bias=0., batch_ms=0, route=None):
-        sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
+              bias=0., batch_ms=0, route=None, text=None, clear=False):
+        sim = Firmware407(boot_id=88)
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
                              drop_speed_ack=2 if fault == "ack" else 0,
                              drop_disable_ack=1 if fault == "disable" else 0,
                              moving_at_verify=4 if fault == "moving" else 0)
         sim.imu_offset_us = 1200
+        if fault == "stall":
+            # Issue #98：开始运动 1 s 后接地停滞，轮子照转、车体不动。
+            sim.stall_after_motion_s = 1.0
         # 仿真装配独立于 Pi 标定文件。两轮通道互换，右向和陀螺原始轴为负。
         sim.forward_channel = 1
         sim.pod_mm_per_count = (.0452261, -.0464231)
@@ -186,12 +189,15 @@ class ChassisTests(unittest.TestCase):
                 args.extend(("--log", trace))
             if route is not None:
                 args = [BIN.with_name("motion_main"), "--chassis-route", link.path, config, trace, *route]
+                if clear:
+                    args.append("--clear-fault")
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 start = last = sent = time.monotonic()
                 pending = []
                 directions = [0]*4
                 reports = []
                 cutoff = False
+                injected = False
                 try:
                     while proc.poll() is None and time.monotonic()-start < timeout:
                         now = time.monotonic()
@@ -213,6 +219,10 @@ class ChassisTests(unittest.TestCase):
                         if fault in ("startup", "unstable"):
                             self.assertFalse(commands, "传感器缺失或校零失败时不得申请武装")
                         sim.feed(commands, now)
+                        # Issue #94：把 407 诊断文本夹在二进制帧之间注入一次。
+                        if text and not injected and any(sim.wheel_steps):
+                            pending.append(text)
+                            injected = True
                         for i, steps in enumerate(sim.wheel_steps):
                             if steps and not directions[i]:
                                 directions[i] = 1 if steps > 0 else -1
@@ -233,6 +243,11 @@ class ChassisTests(unittest.TestCase):
                 if batch_ms:
                     self.assertGreater(result["pairs"], 150*result["active_seconds"])
                 self.assertEqual(result["max_skew_us"], 1200)
+                if fault == "stall":
+                    self.assertIn("车体没有移动", err.decode())
+                    self.assertLess(result["active_seconds"], 8.)
+                if text:
+                    self.assertEqual(result["crc_errors"], 0)
                 if route == ("--zero",):
                     self.assertEqual(directions, [0]*4)
                 else:
@@ -260,8 +275,8 @@ class ChassisTests(unittest.TestCase):
                     self.assertEqual(report["boot"], 88)
                     self.assertIn(f"stage={stage};cause={code};addr={addr}", err.decode())
                     if fault == "moving":
-                        self.assertEqual((report["stop_pass"], report["rpm"]), (1, 1))
-                        self.assertEqual(report["rx"], "C5 04 29 01 00 01 F4 5C")
+                        self.assertEqual((report["stop_pass"], report["rpm"]), (1, 2))
+                        self.assertEqual(report["rx"], "C5 04 29 01 00 02 F5 5C")
                     else:
                         self.assertEqual((report["rpm"], report["rx"]), (None, ""))
                         self.assertGreaterEqual(report["elapsed_us"], 30000)
@@ -297,6 +312,14 @@ class ChassisTests(unittest.TestCase):
             _, pose = self.trial("--forward-mm", 50, trace=log, route=trial)
             self.assertAlmostEqual(pose[0], .050, delta=.006)
             self.assertAlmostEqual(pose[1], .050, delta=.006)
+            # 无级速度：同一段 50 mm 用 --speed-mmps 给 120 mm/s，
+            # 段内纵向指令必须抬到默认短程档 0.05 m/s 之上。
+            speed_log = root/"speed.evlog"
+            self.trial("--forward-mm", 50, trace=speed_log,
+                       route=("--forward-mm", "50", "--speed-mmps", "120"))
+            vx = [float(row.split("vx_cmd=")[1].split(";")[0])
+                  for row in speed_log.read_text().splitlines() if "vx_cmd=" in row]
+            self.assertGreater(max(vx), .10)
             rows = log.read_text()
             self.assertEqual(rows.count(",SESSION_ARMED,"), 1)
             self.assertEqual(rows.count(",LEG_END,"), 3)
@@ -311,6 +334,38 @@ class ChassisTests(unittest.TestCase):
             rows = drop.read_text()
             self.assertNotIn(",LEG_END,", rows)
             self.assertIn("reached=0;stopped=1", rows)
+
+    def test_clear_fault_is_noop_when_clean(self):
+        # 带 --clear-fault 但 407 本来没锁存时，不得发 CLEAR，也不得影响正常流程。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"noclear.evlog"
+            self.trial("--forward-mm", 50, trace=trace,
+                       route=("--forward-mm", "50"), clear=True)
+            rows = trace.read_text()
+            self.assertNotIn("SESSION_CLEAR", rows)
+            self.assertIn("reached=1;stopped=1", rows)
+
+    def test_f407_text_is_logged(self):
+        # Issue #94：407 的诊断文本夹在二进制帧之间，要按行进 evlog，且不计坏帧。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"text.evlog"
+            text = b"wfault boot=88 stage=8 cause=5 addr=4\r\nimutrace ok\r\n"
+            self.trial("--forward-mm", 50, trace=trace,
+                       route=("--forward-mm", "50"), text=text)
+            rows = trace.read_text()
+            self.assertEqual(rows.count(",F407_TEXT,"), 2)
+            self.assertIn("wfault boot=88 stage=8 cause=5 addr=4", rows)
+            self.assertIn("imutrace ok", rows)
+
+    def test_motion_main_stall_fails_fast(self):
+        # Issue #98：给了平移速度但车体不走时，1 s 内报错撤销，
+        # 不能像实车末段那样空转到整段超时（24 s）。
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"stall.evlog"
+            _, pose = self.trial("--forward-mm", 300, fault="stall", trace=trace,
+                                 route=("--forward-mm", "300"))
+            self.assertLess(math.hypot(pose[0], pose[1]), .12)
+            self.assertNotIn(",LEG_END,", trace.read_text())
 
     def test_driving(self):
         directions, pose = self.trial("--forward-mm", 50)
@@ -375,7 +430,7 @@ class ChassisTests(unittest.TestCase):
             trace = Path(tmp)/"uneven.evlog"
             # 对角轮损失叠加左侧损失，在一个闭环里同时激发横移和航向误差。
             self.trial("--fast-forward-mm", 1500, trace=trace, loss=(.06, 0., .02, .04))
-            summary, rows = replay(trace, fast=True)
+            summary, rows = replay(trace)
             self.assertTrue(summary["stopped"])
             self.assertLess(abs(summary["peak_y_mm"]), 7.)
             self.assertLess(summary["peak_delta_w_rad_s"], .03)
@@ -398,21 +453,20 @@ class ChassisTests(unittest.TestCase):
             lines = trace.read_text().splitlines()
             self.assertIn("reached=1;stopped=1;faults=0", lines[-1])
             self.assertTrue(any("vx_cmd=0.2000" in line for line in lines))
-            with self.assertRaisesRegex(ValueError, "快档"):
-                replay(trace)
-            summary, rows = replay(trace, fast=True)
+            # 2026-12-20 起 407 只有一套 6400 步/s 包络，回放不再需要区分快档构建。
+            summary, rows = replay(trace)
             self.assertTrue(summary["stopped"])
             self.assertAlmostEqual(rows[-1]["model_x_mm"], 500., delta=12.)
             self.assertLess(abs(rows[-1]["model_y_mm"]), 10.)
-            _, slipped = replay(trace, fast=True, loss=(.05, 0., .05, 0.))
+            _, slipped = replay(trace, loss=(.05, 0., .05, 0.))
             self.assertLess(slipped[-1]["model_yaw_deg"], -1.)
             self.assertEqual(slipped[-1]["pi_y_mm"], rows[-1]["pi_y_mm"])
             # 旧日志的 F 行没有 MOTION 位。即使看到 DISARMED 也不能判停车。
             trace.write_text("\n".join(lines[:-1]))
-            self.assertIsNone(replay(trace, fast=True)[0]["stopped"])
+            self.assertIsNone(replay(trace)[0]["stopped"])
             trace.write_text("\n".join(row for row in lines if not row.startswith("C,")))
             with self.assertRaisesRegex(ValueError, "同戳"):
-                replay(trace, fast=True)
+                replay(trace)
 
     def test_drop_encoder(self):
         self.trial("--forward-mm", 50, "encoder")

@@ -75,7 +75,9 @@ static void respond(WheelBus *bus, Safety *safety) {
         int16_t rpm = (int16_t)lroundf(bus->applied[index]*60.f/3200.f);
         if (bus->group.latched && bus->moving_at_verify == p[1]) {
             bus->moving_at_verify = 0; /* 模拟首次复查仍有余转，随后的读数恢复正常。 */
-            rpm = 1;
+            /* 2 RPM 才超过 WHEEL_STOP_RPM_TOL（1）：1 RPM 属驱动器整数回包分辨率，
+             * 固件按静止处理，注进去不再构成未停车。 */
+            rpm = 2;
         }
         len = 8;
         ack[4] = (uint8_t)((uint16_t)rpm >> 8);

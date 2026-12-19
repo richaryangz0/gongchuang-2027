@@ -7,8 +7,9 @@
 // 但去掉 Mailbox/地图/A*——决策层路径写死无避障，运动解算只做"单目标直达"。
 //
 // 参考点口径（docs/接口契约.md，显式声明）：
-//   位姿输入/输出 = 世界系**激光点**（θ=0 沿 x+、正角朝 y+，与决策层 nav 指令、
-//   FusionNode、地图同口径）；速度 = 车中心系 BodyVel。
+//   位姿输入/输出 = 世界系**激光点**（θ=0 沿 x+、正角朝 y+，即**俯视顺时针**；
+//   y+ = 车头右侧，与决策层 nav 指令、FusionNode、地图同口径；接口契约"坐标系"表
+//   第 11–12 行）。速度 = 车中心系 BodyVel（IK 基础系 y+ 为左侧，drive_v2 换算）。
 //   位置误差与到位判据用**车中心**：原地转身绕车中心，激光点沿 0.14m 杆臂画弧
 //   ——若用激光点距离判到位，段3 转身弧移（θ 差 90° 时 ~20cm）会虚报"未到位"
 //   甚至产生极限环；车中心在纯转身时不动，判据稳定。角度误差与参考点无关。
@@ -80,6 +81,22 @@ inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, do
     return {float(prev.vx + gain*dvx), float(prev.vy + gain*dvy), 0};
 }
 
+// 末段限比（Issue #98）。实车剩余十几毫米、且前后与左右误差接近相等时，麦轮逆解
+// 只剩两只对角轮出力，近 45° 平移会停滞。这里把较小轴压到较大轴的 1/4：5:4 的残差
+// 变成约 14°，既避开 45°，也不会像"把另一轴置 0"那样造出小于到位圈的纯单轴子目标。
+inline void endgameAxisBias(double& dx, double& dy) {
+    const double distance = std::hypot(dx, dy);
+    if (distance > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
+    const double limit = .25 * std::max(std::abs(dx), std::abs(dy));
+    if (std::min(std::abs(dx), std::abs(dy)) <= limit) return;
+    if (std::abs(dx) > std::abs(dy)) dy = std::copysign(limit, dy);
+    else dx = std::copysign(limit, dx);
+    // 只偏转方向，保留真实距离。否则 (4,4) mm 会缩到 4.12 mm，门外停住。
+    const double gain = distance / std::hypot(dx, dy);
+    dx *= gain;
+    dy *= gain;
+}
+
 // 长直行用约 1 s 巡航距离作前视点，近终点恢复实际距离。
 // 只改用于计算平移速度的纵向距离，进度、越界和到位始终按真实目标检查。
 inline double forwardLookahead(const NavLimits& lim, double dx) {
@@ -105,8 +122,10 @@ inline float translationYaw(const NavLimits& lim, float previous, double error,
 // 航向保持平移，前视只用于沿 x 正向长直行。
 inline BodyVel fixedHeadingStep(const NavLimits& lim, BodyVel prev, double dx, double dy,
                                 double heading, double yaw_error, double dt, bool long_forward) {
+    const double distance = std::hypot(dx, dy);
+    endgameAxisBias(dx, dy);
     auto v = translationStep(lim, prev, long_forward ? forwardLookahead(lim, dx) : dx, dy, heading, dt);
-    v.w = translationYaw(lim, prev.w, yaw_error, std::hypot(dx, dy), dt);
+    v.w = translationYaw(lim, prev.w, yaw_error, distance, dt);
     return v;
 }
 

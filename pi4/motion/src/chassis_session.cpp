@@ -24,6 +24,7 @@ void onSignal(int) { interrupted = 1; }
 struct Leg {
     int jog = 0;
     bool fast_forward = false;
+    float speed_mps = 0;   // --speed-mmps：本段任意速度，0 = 按段类型默认档
     double x = 0, y = 0, yaw = 0;
     bool zero = false;
 };
@@ -32,6 +33,7 @@ struct Trial {
     Odom odom;
     int sign[4]{};
     std::vector<Leg> legs;
+    bool clear_fault = false;   // 启动时向 407 发一次 CLEAR（#92 的 Pi 侧）
 };
 
 bool parseLeg(const std::string& action, const char* arg, Leg& t);
@@ -70,6 +72,19 @@ bool parseLeg(const std::string& action, const char* arg, Leg& t) {
     return true;
 }
 
+// 把 --clear-fault 从参数里摘出来（位置随意），其余参数顺序保持不变。
+int stripFaultClear(int argc, char** argv, Trial& t) {
+    int out = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (i > 0 && std::string(argv[i]) == "--clear-fault") {
+            t.clear_fault = true;
+            continue;
+        }
+        argv[out++] = argv[i];
+    }
+    return out;
+}
+
 int run(const char* device, Trial& t, const char* log_path) {
     motion::Mailbox<motion::CmdMsg> cmd;
     motion::Mailbox<motion::StatusMsg> status;
@@ -81,7 +96,21 @@ int run(const char* device, Trial& t, const char* log_path) {
         return 2;
     }
     log.setMinIntervalUs(0, 0, 0, 0, 0);
+    if (log.enabled()) {
+        // 路线回执：把本次要跑的段数写进日志，事后不用靠命令行回忆发了几段。
+        std::string route = "legs=" + std::to_string(t.legs.size());
+        char leg[96];
+        for (size_t i = 0; i < t.legs.size(); ++i) {
+            const auto& l = t.legs[i];
+            // 段格式 x/y/yaw 后接自选速度（mm/s），未指定记 0。
+            std::snprintf(leg, sizeof leg, ";%zu=%.0f/%.0f/%.0f/%.0f", i+1,
+                          l.x*1000., l.y*1000., l.yaw/radians_per_degree, l.speed_mps*1000.);
+            route += leg;
+        }
+        log.event(motion::evlogNowUs(), "pi:chassis", "ROUTE_BEGIN", route);
+    }
     motion::SerialNodeV2 link(cmd, status, imu, device, log_path ? &log : nullptr, &enc, nullptr, nullptr, true);
+    if (t.clear_fault) link.enableFaultClear();
     using motion::odom_v2::StillStart;
     StillStart startup;
     bool calibrated = t.legs.front().jog != 0;
@@ -94,7 +123,7 @@ int run(const char* device, Trial& t, const char* log_path) {
     std::chrono::duration<double> trial_timeout{};
     double origin_x = 0., origin_y = 0., heading = 0.;
     size_t leg_index = 0;
-    double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0.;
+    double peak_yaw_dps = 0., peak_lateral_m = 0., last_progress_x = 0., last_progress_y = 0.;
     motion::BodyVel velocity{};
     uint32_t ss = 0, token = 0, boot = 0;
     const auto start = Clock::now();
@@ -106,14 +135,23 @@ int run(const char* device, Trial& t, const char* log_path) {
         const auto& leg = t.legs[leg_index];
         spin = std::abs(leg.yaw) > short_yaw_limit;
         long_forward = leg.x > .50;
-        lim.v_max = leg.fast_forward ? .20f : (long_forward ? .08f : .05f);
-        wheel_limit = leg.fast_forward ? 2600 : 1066;
+        // 无级速度：--speed-mmps 直接当本段 v_max，不再受三档默认值限制；
+        // 不指定时沿用段类型默认档（短程 0.05、长直 0.08、快档 0.20）。
+        lim.v_max = leg.speed_mps > 0 ? leg.speed_mps
+                                      : (leg.fast_forward ? .20f : (long_forward ? .08f : .05f));
+        // 自选速度段不再额外压缩四轮幅值，直接放到 v2 包络上限（≈0.50 m/s），
+        // 由 v_max、角速度上限和加减速斜坡约束实际指令。
+        wheel_limit = leg.speed_mps > 0 ? int(motion::MAX_WHEEL_STEPS)
+                                        : (leg.fast_forward ? 2600 : 1066);
         lim.w_max = spin ? float(20. * radians_per_degree) : .20f;
-        lim.arrive_th = .025f;
+        // 转角与平移分开到位门限（Issue #96）：平移沿用 1.43°，原地转收到 0.29°，
+        // 否则控制器在"自认为还差 1.43°"时就判 settled，系统性少转。
+        lim.arrive_th = spin ? .005f : .025f;
         const double nominal = std::max(leg.x/lim.v_max, std::abs(leg.yaw)/lim.w_max);
         trial_timeout = std::chrono::duration<double>(std::max(6., nominal+4.));
         settled = last_progress = leg_started = now;
         last_progress_x = (o.x-origin_x)*std::cos(heading)+(o.y-origin_y)*std::sin(heading);
+        last_progress_y = -(o.x-origin_x)*std::sin(heading)+(o.y-origin_y)*std::cos(heading);
         velocity = {};
         if (log.enabled())
             log.event(motion::evlogNowUs(), "pi:chassis", "LEG_BEGIN",
@@ -155,7 +193,8 @@ int run(const char* device, Trial& t, const char* log_path) {
             }
         }
         if (error) break;
-        if (st.faults || st.state == motion::STATE_FAULT ||
+        const bool clearing = t.clear_fault && !token;   // 清锁存期间容忍 FAULT 上报
+        if ((!clearing && (st.faults || st.state == motion::STATE_FAULT)) ||
             (token && (st.state != motion::STATE_ARMED || st.token != token || st.boot_id != boot ||
                        !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU)))) {
             error = "底盘会话、能力位或固件故障";
@@ -163,12 +202,14 @@ int run(const char* device, Trial& t, const char* log_path) {
         }
         if (!token) {
             cmd.publish(motion::wheelCmd({}));
-            if (now - start > 3s) { error = "握手或传感器启动超时"; break; }
+            if (now - start > 3s) { error = t.clear_fault ? "清故障或握手超时" : "握手或传感器启动超时"; break; }
             if (!requested) {
                 if (!ss || o.pairs < 30 || now-last_pair > 20ms || now-last_status > 50ms) continue;
-                if (st.state != motion::STATE_DISARMED || st.token || !st.boot_id ||
-                    !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU) ||
-                    (st.capabilities & motion::CAP_AXES)) {
+                const bool wait_clear = t.clear_fault && st.state == motion::STATE_FAULT && !st.token;
+                if (!wait_clear &&
+                    (st.state != motion::STATE_DISARMED || st.token || !st.boot_id ||
+                     !(st.capabilities & motion::CAP_MOTION) || !(st.capabilities & motion::CAP_IMU) ||
+                     (st.capabilities & motion::CAP_AXES))) {
                     error = "需要空闲的底盘联调固件";
                     break;
                 }
@@ -223,8 +264,20 @@ int run(const char* device, Trial& t, const char* log_path) {
                     error = "长直行没有持续向前进展";
                     break;
                 }
+            }
+            // 末段停滞快失败：平移有速度给定、车体估计却几乎不动时 1 s 就报错，
+            // 不必拖到整段超时（Issue #98 的实车末段 24 s 空转）。
+            if (!spin && now-leg_started >= 1s && now-last_progress >= 1s) {
+                const double speed = std::hypot(double(velocity.vx), double(velocity.vy));
+                if (speed > .015 && std::hypot(x-last_progress_x, y-last_progress_y) < .001) {
+                    error = "平移给出速度但车体没有移动，请复核接地与四轮出力";
+                    break;
+                }
+            }
+            if (now-last_progress >= 1s) {
                 last_progress = now;
                 last_progress_x = x;
+                last_progress_y = y;
             }
             const float yaw_rate = std::abs(angle) > lim.arrive_th
                 ? std::clamp(float(lim.kp_th*angle), -lim.w_max, lim.w_max) : 0.f;
@@ -237,8 +290,12 @@ int run(const char* device, Trial& t, const char* log_path) {
                                                     angle, dt, long_forward);
                 if (!original) velocity.w = yaw_rate;
             }
-            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th ||
-                velocity.vx != 0 || velocity.vy != 0 || velocity.w != 0)
+            // 到站只看位姿误差：末段航向残余会给出远低于起步门槛的角速度指令，
+            // 若要求速度严格为 0 就永远到不了站（Issue #98 实车 6.4 mm 超时）。
+            // 转角另加迟滞：控制死区 0.005 rad 与到站判据取同一个数时，车实际停在
+            // 死区外侧一丁点（实测 0.00507），永远判不到（Issue #96）。
+            const double settle_th = spin ? .007 : lim.arrive_th;
+            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > settle_th)
                 settled = now;
             leg_reached = now-settled >= 200ms;
             target = motion::installedWheels(velocity, t.sign, wheel_limit);
@@ -315,8 +372,9 @@ int motion::runChassisTrial(int argc, char** argv) {
         log_path = argv[argc-1];
         argc -= 2;
     }
+    argc = stripFaultClear(argc, argv, trial);
     if (!parse(argc, argv, trial)) {
-        std::fprintf(stderr, "chassis_v2 PORT --jog 1..4 | "
+        std::fprintf(stderr, "chassis_v2 [--clear-fault] PORT --jog 1..4 | "
                      "PORT (--forward-mm|--fast-forward-mm|--right-mm|--yaw-deg) SIGNED_VALUE CALIBRATION"
                      " [--log FILE]\n");
         return 2;
@@ -330,17 +388,32 @@ int motion::runChassisRoute(int argc, char** argv) {
     Trial trial;
     trial.odom.x = trial.odom.y = trial.odom.theta = 0.;
     trial.odom.tolerance_us = 2400;
+    argc = stripFaultClear(argc, argv, trial);
     const bool zero = argc == 5 && std::string(argv[4]) == "--zero";
     std::error_code log_error;
     if (argc < 5 || argc > 20 || (!zero && argc % 2) ||
         !motion::odom_v2::loadCalibration(argv[2], trial.odom, trial.sign) ||
         std::filesystem::exists(argv[3], log_error) || log_error) {
-        std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG "
-                             "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE ...)\n");
+        std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG [--clear-fault] "
+                             "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE "
+                             "[--speed-mmps VALUE] ...)\n");
         return 2;
     }
     if (zero) trial.legs.emplace_back().zero = true;
     else for (int i = 4; i < argc; i += 2) {
+        // --speed-mmps 修饰上一段（20–500 mm/s），本身不新开一段。
+        if (std::string(argv[i]) == "--speed-mmps") {
+            double mmps;
+            char extra;
+            if (trial.legs.empty() || trial.legs.back().yaw != 0. ||
+                std::sscanf(argv[i+1], "%lf%c", &mmps, &extra) != 1 || !std::isfinite(mmps) ||
+                mmps < 20 || mmps > 500) {
+                std::fprintf(stderr, "无效的 --speed-mmps：须在平移段之后，20–500 mm/s\n");
+                return 2;
+            }
+            trial.legs.back().speed_mps = float(mmps * .001);
+            continue;
+        }
         // 连续路线首轮沿用低速档，所有段在打开设备前校验。
         if (std::string(argv[i]) == "--fast-forward-mm" ||
             !parseLeg(argv[i], argv[i+1], trial.legs.emplace_back())) {

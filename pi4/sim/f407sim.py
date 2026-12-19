@@ -139,6 +139,10 @@ class SimF407:
         self.time_constant_s = 0.0
         self.slip = 0.0
         self.wheel_slip = (0., 0., 0., 0.)
+        # 接地停滞（Issue #98）：轮子照常转，但车体从开始运动满 stall_after_motion_s
+        # 秒后不再位移。用于复现"给了轮速、车不走"的实车末段。
+        self.stall_after_motion_s = None
+        self._motion_start_us = None
         self.pod_mm_per_count = (POD_MM_PER_COUNT, POD_MM_PER_COUNT)
         self.forward_channel = 0
         self.gyro_gain = 1.
@@ -332,6 +336,15 @@ class SimF407:
         scale = 1.0-self.slip
         vx, vy, w = vx*scale, vy*scale, w*scale
         self.body_v = [vx, vy, w]
+
+        # 接地停滞（Issue #98）：轮子照转、给定照收，从开始运动满 N 秒后车体不再位移。
+        if any(self.wheel_steps) and self._motion_start_us is None:
+            self._motion_start_us = now_us
+        if (self.stall_after_motion_s is not None
+                and self._motion_start_us is not None
+                and now_us - self._motion_start_us > self.stall_after_motion_s * 1e6):
+            vx = vy = w = 0.0
+            self.body_v = [0.0, 0.0, 0.0]
 
         # 位姿积分（装配系 z 朝上、绕 z 右手系）：
         #   车头 (-sinθ, cosθ)，车右 (cosθ, sinθ)。恒定车体速度按圆弧精确积分。

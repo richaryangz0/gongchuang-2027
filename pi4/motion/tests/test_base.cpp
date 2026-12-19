@@ -318,10 +318,11 @@ TEST(kinematics_uses_config_wheel_radius) {
 
 TEST(wheel_step_envelope_matches_firmware) {
     // F407 safety.c 对单轮 |steps/s| > CMD_LIMIT_STEPS_S 的帧整帧拒绝，
-    // 连续拒绝会走 200ms 超时，所以 Pi 的发送侧上限必须与之相等（当前 4000）。
-    CHECK(motion::MAX_WHEEL_STEPS == 4000.0f);
+    // 连续拒绝会走 200ms 超时，所以 Pi 的发送侧上限必须与之相等（当前 6400，
+    // 3200 步/转、Φ80 mm 轮 → 12733 步/m，6400 步/s ≈ 0.50 m/s）。
+    CHECK(motion::MAX_WHEEL_STEPS == 6400.0f);
     // 记录一个已知落差：r=0.04、6000 步/圈时 0.30 m/s 需要 ≈7162 步/s，
-    // 超出固件包络。规划输出会被钳到 4000（≈0.167 m/s），V_MAX 只是期望值。
+    // 超出固件包络。规划输出会被钳到 6400（≈0.268 m/s），V_MAX 只是期望值。
     const float steps_at_vmax = motion::wheelToSteps(
         float(motion::V_MAX_MPS / motion::WHEEL_RADIUS_M), motion::GEAR_RATIO,
         motion::STEPS_PER_REV);
