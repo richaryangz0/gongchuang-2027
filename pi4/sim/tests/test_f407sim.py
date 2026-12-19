@@ -8,8 +8,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from f407sim import (SimF407, build_frame, crc16_ccitt_false, TYPE_CONTROL,
-                     TYPE_SESSION_CMD, TYPE_STATUS, TYPE_ENCODER, TYPE_IMU,
+from f407sim import (MAX_WHEEL_STEPS, SimF407, build_frame, crc16_ccitt_false,
+                     TYPE_CONTROL, TYPE_SESSION_CMD, TYPE_STATUS, TYPE_ENCODER, TYPE_IMU,
                      STATE_READY, STATE_ARMED, STATE_DISARMED, STATE_FAULT)
 
 
@@ -152,7 +152,8 @@ class SimTests(unittest.TestCase):
         s = self.sim
         s.feed(control(3, reserved=1) + command(self.token, 1, flags=1) +
                command(self.token, 1, servo=1, mode=0) +
-               command(self.token, 1, [-4001]*4) +
+               # 越界按包络定义取，不写死数字（2026-12-20 包络 4000 → 6400）
+               command(self.token, 1, [-(MAX_WHEEL_STEPS + 1)]*4) +
                build_frame(TYPE_SESSION_CMD, 1, bytes(19)), .19)
         self.assertEqual(s.reject_count, 5)
         s.tick(.2, .01)
