@@ -14,7 +14,7 @@ SIM = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SIM), str(SIM.parents[1]/"tools")]
 from chassis_calibrate import record, solve, sample, update_bias
 from ops9_audit import audit, fit, index_window
-from chassis_replay import replay, trace_diagnostics
+from chassis_replay import read_trace, replay, trace_diagnostics
 from f407_link import (Client, CONTROL, DISPLAY, match_inputs, WHEEL_FAULT,
                        monitor_wheel_fault, wheel_fault, Decoder)
 from firmware import Firmware407
@@ -444,6 +444,20 @@ class ChassisTests(unittest.TestCase):
                 summary, _ = replay(trace)
                 self.assertFalse(summary["stopped"])
                 self.assertIn(4, summary["status_faults"])
+
+    def test_trace_uses_v2_wheel_envelope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp)/"envelope.evlog"
+            rows = ("# EVLOG v1 src=pi run=chassis mono=us\n"
+                    "F,100,pi:link,1,2,0\n"
+                    "E,200,pi:chassis,1,CHASSIS_SAMPLE,x_m=0;y_m=0;yaw_rad=0;w_cmd=0\n"
+                    "C,200,pi:chassis,1,1,6400,-6400,4001,-4001\n")
+            trace.write_text(rows)
+            self.assertEqual(read_trace(trace)[1][0][-1], (6400, -6400, 4001, -4001))
+            for speed in (-6401, 6401):
+                trace.write_text(rows.replace("-4001", str(speed)))
+                with self.assertRaisesRegex(ValueError, "轮速"):
+                    read_trace(trace)
 
     def test_fast_forward(self):
         with tempfile.TemporaryDirectory() as tmp:

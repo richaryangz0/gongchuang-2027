@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from f407sim import (SimF407, build_frame, crc16_ccitt_false, TYPE_CONTROL,
+from f407sim import (MAX_WHEEL_STEPS, SimF407, build_frame, crc16_ccitt_false, TYPE_CONTROL,
                      TYPE_SESSION_CMD, TYPE_STATUS, TYPE_ENCODER, TYPE_IMU,
                      STATE_READY, STATE_ARMED, STATE_DISARMED, STATE_FAULT)
 
@@ -132,8 +132,8 @@ class SimTests(unittest.TestCase):
     def test_seq_wrap_reject_duplicates_and_expire(self):
         self.arm(65535)
         s = self.sim
-        s.feed(command(self.token, 0, [4000]*4), 0)
-        self.assertEqual(s.targets, [4000]*4)
+        s.feed(command(self.token, 0, [MAX_WHEEL_STEPS]*4), 0)
+        self.assertEqual(s.targets, [MAX_WHEEL_STEPS]*4)
         for seq in (0, 65535, 32768):
             s.feed(command(self.token, seq), .19)
         s.feed(command(self.token ^ 1, 1), .199999)
@@ -147,12 +147,22 @@ class SimTests(unittest.TestCase):
         s.feed(control(4), .22)
         self.assertEqual(s.state, STATE_DISARMED)
 
+    def test_signed_wheel_envelope(self):
+        self.arm()
+        wheels = [6400, -6400, 4001, -4001]
+        self.sim.feed(command(self.token, 1, wheels), .01)
+        self.assertEqual(self.sim.targets, wheels)
+        for speed in (-6401, 6401):
+            self.sim.feed(command(self.token, 2, [0, speed, 0, 0]), .02)
+            self.assertEqual(self.sim.targets, wheels)
+        self.assertEqual(self.sim.reject_count, 2)
+
     def test_invalid_fields_do_not_feed_watchdog(self):
         self.arm()
         s = self.sim
         s.feed(control(3, reserved=1) + command(self.token, 1, flags=1) +
                command(self.token, 1, servo=1, mode=0) +
-               command(self.token, 1, [-4001]*4) +
+               command(self.token, 1, [-MAX_WHEEL_STEPS-1]*4) +
                build_frame(TYPE_SESSION_CMD, 1, bytes(19)), .19)
         self.assertEqual(s.reject_count, 5)
         s.tick(.2, .01)

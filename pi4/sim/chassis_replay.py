@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import struct
 
-from f407sim import build_frame, STATE_ARMED, STATE_DISARMED, TYPE_CONTROL, TYPE_SESSION_CMD
+from f407sim import MAX_WHEEL_STEPS, build_frame, STATE_ARMED, STATE_DISARMED, TYPE_CONTROL, TYPE_SESSION_CMD
 from firmware import Firmware407
 
 
@@ -33,7 +33,7 @@ def read_trace(path):
                 end = dict(item.split("=") for item in data[1].split(";"))
             elif kind == "C":
                 wheels = tuple(map(int, data[1:]))
-                if (data[0] != "1" or len(wheels) != 4 or max(map(abs, wheels)) > 4000
+                if (data[0] != "1" or len(wheels) != 4 or max(map(abs, wheels)) > MAX_WHEEL_STEPS
                         or t in commands):
                     raise ValueError("非法或重复轮速目标")
                 commands[t] = wheels
@@ -113,7 +113,7 @@ def replay(path, *, loss=(0., 0., 0., 0.)):
                 # 老日志没有能力位和完整停车回执，不能用 DISARMED 推测停车。
                 stopped=None if end is None else bool(int(end["stopped"])),
                 peak_t_s=peak["t_s"], peak_x_mm=peak["pi_x_mm"], peak_y_mm=peak["pi_y_mm"],
-                **trace_diagnostics(arm, samples, statuses, 6400),
+                **trace_diagnostics(arm, samples, statuses, MAX_WHEEL_STEPS),
                 max_xy_gap_mm=max(math.hypot(r["pi_x_mm"]-r["model_x_mm"],
                                              r["pi_y_mm"]-r["model_y_mm"]) for r in rows),
                 last_sample=final), rows
