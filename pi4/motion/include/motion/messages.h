@@ -96,7 +96,7 @@ struct SessionCmd {
     uint32_t token;
     uint8_t  mode;        // 0=撤销/停止 1=目标
     uint8_t  flags;       // 必须 0
-    int16_t  wheel[4];    // 四轮 i16 等效步/s，±4000 软件包络
+    int16_t  wheel[4];    // 四轮 i16 等效步/s，±6400 软件包络（2026-12-20 起）
     uint16_t servo[3];    // 必须全 0（保留，当前不执行）
 };
 

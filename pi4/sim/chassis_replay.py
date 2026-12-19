@@ -6,7 +6,8 @@ import math
 from pathlib import Path
 import struct
 
-from f407sim import build_frame, STATE_ARMED, STATE_DISARMED, TYPE_CONTROL, TYPE_SESSION_CMD
+from f407sim import (MAX_WHEEL_STEPS, build_frame, STATE_ARMED, STATE_DISARMED,
+                     TYPE_CONTROL, TYPE_SESSION_CMD)
 from firmware import Firmware407
 
 
@@ -33,7 +34,8 @@ def read_trace(path):
                 end = dict(item.split("=") for item in data[1].split(";"))
             elif kind == "C":
                 wheels = tuple(map(int, data[1:]))
-                if (data[0] != "1" or len(wheels) != 4 or max(map(abs, wheels)) > 4000
+                if (data[0] != "1" or len(wheels) != 4
+                        or max(map(abs, wheels)) > MAX_WHEEL_STEPS
                         or t in commands):
                     raise ValueError("非法或重复轮速目标")
                 commands[t] = wheels

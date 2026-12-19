@@ -48,7 +48,7 @@ CAP_AXES = 0x08
 # ---------------------------------------------------------------- 换算参数（单点）
 
 # 电机步数→轮角速度的换算。口径：**v2 契约"无减速比"，电机轴直连轮**
-# （4000 步/s ÷ 3200 步/转 × 0.251m = 0.313 m/s ≈ V_MAX，与契约速度上限自洽）。
+# （6400 步/s ÷ 3200 步/转 × 0.251m = 0.50 m/s，等于 2026-12-20 起的包络上限）。
 # v1 仿真链路的 GEAR_RATIO=30 占位口径是 Issue #51 待冻结项 —— 仿真器按契约
 # 口径实现，#51 冻结结论与此不一致时回填此处。
 STEPS_PER_MOTOR_REV = 3200.0     # [待实测] 200 整步 × 16 细分，与驱动器核对
@@ -62,7 +62,10 @@ POD_WHEEL_DIAMETER_MM = 58.0     # [实测] 58mm 全向轮
 POD_COUNTS_PER_REV = 4096.0      # [契约] 1024 线 × 4 四倍频
 POD_MM_PER_COUNT = (math.pi * POD_WHEEL_DIAMETER_MM) / POD_COUNTS_PER_REV
 
-MAX_WHEEL_STEPS = 4000           # [契约] 软件输入包络
+# [契约] 软件输入包络，与 407/Core/safety.h 的 CMD_LIMIT_STEPS_S、Pi 的
+# MAX_WHEEL_STEPS 同一个数。2026-12-20 由 4000 提到 6400（≈0.50 m/s），
+# 虚拟板必须同步，否则仿真比实车更严、合法目标会被误拒。
+MAX_WHEEL_STEPS = 6400
 
 TELEM_STATUS_HZ = 50.0
 TELEM_FAST_HZ = 200.0            # ENCODER 与 IMU 同拍（各自独立 5ms 调度）
