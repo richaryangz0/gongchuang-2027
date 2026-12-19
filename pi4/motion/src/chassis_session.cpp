@@ -24,6 +24,7 @@ void onSignal(int) { interrupted = 1; }
 struct Leg {
     int jog = 0;
     bool fast_forward = false;
+    float speed_mps = 0;   // --speed-mmps：本段任意速度，0 = 按段类型默认档
     double x = 0, y = 0, yaw = 0;
     bool zero = false;
 };
@@ -101,8 +102,9 @@ int run(const char* device, Trial& t, const char* log_path) {
         char leg[96];
         for (size_t i = 0; i < t.legs.size(); ++i) {
             const auto& l = t.legs[i];
-            std::snprintf(leg, sizeof leg, ";%zu=%.0f/%.0f/%.0f", i+1,
-                          l.x*1000., l.y*1000., l.yaw/radians_per_degree);
+            // 段格式 x/y/yaw 后接自选速度（mm/s），未指定记 0。
+            std::snprintf(leg, sizeof leg, ";%zu=%.0f/%.0f/%.0f/%.0f", i+1,
+                          l.x*1000., l.y*1000., l.yaw/radians_per_degree, l.speed_mps*1000.);
             route += leg;
         }
         log.event(motion::evlogNowUs(), "pi:chassis", "ROUTE_BEGIN", route);
@@ -133,8 +135,14 @@ int run(const char* device, Trial& t, const char* log_path) {
         const auto& leg = t.legs[leg_index];
         spin = std::abs(leg.yaw) > short_yaw_limit;
         long_forward = leg.x > .50;
-        lim.v_max = leg.fast_forward ? .20f : (long_forward ? .08f : .05f);
-        wheel_limit = leg.fast_forward ? 2600 : 1066;
+        // 无级速度：--speed-mmps 直接当本段 v_max，不再受三档默认值限制；
+        // 不指定时沿用段类型默认档（短程 0.05、长直 0.08、快档 0.20）。
+        lim.v_max = leg.speed_mps > 0 ? leg.speed_mps
+                                      : (leg.fast_forward ? .20f : (long_forward ? .08f : .05f));
+        // 自选速度段不再额外压缩四轮幅值，直接放到 v2 包络上限（≈0.50 m/s），
+        // 由 v_max、角速度上限和加减速斜坡约束实际指令。
+        wheel_limit = leg.speed_mps > 0 ? int(motion::MAX_WHEEL_STEPS)
+                                        : (leg.fast_forward ? 2600 : 1066);
         lim.w_max = spin ? float(20. * radians_per_degree) : .20f;
         // 转角与平移分开到位门限（Issue #96）：平移沿用 1.43°，原地转收到 0.29°，
         // 否则控制器在"自认为还差 1.43°"时就判 settled，系统性少转。
@@ -291,7 +299,10 @@ int run(const char* device, Trial& t, const char* log_path) {
             }
             // 到站只看位姿误差：末段航向残余会给出远低于起步门槛的角速度指令，
             // 若要求速度严格为 0 就永远到不了站（Issue #98 实车 6.4 mm 超时）。
-            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > lim.arrive_th)
+            // 转角另加迟滞：控制死区 0.005 rad 与到站判据取同一个数时，车实际停在
+            // 死区外侧一丁点（实测 0.00507），永远判不到（Issue #96）。
+            const double settle_th = spin ? .007 : lim.arrive_th;
+            if ((!spin && distance >= lim.arrive_m) || std::abs(angle) > settle_th)
                 settled = now;
             leg_reached = now-settled >= 200ms;
             target = motion::wheelCmd(velocity);
@@ -395,11 +406,25 @@ int motion::runChassisRoute(int argc, char** argv) {
         !motion::odom_v2::loadCalibration(argv[2], trial.odom, trial.sign) ||
         std::filesystem::exists(argv[3], log_error) || log_error) {
         std::fprintf(stderr, "motion_main --chassis-route PORT CONFIG NEW_LOG [--clear-fault] "
-                             "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE ...)\n");
+                             "(--zero | [--forward-mm|--right-mm|--yaw-deg] VALUE "
+                             "[--speed-mmps VALUE] ...)\n");
         return 2;
     }
     if (zero) trial.legs.emplace_back().zero = true;
     else for (int i = 4; i < argc; i += 2) {
+        // --speed-mmps 修饰上一段（20–500 mm/s），本身不新开一段。
+        if (std::string(argv[i]) == "--speed-mmps") {
+            double mmps;
+            char extra;
+            if (trial.legs.empty() || trial.legs.back().yaw != 0. ||
+                std::sscanf(argv[i+1], "%lf%c", &mmps, &extra) != 1 || !std::isfinite(mmps) ||
+                mmps < 20 || mmps > 500) {
+                std::fprintf(stderr, "无效的 --speed-mmps：须在平移段之后，20–500 mm/s\n");
+                return 2;
+            }
+            trial.legs.back().speed_mps = float(mmps * .001);
+            continue;
+        }
         // 连续路线首轮沿用低速档，所有段在打开设备前校验。
         if (std::string(argv[i]) == "--fast-forward-mm" ||
             !parseLeg(argv[i], argv[i+1], trial.legs.emplace_back())) {

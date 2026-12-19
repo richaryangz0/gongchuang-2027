@@ -163,7 +163,7 @@ class ChassisTests(unittest.TestCase):
 
     def trial(self, mode, value, fault=None, timeout=19, trace=None, loss=(0.,)*4,
               bias=0., batch_ms=0, route=None, text=None, clear=False):
-        sim = Firmware407(boot_id=88, fast=mode == "--fast-forward-mm")
+        sim = Firmware407(boot_id=88)
         sim.wheel_slip = loss
         sim.enable_wheel_bus(chassis_only=True, installed=True,
                              drop_speed_ack=2 if fault == "ack" else 0,
@@ -275,8 +275,8 @@ class ChassisTests(unittest.TestCase):
                     self.assertEqual(report["boot"], 88)
                     self.assertIn(f"stage={stage};cause={code};addr={addr}", err.decode())
                     if fault == "moving":
-                        self.assertEqual((report["stop_pass"], report["rpm"]), (1, 1))
-                        self.assertEqual(report["rx"], "C5 04 29 01 00 01 F4 5C")
+                        self.assertEqual((report["stop_pass"], report["rpm"]), (1, 2))
+                        self.assertEqual(report["rx"], "C5 04 29 01 00 02 F5 5C")
                     else:
                         self.assertEqual((report["rpm"], report["rx"]), (None, ""))
                         self.assertGreaterEqual(report["elapsed_us"], 30000)
@@ -294,6 +294,14 @@ class ChassisTests(unittest.TestCase):
             _, pose = self.trial("--forward-mm", 50, trace=log, route=trial)
             self.assertAlmostEqual(pose[0], .050, delta=.006)
             self.assertAlmostEqual(pose[1], .050, delta=.006)
+            # 无级速度：同一段 50 mm 用 --speed-mmps 给 120 mm/s，
+            # 段内纵向指令必须抬到默认短程档 0.05 m/s 之上。
+            speed_log = root/"speed.evlog"
+            self.trial("--forward-mm", 50, trace=speed_log,
+                       route=("--forward-mm", "50", "--speed-mmps", "120"))
+            vx = [float(row.split("vx_cmd=")[1].split(";")[0])
+                  for row in speed_log.read_text().splitlines() if "vx_cmd=" in row]
+            self.assertGreater(max(vx), .10)
             rows = log.read_text()
             self.assertEqual(rows.count(",SESSION_ARMED,"), 1)
             self.assertEqual(rows.count(",LEG_END,"), 3)
@@ -404,7 +412,7 @@ class ChassisTests(unittest.TestCase):
             trace = Path(tmp)/"uneven.evlog"
             # 对角轮损失叠加左侧损失，在一个闭环里同时激发横移和航向误差。
             self.trial("--fast-forward-mm", 1500, trace=trace, loss=(.06, 0., .02, .04))
-            summary, rows = replay(trace, fast=True)
+            summary, rows = replay(trace)
             self.assertTrue(summary["stopped"])
             self.assertLess(abs(summary["peak_y_mm"]), 7.)
             self.assertLess(summary["peak_delta_w_rad_s"], .03)
@@ -427,21 +435,20 @@ class ChassisTests(unittest.TestCase):
             lines = trace.read_text().splitlines()
             self.assertIn("reached=1;stopped=1;faults=0", lines[-1])
             self.assertTrue(any("vx_cmd=0.2000" in line for line in lines))
-            with self.assertRaisesRegex(ValueError, "快档"):
-                replay(trace)
-            summary, rows = replay(trace, fast=True)
+            # 2026-12-20 起 407 只有一套 6400 步/s 包络，回放不再需要区分快档构建。
+            summary, rows = replay(trace)
             self.assertTrue(summary["stopped"])
             self.assertAlmostEqual(rows[-1]["model_x_mm"], 500., delta=12.)
             self.assertLess(abs(rows[-1]["model_y_mm"]), 10.)
-            _, slipped = replay(trace, fast=True, loss=(.05, 0., .05, 0.))
+            _, slipped = replay(trace, loss=(.05, 0., .05, 0.))
             self.assertLess(slipped[-1]["model_yaw_deg"], -1.)
             self.assertEqual(slipped[-1]["pi_y_mm"], rows[-1]["pi_y_mm"])
             # 旧日志的 F 行没有 MOTION 位。即使看到 DISARMED 也不能判停车。
             trace.write_text("\n".join(lines[:-1]))
-            self.assertIsNone(replay(trace, fast=True)[0]["stopped"])
+            self.assertIsNone(replay(trace)[0]["stopped"])
             trace.write_text("\n".join(row for row in lines if not row.startswith("C,")))
             with self.assertRaisesRegex(ValueError, "同戳"):
-                replay(trace, fast=True)
+                replay(trace)
 
     def test_drop_encoder(self):
         self.trial("--forward-mm", 50, "encoder")

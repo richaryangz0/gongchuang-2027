@@ -14,8 +14,10 @@
  * 因此 |rpm| ≤ 1 视为静止（Φ80 mm 轮上界约 4 mm/s；若为电机轴还要再除减速比）。
  * |rpm| ≥ 2 仍按未停车锁存，机械停机链（失能 + 刹车）不变。 */
 #define WHEEL_STOP_RPM_TOL 1
+/* 车体调度上限直接取 v2 输入包络：一版固件覆盖 0–0.50 m/s 全速域，
+ * 不再靠 Chassis/ChassisFast 两个构建切档。 */
 #ifndef CHASSIS_MAX_STEPS_S
-#define CHASSIS_MAX_STEPS_S 1066
+#define CHASSIS_MAX_STEPS_S CMD_LIMIT_STEPS_S
 #endif
 #if CHASSIS_MAX_STEPS_S <= 0 || CHASSIS_MAX_STEPS_S > CMD_LIMIT_STEPS_S
 #error "Chassis speed limit must fit inside the session command envelope"

@@ -127,7 +127,7 @@ static void test_safety(void) {
     CHECK(!safety_receive(&s, &f, 230001, 0));
     f = command(old_token, 1, 100);
     CHECK(!safety_receive(&s, &f, 240000, 0));
-    f = command(s.token, 1, 4001);
+    f = command(s.token, 1, CMD_LIMIT_STEPS_S + 1);
     CHECK(!safety_receive(&s, &f, 240001, 0));
     f = command(s.token, 1, 100);
     f.data[14] = 1;

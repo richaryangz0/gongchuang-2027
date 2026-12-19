@@ -73,12 +73,12 @@ def trace_diagnostics(arm, samples, statuses, limit):
                 samples_at_wheel_limit=sum(max(map(abs, row[5])) == limit for row in samples))
 
 
-def replay(path, *, fast=False, loss=(0., 0., 0., 0.)):
+def replay(path, *, loss=(0., 0., 0., 0.)):
     """按原控制周期零阶保持目标。重建虚拟会话，不使用实机 token 或串口时序。"""
     if len(loss) != 4 or any(not 0 <= v <= 1 for v in loss):
         raise ValueError("四个轮的损失比例需在 0..1 之间")
     arm, samples, statuses, end = read_trace(path)
-    sim = Firmware407(boot_id=1, fast=fast)
+    sim = Firmware407(boot_id=1)
     sim.enable_wheel_bus(chassis_only=True, installed=True)
     sim.wheel_slip = loss
     sim.tick(0., 0.)
@@ -104,16 +104,16 @@ def replay(path, *, fast=False, loss=(0., 0., 0., 0.)):
                          yaw_cmd_rad_s=w, peak_steps_s=max(map(abs, wheels))))
         sim.feed(command(seq, wheels), t*1e-6)
         if sim.faults or sim.reject_count or sim.state != STATE_ARMED:
-            raise ValueError(f"虚拟 407 拒绝第 {seq} 组给定，检查快档选择和时间戳")
+            raise ValueError(f"虚拟 407 拒绝第 {seq} 组给定，检查时间戳或是否超出步速包络")
 
     peak = max(rows, key=lambda r: abs(r["pi_y_mm"]))
     final = rows[-1]
-    return dict(samples=len(rows), fast=fast, loss=loss,
+    return dict(samples=len(rows), loss=loss,
                 status_faults=sorted({fault for _, _, fault in statuses}),
                 # 老日志没有能力位和完整停车回执，不能用 DISARMED 推测停车。
                 stopped=None if end is None else bool(int(end["stopped"])),
                 peak_t_s=peak["t_s"], peak_x_mm=peak["pi_x_mm"], peak_y_mm=peak["pi_y_mm"],
-                **trace_diagnostics(arm, samples, statuses, 2600 if fast else 1066),
+                **trace_diagnostics(arm, samples, statuses, 6400),
                 max_xy_gap_mm=max(math.hypot(r["pi_x_mm"]-r["model_x_mm"],
                                              r["pi_y_mm"]-r["model_y_mm"]) for r in rows),
                 last_sample=final), rows
@@ -122,13 +122,12 @@ def replay(path, *, fast=False, loss=(0., 0., 0., 0.)):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("trace", type=Path)
-    ap.add_argument("--fast", action="store_true", help="选择 2600 步/s 的虚拟 407")
     ap.add_argument("--loss", type=float, nargs=4, metavar=("FL", "FR", "RL", "RR"),
                     default=(0.,)*4, help="分别损失的滚动比例，默认均为零")
     ap.add_argument("--csv", type=Path, help="导出每个指令时刻的对照，文件须不存在")
     args = ap.parse_args()
     try:
-        summary, rows = replay(args.trace, fast=args.fast, loss=args.loss)
+        summary, rows = replay(args.trace, loss=args.loss)
         if args.csv:
             with args.csv.open("x", encoding="ascii", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=rows[0].keys())

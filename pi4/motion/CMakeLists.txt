@@ -137,13 +137,14 @@ if(IS_DIRECTORY "${F407_CORE}")
         ${F407_CORE}/drive.c ${F407_CORE}/pd42.c
         ${F407_CORE}/axes.c ${F407_CORE}/wire.c ${F407_CORE}/safety.c
         ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
-    foreach(core IN ITEMS sim_f407_core sim_f407_fast)
+    # 2026-12-20 起 407 只有一套速度上限（6400 步/s 包络，不再分 Chassis/ChassisFast），
+    # 虚拟 407 也只编一份，避免仿真比实车更严或更松。
+    foreach(core IN ITEMS sim_f407_core)
         add_library(${core} SHARED ${SIM_407_SOURCES})
         target_include_directories(${core} PRIVATE ${F407_CORE})
         target_compile_options(${core} PRIVATE -Wall -Wextra -fwrapv)
         add_dependencies(sim_nav_v2 ${core})
     endforeach()
-    target_compile_definitions(sim_f407_fast PRIVATE CHASSIS_MAX_STEPS_S=2600)
 else()
     message(STATUS "407/Core absent: building standalone motion without native 407 simulation")
 endif()
