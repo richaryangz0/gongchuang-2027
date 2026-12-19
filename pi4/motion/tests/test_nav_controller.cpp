@@ -78,9 +78,21 @@ int main() {
 
         dx = -.0092; dy = .0097;
         endgameAxisBias(dx, dy);
-        check(dy == .0097 && std::abs(std::abs(dx) - .002425) < 1e-9,
+        check(dy > 0 && std::abs(dx/dy + .25) < 1e-9 &&
+              std::abs(std::hypot(dx,dy) - std::hypot(.0092,.0097)) < 1e-12,
               "45° 末段把较小轴压到 1/4");
 
+        const auto limits = NavLimits::matchProfile();
+        for (double a : {-.004, .004}) for (double b : {-.004, .004}) {
+            dx = a; dy = b;
+            endgameAxisBias(dx, dy);
+            const auto v = translationStep(limits, {}, dx, dy, 0., .020);
+            check(v.vx*a > 0 && v.vy*b > 0, "4+4 mm 仍在到位圈外，需继续移动");
+            dx = a*.75; dy = b*.75;
+            endgameAxisBias(dx, dy);
+            const auto stop = translationStep(limits, {}, dx, dy, 0., .020);
+            check(stop.vx == 0 && stop.vy == 0, "3+3 mm 已在到位圈内");
+        }
         dx = .0130; dy = .0010;
         endgameAxisBias(dx, dy);
         check(dx == .0130 && dy == .0010, "接近单轴时不限比");

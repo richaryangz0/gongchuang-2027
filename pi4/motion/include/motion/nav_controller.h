@@ -85,12 +85,16 @@ inline BodyVel translationStep(const NavLimits& lim, BodyVel prev, double dx, do
 // 只剩两只对角轮出力，近 45° 平移会停滞。这里把较小轴压到较大轴的 1/4：5:4 的残差
 // 变成约 14°，既避开 45°，也不会像"把另一轴置 0"那样造出小于到位圈的纯单轴子目标。
 inline void endgameAxisBias(double& dx, double& dy) {
-    if (std::hypot(dx, dy) > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
+    const double distance = std::hypot(dx, dy);
+    if (distance > .04 || std::abs(dx) < .002 || std::abs(dy) < .002) return;
     const double limit = .25 * std::max(std::abs(dx), std::abs(dy));
-    if (std::abs(dx) > std::abs(dy))
-        dy = std::copysign(std::min(std::abs(dy), limit), dy);
-    else
-        dx = std::copysign(std::min(std::abs(dx), limit), dx);
+    if (std::min(std::abs(dx), std::abs(dy)) <= limit) return;
+    if (std::abs(dx) > std::abs(dy)) dy = std::copysign(limit, dy);
+    else dx = std::copysign(limit, dx);
+    // 只偏转方向，保留真实距离。否则 (4,4) mm 会缩到 4.12 mm，门外停住。
+    const double gain = distance / std::hypot(dx, dy);
+    dx *= gain;
+    dy *= gain;
 }
 
 // 长直行用约 1 s 巡航距离作前视点，近终点恢复实际距离。
