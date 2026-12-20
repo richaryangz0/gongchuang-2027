@@ -3,7 +3,9 @@
 // 运行时接缝（docs/决策层状态机.md §6.1，2026-12-09 定，独立进程拓扑）：
 //   视觉(zch·Python) ──TCP 观测行──> 决策层(main.py) ──TCP 指令行──> 本进程 ──USB CDC v2帧──> F407
 //
-// --chassis-route 显式运行四轮底盘联调路线。TCP 入口仍是以下功能：
+// --chassis-route 显式运行四轮底盘联调路线。
+// --match-pty 只接继承的虚拟串口，用真实 v2 帧与整场 CompetitionIO 联调。
+// 以下为保留的 TCP 骨架模式（无执行器输出，不连串口、不发帧）：
 //   1. 监听 --port（默认 7000）接受决策层连接；
 //   2. 解析决策层指令行（唯一格式定义：pi4/decision/commands.py fmt_cmd）：
 //        nav <t> <x> <y> <theta> | align <t> <du> <dv> | pick <t> <target>
@@ -24,6 +26,7 @@
 // 回环测试：tests/test_motion_cmd.cpp（ctest 条目 motion_cmd）、
 //           tests/test_nav_controller.cpp（ctest 条目 motion_nav，纯控制律）
 #include <motion/cmd_server.h>
+#include <motion/pty_match.h>
 #include <motion/chassis_session.h>
 
 #include <cstdio>
@@ -31,6 +34,8 @@
 #include <cstdlib>
 
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "--match-pty"))
+        return motion::runPtyMatch(argc - 1, argv + 1);
     if (argc > 1 && !std::strcmp(argv[1], "--chassis-route"))
         return motion::runChassisRoute(argc-1, argv+1);
     int port = 7000;

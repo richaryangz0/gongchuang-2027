@@ -11,6 +11,8 @@
 // 模型积分与 cmd_server.h 的 simStep 同口径（车中心 BodyVel → 激光点位姿，
 // kLaserOffset 杆臂）；这里独立实现一份，防止两处悄悄漂移——若改口径需同步。
 #include <motion/nav_controller.h>
+#include <motion/drive_v2.h>
+#include <motion/near_bridge.h>
 #include <motion/fusion_node.h>   // kLaserOffset（与 cmd_server simStep 同口径）
 
 #include <cmath>
@@ -209,6 +211,60 @@ int main() {
         c.setTarget(0.05f, 0.0f, 0.0f);
         check(!c.arrived() && c.phase() == NavController::Phase::TurnToBearing,
               "重复 setTarget 重置 arrived 与相位");
+    }
+
+    {
+        motion::NearBridge s;
+        odom_v2::Odom pose;
+        check(!s.input("grasp 1 30 0 107 -100 0 1", 1.) &&
+              s.begin("near_begin 0.3", .9, pose), "伺服必须先进入高位观察");
+        const std::string line = "grasp 1 30 -30 107 -100 100 1";
+        check(s.input(line, 1.01), "解析高位图像误差");
+        check(!s.output(.99).vx && !s.withinBounds(pose, .8), "单调时钟回退不放行");
+        const auto v = s.output(1.099);
+        check(v.vx > 0 && v.vy == 0 && v.w == 0 && v.vx <= .050001,
+              "右上目标先直行，限速 50 mm/s");
+        check(!s.output(1.101).vx && s.input(line, 1.11) && !s.output(1.11).vx,
+              "相机断流与重复帧不续动");
+        s.input("grasp 1.16 10 -1.5 107 -33 5 1", 1.17);
+        check(s.output(1.17).vx > 0 && !s.output(1.17).vy, "换轴前给平面残差留余量");
+        s.input("grasp 1.2 10 -0.6 107 -33 2 1", 1.21);
+        const auto side = s.output(1.21);
+        check(side.vx == 0 && side.vy > 0 && side.w == 0, "前后到位后只向右移");
+        check(s.input("near_stop", 1.22) && !s.output(1.22).vy,
+              "盘转立即要求零速");
+        s.input("grasp 1.3 -10 3 107 33 -10 1", 1.31);
+        check(s.output(1.31).vx < 0 && !s.output(1.31).vy, "前后超差时重新退车");
+        s.input("grasp 1.4 -10 0 107 33 0 1", 1.41);
+        check(!s.output(1.41).vx && s.output(1.41).vy < 0, "纵向恢复后单独向左移");
+        s.input("grasp 1.5 -1 1 107 3 -3 1", 1.51);
+        check(!s.output(1.51).vx && !s.output(1.51).vy, "两轴到位给零");
+        pose.theta += .081;
+        check(!s.withinBounds(pose, 1.52), "异常偏航中止伺服");
+        const int signs[] = {1,-1,1,-1};
+        // 1005 的 Pi 安装极性只能应用一次。表内偏差是实测减基准，右、下为正。
+        const struct { int x, y, fl, fr, rl, rr; } directions[] = {
+            {0, -10, 1, -1, 1, -1}, {0, 10, -1, 1, -1, 1},
+            {10, 0, 1, 1, -1, -1}, {-10, 0, -1, -1, 1, 1},
+        };
+        for (const auto& d : directions) {
+            GraspObs obs{};
+            obs.z_mm = 107.f;
+            obs.conf = 1.f;
+            obs.du_px = -d.x * 4.f;
+            obs.dv_px = -d.y * 4.f;
+            const auto cmd = installedWheels(nearServo(obs, .25f), signs, 2600);
+            check(cmd.wheel[0] * d.fl > 0 && cmd.wheel[1] * d.fr > 0 &&
+                  cmd.wheel[2] * d.rl > 0 && cmd.wheel[3] * d.rr > 0,
+                  "高位图像前后左右分别映射到 1005 装配轮序");
+        }
+        auto lim = NavLimits::matchProfile();
+        lim.v_max = .2f;
+        const auto step = fixedHeadingStep(lim, {}, 1.6, .01, 0., -.03, .02, true);
+        const auto wheels = installedWheels(step, signs, 2600);
+        check(step.vy > 0 && std::abs(step.w+.01) < 1e-6 && wheels.wheel[0] > 0 &&
+              wheels.wheel[1] < 0 && wheels.wheel[2] > 0 && wheels.wheel[3] < 0,
+              "定向行驶同时做横偏和偏航修正，应用实测轮极性");
     }
 
     // ---- 5. 未设目标（Idle）：输出零速、不发相位 ----

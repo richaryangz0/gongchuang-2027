@@ -204,6 +204,38 @@ def test_e2e_demo():
         print("  指令序列: %s" % cmds[:40])
 
 
+def test_aligned_handoff():
+    for previous, direction in ((5, "cw"), (5, "ccw"), (0, "na")):
+        dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_port=1)
+        try:
+            for line in ("motion_feedback 1", "indexed_pick 1", "start", "f407 ARMED"):
+                dm.handle_status_line(line)
+            assert dm.tick_and_send(1.)[0].startswith("nav 1.000 ")
+            dm.handle_obs_line("qr 1.1 452+321+254+312")
+            for bad in ("0.999 5 2 cw", "1.000 5 5 ccw", "1.000 0 2 cw",
+                        "1.000 5 2 na", "1.000 7 2 cw"):
+                dm.handle_status_line("near_lock "+bad)
+                assert dm.near_lock is None
+            dm.handle_status_line(f"near_lock 1.000 {previous} 2 {direction}")
+            dm.handle_status_line("near_lock 1.000 4 2 cw")
+            dm.tick_and_send(1.5)
+            assert dm.engine.state == State.NAV_READ
+            dm.handle_status_line("arrived 1")
+            dm.tick_and_send(2.)
+            pm = dm.engine.pick
+            assert dm.near_lock is None and pm.remaining == [4, 5, 2] and pm.grabbed == 0
+            assert pm.seen == ([5, 2] if previous else [2])
+            assert pm.direction == (direction if previous else None)
+            if not previous:
+                assert not dm.tick_and_send(2.1)
+            else:
+                assert dm.tick_and_send(2.1)[0].startswith("align ")
+                assert dm.tick_and_send(3.2)[0].endswith("4 1 -1" if direction == "cw" else "4 2 1")
+        finally:
+            dm.close()
+    check("对中交接按 nav 时间绑定，单色不猜旋向，旧帧和重复回执不触发抓取", True)
+
+
 def test_indexed_pick_feedback():
     from unittest.mock import patch
     for direction, sign, position in (("cw", -1, 1), ("ccw", 1, 2)):
@@ -232,7 +264,8 @@ def test_indexed_pick_feedback():
         assert not dm.tick_and_send(4.1)
         assert dm.engine.pick.remaining == [4, 5, 2]
         assert dm.tick_and_send(6.2)[0].startswith("align ")
-        assert dm.tick_and_send(7.3) == [f"pick_at 7.300 4 0 {sign}"]
+        # 失败回执中的位置是最后搜索点，不能当成物块移动的证据。
+        assert dm.tick_and_send(7.3) == [f"pick_at 7.300 4 {position} {sign}"]
         dm.tick_and_send(10.)
         dm.handle_status_line("verify_ready 7.300")
         for t in (10.1, 10.2, 10.3):
@@ -250,6 +283,35 @@ def test_indexed_pick_feedback():
     check("双向追盘和抬升门控，旧动作、提前成功和空抓不出队", True)
 
 
+def test_wait_for_evidence_after_unconfirmed_near_pick():
+    dm = M.DecisionMain(params=MatchParams(), obs_port=0, cmd_port=1)
+    try:
+        dm.handle_status_line("motion_feedback 1")
+        dm.handle_status_line("indexed_pick 1")
+        dm.engine.state = State.NAV_READ
+        dm.handle_status_line("arrived 1")
+        dm.handle_obs_line("qr 0.0 452+321+254+312")
+        dm.tick_and_send(0.)
+        dm.handle_obs_line("block 0.1 4 0 0 0.9")
+        dm.handle_status_line("grasp_found 1")
+        assert dm.tick_and_send(.1)[0].startswith("align ")
+        assert dm.tick_and_send(1.2) == ["pick_at 1.200 4 0 0"]
+        dm.tick_and_send(1.3)
+        dm.handle_status_line("pick_done 1.200 0 0")
+        assert not dm.tick_and_send(2.)
+        for t in (4.5, 4.6, 4.7):
+            dm.handle_obs_line(f"block {t} 4 0 0 0.9")
+            dm.handle_status_line("grasp_found 1")
+            assert not dm.tick_and_send(t)
+        dm.handle_obs_line("block 5.0 5 0 0 0.9")
+        dm.handle_obs_line("turntable 5.0 0 cw 0.9")
+        dm.handle_status_line("grasp_found 1")
+        assert dm.tick_and_send(5.)[0].startswith("align ")
+        assert dm.tick_and_send(6.1) == ["pick_at 6.100 4 2 -1"]
+    finally:
+        dm.close()
+
+
 def test_lost_handoff_does_not_cause_second_pick():
     from engine import GraspAction
     params = MatchParams()
@@ -265,7 +327,9 @@ def test_lost_handoff_does_not_cause_second_pick():
 
 
 def main():
+    test_aligned_handoff()
     test_indexed_pick_feedback()
+    test_wait_for_evidence_after_unconfirmed_near_pick()
     test_lost_handoff_does_not_cause_second_pick()
     test_fmt_cmd()
     test_snapshot_mapping()

@@ -28,6 +28,7 @@ class Competition:
         self.ready = self.started = False
         self.display_deadline = None
         self.final_requested = self.finished = False
+        self.near_setup = self.servo = self.nav_stamp = None
 
     def start(self):
         if not self.ready or self.started:
@@ -39,6 +40,18 @@ class Competition:
         self.send_status("start")
 
     def on_nav(self, line, now):
+        if self.servo is not None and line.startswith("near_pose "):
+            self.servo.pose(*map(float, line.split()[1:]))
+            return
+        if self.servo is not None and line == "near_done":
+            report = self.servo.report(now)
+            self.observe("near_lock", report, now)
+            self.send_status(f"near_lock {self.nav_stamp} {report['previous']} "
+                             f"{report['current']} {report['direction']}")
+            self.servo = None
+            self.preparing = False
+            self.send_status("arrived 1")
+            return
         if line == "ready":
             self.ready = True
             return
@@ -67,6 +80,11 @@ class Competition:
             return
         if self.display_deadline is not None and now > self.display_deadline:
             raise RuntimeError("DISPLAY 写出超时")
+        if self.servo is not None:
+            if not self.arm.axes.settled():
+                raise RuntimeError("对中时机械臂离开观察位")
+            self.servo.tick(now, measurement)
+            return
         self.advance_leg()
         step = self.arm.step
         self.arm.tick(now, measurement)
@@ -83,6 +101,10 @@ class Competition:
                     self.send_status(f"action_done {self.action}")
                 self.action = None
             elif self.preparing:
+                if self.station == "raw" and self.near_setup is not None:
+                    from near_servo import NearServo
+                    self.servo = NearServo(self.send_nav, now, *self.near_setup)
+                    return
                 self.send_status("arrived 1")
                 self.preparing = False
 
@@ -102,6 +124,7 @@ class Competition:
                 or (self.preparing and kind != "show_stats")):
             raise RuntimeError(f"启动前或上一动作未结束就收到指令 {line!r}")
         if kind == "nav":
+            self.nav_stamp = stamp
             xyz = list(map(float, args))
             target = next((k for k, a in self.anchors.items()
                            if math.dist(xyz, list(a.values())) < .002), None)

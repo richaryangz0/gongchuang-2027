@@ -10,6 +10,7 @@ from detect_block import detect_blocks
 from detect_qr import QrVoter, decode_qr
 from detect_ring import detect_rings
 from detect_turntable import TurntableTracker
+from relative_motion import NearCalibration
 from verify_grasp import VerifyGraspTracker
 import obs_client
 
@@ -33,6 +34,7 @@ class Observation:
     radius: float = 0.
     preview: bytes = b""
     center_mm: tuple = None
+    block_conf: float = 0.
 
 
 class StopEdge:
@@ -100,10 +102,13 @@ class LiftCheck:
 class WorkcellVision:
     """top / rear 可以直接接 camera.open_cap 的返回值。去畸变后按焦距换算。"""
 
-    def __init__(self, top, rear, focal, preview=False):
+    def __init__(self, top, rear, focal, preview=False, near=NearCalibration()):
         self.top, self.rear = top, rear
         self.focal = focal
+        self.near = near
+        self.top_map = None
         self.preview = preview
+        self.half_centering = True
         self.voter = QrVoter()
         self.tracker = TurntableTracker(window_s=.55, min_frames=3, jump_px=105., free_sign=-1)
         self.last_mode = ""
@@ -112,6 +117,26 @@ class WorkcellVision:
         self.track_px = self.grip.track_px
         self.first_lift = False
         self.grip_color = None
+        self.baseline_center = None
+
+    def configure_top(self, intr):
+        """将实拍下视图校正到仿真相同的居中针孔模型。每次更换内参只建一次表。"""
+        k = np.asarray(intr["K"], dtype=np.float64)
+        d = np.asarray(intr["D"], dtype=np.float64).ravel()
+        if (intr.get("resolution") != [1280, 720] or k.shape != (3, 3) or d.size != 5
+                or not np.isfinite(k).all() or not np.isfinite(d).all()
+                or k[0, 0] <= 0 or k[1, 1] <= 0 or not np.array_equal(k[2], [0., 0., 1.])
+                or not 0 <= k[0, 2] < 1280 or not 0 <= k[1, 2] < 720):
+            raise ValueError("下视内参或分辨率与 1280×720 不符")
+        new_k = np.array([[self.focal, 0., 640.], [0., self.focal, 360.], [0., 0., 1.]])
+        self.top_map = cv2.initUndistortRectifyMap(k, d, None, new_k, (1280, 720), cv2.CV_16SC2)
+
+    def rectify_top(self, frame):
+        if self.top_map is None:
+            return frame
+        if frame.shape[:2] != (720, 1280):
+            raise ValueError("下视分辨率与标定不符")
+        return cv2.remap(frame, *self.top_map, cv2.INTER_LINEAR)
 
     def read(self, mode, station, stamp=None):
         stamp = time.monotonic() if stamp is None else stamp
@@ -123,6 +148,8 @@ class WorkcellVision:
 
     def process(self, top, rear, mode, station, stamp):
         """接收采集、虚拟投影或回放的 BGR 图像，标注只在当前检测帧上进行。"""
+        if self.top_map is not None and mode and mode != "qr":
+            top = self.rectify_top(top)
         result = Observation(stamp, mode, [])
         if mode != self.last_mode:
             self.tracker.reset()
@@ -130,6 +157,7 @@ class WorkcellVision:
             if mode.partition(":")[0] == "baseline":
                 self.grip.reset()
                 self.grip_color = None
+                self.baseline_center = None
             self.first_lift = mode == "verify" and self.grip.baseline is not None
             self.last_mode = mode
         if mode == "qr":
@@ -173,17 +201,35 @@ class WorkcellVision:
     def block(self, frame, station, result):
         mode, _, color = result.mode.partition(":")
         # 图 5：远处由底座上缘 (z=8) 确定外轮廓；夹持近距时由顶面 (z=60) 确定。
-        distance = 159. if station == "raw" else 249.
+        distance = self.near.rim_depth_mm if station == "raw" else 249.
         if mode == "stack":
             distance = 189.
         if mode in ("verify", "baseline"):
             distance = 53.
         meta = self.calibration(frame, distance)
-        blocks = detect_blocks(frame, meta)
+        if mode == "centering" and self.half_centering and frame.shape[:2] == (720, 1280):
+            # 只在高位使用半分辨率，像素中心 (u,v) 在原图为 (2u+0.5,2v+0.5)。
+            sub = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+            meta["H"] = meta["H"] @ np.array([[2., 0., .5], [0., 2., .5], [0., 0., 1.]])
+            blocks = [b._replace(u=2*b.u+.5, v=2*b.v+.5, r_px=2*b.r_px)
+                      for b in detect_blocks(sub, meta)]
+        else:
+            blocks = detect_blocks(frame, meta)
         candidates = [b for b in blocks if not color or b.cid == int(color)]
         t = result.stamp
         if mode in ("baseline", "verify"):
             focus = (frame.shape[1]/2., frame.shape[0]/2.)
+            if mode == "baseline" and station == "raw":
+                # 下降到位且轴已停住。只在这个固定高度比较同一块的中心。
+                b = min(candidates, key=lambda c: math.hypot(c.cx_mm, c.cy_mm), default=None)
+                if self.baseline_center is not None:
+                    cid, x, y = self.baseline_center
+                    if b is None or b.cid != cid or math.hypot(b.cx_mm-x, b.cy_mm-y) > 1.5:
+                        self.grip.reset()
+                        result.measure = False  # 立刻张爪抬升，不等 0.85 s 的失联上限
+                        return
+                elif b is not None:
+                    self.baseline_center = (b.cid, b.cx_mm, b.cy_mm)
             # 抬升校验只跟踪本次夹持前建立的基线。断轨后 tracker 会清基线，
             # 继续按缺失帧处理，不能在 verify 阶段拿下一块重新学习尺寸。
             tracked = [] if mode == "verify" and self.grip.baseline is None else candidates
@@ -207,7 +253,10 @@ class WorkcellVision:
             return
         result.color, result.radius = b.cid, b.r_px
         result.center_mm = (b.cx_mm, b.cy_mm)
+        result.block_conf = b.conf
         cv2.circle(frame, (round(b.u), round(b.v)), round(b.r_px), (15, 222, 38), 3)
+        if mode == "centering":
+            return  # 车在动，交给采样时刻的相机位姿消去自运动
         if mode == "baseline":
             self.grip_color = b.cid
             return
@@ -233,11 +282,12 @@ class WorkcellFeedback:
         self.vision, self.obs, self.cmd = vision, obs, cmd
         self.lift = LiftCheck()
         self.stop = StopEdge()
-        self.missed_color = None
 
     @staticmethod
     def mode(arm, station):
         mode = arm.step.watch if arm.step else ""
+        if not arm.step and station == "raw" and getattr(arm, "retry_pose", None) and arm.position:
+            return ""  # 抬升判空后夹爪仍在远点，不能把该处的颜色报告成近点。
         if not arm.step and (station in ("raw", "rough") or
                              (station == "temp" and arm.batch == 2)):
             mode = "near"
@@ -250,12 +300,10 @@ class WorkcellFeedback:
             if mode.startswith("block:") and measurement is not None:
                 return (*measurement, result.stamp, anchor)
         else:
+            if station != "raw":
+                self.stop.anchor = None
             self.stop.last = None
-        # 空抓后不在同一次停顿的尾部抢抓。等近点换块或该块转出画面。
-        if mode == "near" and station == "raw" and self.missed_color:
-            if self.missed_color == result.color:
-                return None
-            self.missed_color = None
+        # 空抓后也发布新的近点观测。是否还有时间下探由机构层判断。
         if mode == "verify":
             publish, complete = self.lift.update(result.stamp, measurement)
             if not publish:
@@ -266,9 +314,6 @@ class WorkcellFeedback:
             self.obs.sendall(("\n".join(result.lines) + "\n").encode("ascii"))
         if mode == "near":
             self.cmd.sendall(f"grasp_found {int(measurement is not None)}\n".encode("ascii"))
-        if mode == "verify":
-            if not complete:
-                return None
-            if not measurement:
-                self.missed_color = self.vision.grip_color
+        if mode == "verify" and not complete:
+            return None
         return measurement

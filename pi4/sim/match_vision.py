@@ -2,6 +2,7 @@
 import random
 
 from cameras import SyntheticCapture
+from relative_motion import NearCalibration
 from workcell import WorkcellFeedback, WorkcellVision, preview_pair
 
 
@@ -11,7 +12,8 @@ class VisionNode(WorkcellFeedback):
         self.send_view = send_view
         vision = WorkcellVision(SyntheticCapture("top", args.task_code, args.top_focal),
                                  SyntheticCapture("rear", args.task_code, args.rear_focal),
-                                 args.top_focal, bool(args.viewer_port or args.capture_dir))
+                                 args.top_focal, bool(args.viewer_port or args.capture_dir),
+                                 getattr(args, "near", NearCalibration()))
         super().__init__(vision, obs, cmd)
         self.acquiring = self.detecting = None
         self.preview = None
@@ -24,10 +26,14 @@ class VisionNode(WorkcellFeedback):
         self.next_image = 0.
         self.saved = set()
 
-    def capture(self, mode, snap, stamp):
-        self.vision.top.snap = self.vision.rear.snap = snap
+    def capture_rear(self, snap):
+        self.vision.rear.snap = snap
+        return self.vision.rear.read()
+
+    def capture(self, mode, snap, stamp, rear_frame):
+        self.vision.top.snap = snap
         ok_top, top = self.vision.top.read()
-        ok_rear, rear = self.vision.rear.read()
+        ok_rear, rear = rear_frame.result()
         if not ok_top or not ok_rear:
             raise RuntimeError("双相机取帧失败")
         jpeg = preview_pair(top, rear) if self.args.viewer_port else None
@@ -46,8 +52,8 @@ class VisionNode(WorkcellFeedback):
                     fps=round((self.received-1)/duration, 1) if duration else 0.,
                     max_gap_ms=round(self.max_gap*1000, 1))
 
-    def tick(self, worker, now, arm, station, snapshot):
-        mode = self.mode(arm, station)
+    def tick(self, worker, now, arm, station, snapshot, servo=None):
+        mode = "centering" if servo else self.mode(arm, station)
         measurement = None
         if self.detecting and self.detecting.done():
             result = self.detecting.result()
@@ -56,7 +62,10 @@ class VisionNode(WorkcellFeedback):
                 self.preview = (result.stamp, result.preview)
             if (mode and result.mode == mode and result.stamp >= arm.started
                     and now-result.stamp < .5):
-                measurement = self.deliver(result, station)
+                # 移车期间只走补偿自运动的通道，禁发原始像素判向和抓取许可。
+                measurement = result if servo else self.deliver(result, station)
+                if station == "raw" and mode.startswith("block:") and 0 <= now-result.stamp < .18:
+                    arm.observe_target(result.stamp, result.color, result.center_mm)
                 self.save(result)
 
         if self.acquiring and self.acquiring.done():
@@ -78,8 +87,8 @@ class VisionNode(WorkcellFeedback):
                       and stamp >= self.next_detection and self.detecting is None)
             if detect:
                 self.detecting = worker.submit(self.detect, top, rear, tag, site, stamp)
-                # 原料只停 4 s。定位与夹持前测量用每个可用新帧，仍最多一个检测在途。
-                urgent = site == "raw" and tag.partition(":")[0] in ("near", "block", "baseline")
+                # 停盘时间有限。定位与夹持前测量用每个可用新帧，仍最多一个检测在途。
+                urgent = site == "raw" and tag.partition(":")[0] in ("centering", "near", "block", "baseline")
                 self.next_detection = stamp + (0. if urgent else .075)
             if self.recorder:
                 self.recorder.pair(stamp, tag if detect else "", site, top_jpg, rear_jpg, scene=snap)
@@ -89,7 +98,10 @@ class VisionNode(WorkcellFeedback):
             if self.rng.random() < self.args.camera_drop:
                 self.dropped += 1
             else:
-                self.acquiring = worker.submit(self.capture, mode, snapshot(now), now)
+                # 同一曝光快照只读共享。先排后摄，再排下视，任一时刻最多一对在途。
+                snap = snapshot(now)
+                rear = worker.submit(self.capture_rear, snap)
+                self.acquiring = worker.submit(self.capture, mode, snap, now, rear)
         return measurement
 
     def save(self, result):

@@ -27,7 +27,8 @@ import test_f407sim as contract
 from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL
 from f407sim import STATE_DISARMED, POD_MM_PER_COUNT, build_frame
 from firmware import Firmware407
-from handling import LOOK_QR
+from handling import LOOK_QR, OPEN, RAW, above
+from relative_motion import NearCalibration
 from match_vision import VisionNode
 from match_world import World
 from match_clock import MatchClock, timer_text
@@ -202,6 +203,52 @@ class RuntimeTests(unittest.TestCase):
             monitor = devices.Monitor(self.args, stack)
             return dict(**devices.replay(self.args, monitor), **monitor.report())
 
+    def test_motion_log_archived_before_manifest(self):
+        for early_exit in (True, False):
+            folder = self.path / str(early_exit)
+            dest = folder / "motion.evlog"
+            data = b"# EVLOG v1\nC,42,pi:link,2,1,0,0,0,0\n"
+            with closing(Recorder(folder, {})) as log:
+                try:
+                    with log.motion_log() as source:
+                        self.assertNotEqual(source.parent, folder)
+                        source.write_bytes(data)
+                        self.assertFalse(dest.exists())
+                        if early_exit:
+                            raise InterruptedError
+                        log.complete = True
+                except InterruptedError:
+                    self.assertTrue(early_exit)
+                self.assertFalse(source.exists())
+            self.assertEqual(dest.read_bytes(), data)
+            self.assertEqual(check_record(folder), not early_exit)
+            dest.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, "motion.evlog"):
+                check_record(folder)
+
+    def test_motion_log_archive_error_marks_incomplete(self):
+        with closing(Recorder(self.path, {})) as log:
+            with self.assertRaises(FileExistsError), log.motion_log() as source:
+                source.write_bytes(b"new")
+                (self.path/"motion.evlog").write_bytes(b"old")
+                log.complete = True
+        self.assertEqual((self.path/"motion.evlog").read_bytes(), b"old")
+        self.assertFalse(check_record(self.path))
+
+    def test_chapters_distinguish_batches_and_failed_lift(self):
+        with closing(Recorder(self.path, {"backend": "sim"})) as log:
+            stages = ["高位移车对中", "高位对中 1.2 mm", "夹爪闭合", "抬升校验", "高位对中 8.0 mm"]
+            for n, stage in enumerate(stages):
+                scene = dict(stage=stage, pose=[n*3., n*4., 0.],
+                             pick=dict(failure="抬升判空" if n == 3 else None))
+                log.pair(float(n), "", "raw", b"a", b"b", scene=scene)
+            log.complete = True
+        index = PairIndex(self.path)
+        self.assertEqual(index.chapters["高位对中"], 0)
+        self.assertEqual(index.chapters["二批对中"], 4)
+        self.assertEqual(index.chapters["抬升判空"], 1)
+        self.assertEqual(index.center_origins, {0: [0., 0.], 1: [0., 0.], 4: [12., 16.]})
+
     def test_no_motion_before_stow_feedback(self):
         s = Firmware407(boot_id=41)
         with closing(PtyLink()) as link, subprocess.Popen(
@@ -289,6 +336,22 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(s.axis_id, 0)
                     self.assertEqual(s.state, STATE_DISARMED)
 
+    def test_match_pty_stale_camera_then_imu_dropout(self):
+        from field_check import run
+        result = run(dropout=True, log=self.path)
+        lines = self.path.read_text().splitlines()
+        self.assertTrue(any(",SESSION_ARMED,token=" in line for line in lines))
+        sent = {row[3]: row[5:] for row in (line.split(",") for line in lines)
+                if row[0] == "C" and any(map(int, row[5:]))}
+        self.assertTrue(any(row[0] == "F" and sent.get(row[3]) == row[7:]
+                            for row in (line.split(",") for line in lines)))
+        self.assertIn("disarmed=1", lines[-1])
+        # 100/300 ms 判据后，给线程调度、虚拟串口与状态轮询留出观测余量。
+        self.assertLess(result["image_to_zero_ms"], 180., result)
+        self.assertLess(result["dropout_to_zero_ms"], 400., result)
+        self.assertTrue(result["disarmed"])
+        self.assertEqual(result["arrived"], 0)
+
     def test_pose_audit_wrap_gap_and_peak(self):
         audit = devices.PoseAudit([(2**32-2500, 1.1, 1.2, np.pi/2),
                                    (2500, 1.3, 1.2, np.pi/2),
@@ -346,6 +409,55 @@ class RuntimeTests(unittest.TestCase):
         (self.path/"wire.bin").write_bytes(raw[:-1]+bytes([raw[-1]^1]))
         with self.assertRaisesRegex(ValueError, "上行帧"):
             self.replay()
+
+    def test_rectify_principal_point_and_scale(self):
+        with ExitStack() as stack:
+            vision = devices.Monitor(self.args, stack).vision
+            intr = dict(resolution=[1280, 720], K=[[850, 0, 628], [0, 850, 404], [0, 0, 1]],
+                        D=[0.]*5)
+            for bad in ({"resolution": [640, 360]}, {"D": [0.]}, {"K": [[0]]}):
+                with self.assertRaises(ValueError):
+                    vision.configure_top({**intr, **bad})
+            vision.configure_top(intr)
+            frame = np.zeros((720, 1280, 3), np.uint8)
+            frame[404, 628] = 255
+            self.assertTrue(vision.rectify_top(frame)[360, 640].all())
+            with self.assertRaises(ValueError):
+                vision.rectify_top(frame[:360])
+
+    def test_passive_centering_replays_its_own_calibration(self):
+        sim = make_sim(None)
+        sim.pose = [-.015, .905, 0.]
+        sim.mechanism.command(**above(RAW), jaw_deg=OPEN)
+        sim.mechanism.tick(4.)
+        world = World(sim)
+        world.arrive("raw", 0.)
+        top = SyntheticCapture("top", G.TASK, TOP_FOCAL)
+        top.snap = dict(sim.snapshot(), blocks=world.blocks(0.))
+        top.read()
+        self.args.near = NearCalibration(177., 90., 3., 0.)
+        intr = dict(resolution=[1280, 720], K=[[850, 0, 628], [0, 850, 365], [0, 0, 1]],
+                    D=[.15, -.39, .0002, .001, .33])
+        meta = dict(backend="bench", near_calibration=vars(self.args.near), top_intrinsics=intr)
+        with ExitStack() as stack:
+            monitor = devices.Monitor(self.args, stack)
+            monitor.vision.configure_top(intr)
+            log = stack.enter_context(closing(Recorder(self.path, meta)))
+            log.pair(1., "centering", "raw", top.jpeg, top.jpeg)
+            result = monitor.process(1., dict(mode="centering", station="raw"), top.jpeg, top.jpeg)
+            log.observation(result)
+            log.complete = True
+            measured = monitor.report()["last_centering_frame"]
+            # 同一张 JPEG 的检测形心有亚毫米偏差。只比较安装角和偏置的变换。
+            u, v = NearCalibration(177.).error(result)
+            self.assertEqual(measured["right_mm"], round(v-3., 3))
+            self.assertEqual(measured["forward_mm"], round(u, 3))
+            self.assertGreater(measured["forward_mm"], 10.)
+            self.assertEqual(result.lines, [])
+        self.args.near = NearCalibration()
+        report = self.replay()
+        self.assertEqual((report["vision_checked"], report["last_centering_frame"]), (1, measured))
+        self.assertFalse((self.path/"wire.bin").stat().st_size)
 
     def test_separate_layout_and_scene_replay(self):
         code = "234+312+423+213"
@@ -408,7 +520,7 @@ class RuntimeTests(unittest.TestCase):
             return dict(sim.snapshot(), station="moving", blocks=[])
 
         def submit(fn, *values):
-            self.assertEqual(fn, vision.capture)
+            self.assertIn(fn, (vision.capture, vision.capture_rear))
             result = Future()
             result.set_result(fn(*values))
             return result
@@ -439,11 +551,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(frame(6*.1, False))  # 同一帧重送不能凑够 6 票
         self.assertIsNone(frame(.1, True))      # 迟到的反向帧不覆盖当前结论
         self.assertIs(frame(.7, False), False)
-        self.assertEqual(vision.missed_color, 5)
+        self.assertIs(vision.lift.value, False)
         self.assertEqual(len(sent), 4)
         self.assertTrue(all(b" 0 0.9" in line for line in sent))
         with self.assertRaisesRegex(RuntimeError, "停止后盘交接"):
             frame(.8, True)
+        # 原物料仍在近点也得发布新观测，不能把空抓等同于转走。
+        vision.cmd = SimpleNamespace(sendall=sent.append)
+        vision.deliver(SimpleNamespace(mode="near", stamp=.9, color=5, center_mm=(0., 0.),
+                                       measure=(0., 0.), lines=["block 0.9 5 0 0 1"]), "raw")
+        self.assertEqual(sent[-2:], [b"block 0.9 5 0 0 1\n", b"grasp_found 1\n"])
         vision.lift.reset()
         sent.clear()
         for stamp in (1., 1.1, 1.6, 1.7):

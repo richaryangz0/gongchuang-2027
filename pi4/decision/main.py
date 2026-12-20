@@ -20,6 +20,7 @@
     start               一键启动（置位后保持）
     grasp_found <0|1>   目标观测事件，每 tick 消费后清空
     motion_feedback 1 | indexed_pick 1  依次协商动作回执和三位置抓取
+    near_lock <nav_t> <previous|0> <current> <cw|ccw|na>  到站前可选的高位对中结果
     action_done <t> | verify_ready <t> | pick_done <t> <ok> <position>
 
 薄壳纪律：本文件不写任何决策逻辑；状态流转在 engine.py，抓取在 pick.py，
@@ -76,6 +77,7 @@ class DecisionMain:
         self.pending_indexed = self.verify_ready = False
         self.pick_result = self.pick_position = None
         self.pending_action = None
+        self.nav_stamp = self.near_lock = None
         self.trace = None
         # 状态行最新值（骨架占位，语义见模块 docstring）
         self.status = {"arrived": False, "f407": "DISARMED",
@@ -120,6 +122,14 @@ class DecisionMain:
         head = parts[0]
         if head == "arrived" and len(parts) == 2:
             self.status["arrived"] = parts[1] == "1"
+        elif (head == "near_lock" and self.indexed_pick and len(parts) == 5
+              and self.engine.state == State.NAV_READ and self.nav_stamp == parts[1]
+              and not self.status["arrived"] and self.near_lock is None):
+            prev, cur, direction = parts[2:]
+            colors = ("1", "2", "3", "4", "5", "6")
+            if cur in colors and ((prev == "0" and direction == "na") or
+                                  (prev in colors and prev != cur and direction in ("cw", "ccw"))):
+                self.near_lock = (int(prev), int(cur), direction)
         elif head == "f407" and len(parts) == 2:
             self.status["f407"] = parts[1]
         elif head == "start":
@@ -151,6 +161,7 @@ class DecisionMain:
         s.motion_busy = self.pending_action is not None
         s.motion_feedback = self.motion_feedback
         s.indexed_pick = self.indexed_pick
+        s.near_lock = self.near_lock
         s.pick_result, s.pick_position = self.pick_result, self.pick_position
         qr = self.latest.get("qr")
         if qr:
@@ -184,6 +195,9 @@ class DecisionMain:
         lines = []
         for c in cmds:
             line = C.fmt_cmd(c, now)
+            if c.kind == C.KIND_NAV:
+                self.nav_stamp = line.split()[1]
+                self.near_lock = None
             lines.append(line)
             print("[decision] send: %s" % line, file=sys.stderr)
             self._send_cmd(line)
@@ -205,6 +219,8 @@ class DecisionMain:
                 for name in ("block", "ring", "turntable", "grasp_ok"):
                     self.latest.pop(name, None)
         self.status["grasp_found"] = None
+        if self.engine.state != State.NAV_READ:
+            self.near_lock = None
         if self.trace is not None:
             print(json.dumps([asdict(snapshot), lines]), file=self.trace)
         return lines

@@ -27,6 +27,55 @@ class TransformTest(unittest.TestCase):
 
 @unittest.skipUnless(open3d is not None, "本地 3D 需要 Open3D")
 class SceneTest(unittest.TestCase):
+    def test_centering_readout_uses_each_batch_and_recorded_origin(self):
+        from unittest.mock import Mock
+        from viewer import Inspector
+        v = Inspector.__new__(Inspector)
+        v.args = SimpleNamespace(match=False, tcp=True)
+        v.zone = 2
+        v.live = True
+        v.finished = v.playing = False
+        v.rx = v.record = v.center_origin = None
+        v.window, v.mode, v.pose, v.wheels, v.match_status = (Mock() for _ in range(5))
+        s = make_sim(2).snapshot()
+        v.sliders = {k: Mock() for k in s["joints"]}
+        v.readouts = {k: Mock() for k in s["joints"]}
+        s.update(station="raw", stage="高位移车对中", pose=[10., 10., 0.])
+        v.refresh(s)
+        s.update(stage="高位对中 1.7 mm", pose=[13., 14., 1.])
+        v.refresh(s)
+        self.assertIn("车身净移 5.0 mm", v.match_status.text)
+        v.refresh(dict(s, stage="夹爪闭合"))
+        self.assertNotIn("车身净移", v.match_status.text)
+        v.refresh(s)
+        self.assertIn("车身净移 0.0 mm", v.match_status.text)
+        v.record = SimpleNamespace(settings={}, complete=True, stamps=range(6),
+                                   center_origins={3: [13., 2.]})
+        v.index, v.elapsed, v.timer = 3, 2., Mock()
+        v.refresh(s)
+        self.assertIn("车身净移 12.0 mm", v.match_status.text)
+
+    def test_builtin_chinese_ranges_with_fallback(self):
+        from unittest.mock import patch
+        import viewer
+        with patch.object(viewer, "gui") as gui, patch.object(
+                Path, "is_file", lambda p: p.name == "simhei.ttf"):
+            viewer.init_gui()
+            app = gui.Application.instance
+            font = gui.FontDescription.return_value
+            path, lang = font.add_typeface_for_language.call_args.args
+            self.assertEqual((Path(path).name, lang), ("simhei.ttf", "zh_all"))
+            font.add_typeface_for_code_points.assert_not_called()
+            app.set_font.assert_called_once_with(app.DEFAULT_FONT_ID, font)
+
+    def test_match_editor_plate_bounds(self):
+        from viewer import plate_settings
+        self.assertEqual(plate_settings("-20，7", "3.7,5"), ((-20., 7.), 3.7, 5.))
+        for offset, timing in [("50,50", "1,4"), ("0,0", "20,4"), ("nan,1", "0,4"),
+                               ("0,0", "0,inf"), ("1,2", "-1,4"), ("1,2", "0,0")]:
+            with self.assertRaises(ValueError):
+                plate_settings(offset, timing)
+
     def test_window_backend_keeps_logs_and_stdin(self):
         import tempfile
         from viewer import start_backend, stop_backend

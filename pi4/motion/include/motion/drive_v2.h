@@ -19,4 +19,14 @@ inline CmdMsg wheelCmd(const motion::BodyVel& v) {
     }
     return cmd;
 }
+
+// 同一车体逆解，按安装极性输出。等比限幅保持轮间比例。
+inline CmdMsg installedWheels(const BodyVel& v, const int (&sign)[4], int limit) {
+    auto cmd = wheelCmd(v);
+    int peak = limit;
+    for (int speed : cmd.wheel) peak = std::max(peak, std::abs(speed));
+    for (int i = 0; i < 4; ++i)
+        cmd.wheel[i] = int16_t(sign[i] * cmd.wheel[i] * limit / peak);
+    return cmd;
+}
 } // namespace
