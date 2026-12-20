@@ -1,6 +1,7 @@
 """共用图像与传感器输入。台架和回放没有导航、串口写入或执行器命令出口。"""
 from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import asdict
 import json
 import math
 import os
@@ -16,12 +17,14 @@ import cv2
 import numpy as np
 
 import camera
+import geo
 from cameras import TOP_FOCAL
 from course import center
 from match_clock import MatchClock
 import geometry as G
 from session_log import Recorder, pairs, arrivals, check_record, observation_line
 from workcell import WorkcellVision, preview_pair
+from relative_motion import NearCalibration
 
 
 PI = Path(__file__).resolve().parents[1]
@@ -122,7 +125,9 @@ def decode(jpeg):
 
 class Monitor:
     def __init__(self, args, stack):
-        self.vision = WorkcellVision(None, None, args.top_focal or TOP_FOCAL, bool(args.viewer_port))
+        self.vision = WorkcellVision(None, None, args.top_focal or TOP_FOCAL, bool(args.viewer_port),
+                                     getattr(args, "near", NearCalibration()))
+        self.last_center = None
         self.sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         self.port = args.viewer_port
         self.modes = Counter()
@@ -140,6 +145,14 @@ class Monitor:
         result = None
         if mode:
             result = self.vision.process(top, rear, mode, info["station"], t)
+            if mode == "centering":
+                # 静态标靶的单帧偏差。无曝光位姿时不给停车票，也不输出轮速。
+                error = self.vision.near.error(result)
+                self.last_center = None
+                if error is not None:
+                    self.hits[name] += 1
+                    self.last_center = dict(stamp=t, color=result.color,
+                                            right_mm=round(error[0], 3), forward_mm=round(-error[1], 3))
             if result.measure is not None:
                 self.hits[name] += 1
             if mode == "qr" and result.measure:
@@ -154,7 +167,10 @@ class Monitor:
         return result
 
     def report(self):
-        return dict(frames=dict(self.modes), measurements=dict(self.hits), qr=sorted(self.codes))
+        data = dict(frames=dict(self.modes), measurements=dict(self.hits), qr=sorted(self.codes))
+        if self.modes["centering"]:
+            data["last_centering_frame"] = self.last_center
+        return data
 
 
 def replay(args, monitor):
@@ -172,9 +188,13 @@ def replay(args, monitor):
     focal = meta.get("top_focal", TOP_FOCAL)
     if args.top_focal is None:
         monitor.vision.focal = focal
+    if "near_calibration" in meta:
+        monitor.vision.near = NearCalibration.from_dict(meta["near_calibration"])
     tolerance = meta.get("pair_us", 0) if args.pair_us is None else args.pair_us
     if not (100 <= monitor.vision.focal <= 5000 and 0 <= tolerance < 2500):
         raise ValueError("回放焦距或时间窗口越界")
+    if meta.get("top_intrinsics") is not None:
+        monitor.vision.configure_top(meta["top_intrinsics"])
     audit = None
     if (folder/"wire.bin").stat().st_size:
         report["arrival"] = arrivals(folder)
@@ -289,7 +309,16 @@ def open_cameras(path, stack):
 def bench(args, monitor, stack):
     if args.source or not args.record_dir or not (args.serial or args.camera_config):
         raise ValueError("台架需要新建的 --record-dir 和明确的 --serial 或 --camera-config")
+    intr = None
+    if args.top_intrinsics:
+        data = geo.load_intrinsics(args.top_intrinsics)
+        if data is None:
+            raise ValueError("未找到下视内参文件")
+        monitor.vision.configure_top(data)
+        intr = dict(resolution=data["resolution"], K=data["K"].tolist(), D=data["D"].ravel().tolist())
     recorder = Recorder(args.record_dir, {"backend": "bench", "top_focal": args.top_focal,
+                                          "top_intrinsics": intr,
+                                          "near_calibration": asdict(monitor.vision.near),
                                           "pair_us": args.pair_us,
                                           "pod_yaw_mm": args.pod_yaw_mm or (0., 0.)})
     stack.callback(recorder.close)

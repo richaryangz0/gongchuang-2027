@@ -10,6 +10,7 @@ from detect_block import detect_blocks
 from detect_qr import QrVoter, decode_qr
 from detect_ring import detect_rings
 from detect_turntable import TurntableTracker
+from relative_motion import NearCalibration
 from verify_grasp import VerifyGraspTracker
 import obs_client
 
@@ -101,9 +102,11 @@ class LiftCheck:
 class WorkcellVision:
     """top / rear 可以直接接 camera.open_cap 的返回值。去畸变后按焦距换算。"""
 
-    def __init__(self, top, rear, focal, preview=False):
+    def __init__(self, top, rear, focal, preview=False, near=NearCalibration()):
         self.top, self.rear = top, rear
         self.focal = focal
+        self.near = near
+        self.top_map = None
         self.preview = preview
         self.half_centering = True
         self.voter = QrVoter()
@@ -116,6 +119,25 @@ class WorkcellVision:
         self.grip_color = None
         self.baseline_center = None
 
+    def configure_top(self, intr):
+        """将实拍下视图校正到仿真相同的居中针孔模型。每次更换内参只建一次表。"""
+        k = np.asarray(intr["K"], dtype=np.float64)
+        d = np.asarray(intr["D"], dtype=np.float64).ravel()
+        if (intr.get("resolution") != [1280, 720] or k.shape != (3, 3) or d.size != 5
+                or not np.isfinite(k).all() or not np.isfinite(d).all()
+                or k[0, 0] <= 0 or k[1, 1] <= 0 or not np.array_equal(k[2], [0., 0., 1.])
+                or not 0 <= k[0, 2] < 1280 or not 0 <= k[1, 2] < 720):
+            raise ValueError("下视内参或分辨率与 1280×720 不符")
+        new_k = np.array([[self.focal, 0., 640.], [0., self.focal, 360.], [0., 0., 1.]])
+        self.top_map = cv2.initUndistortRectifyMap(k, d, None, new_k, (1280, 720), cv2.CV_16SC2)
+
+    def rectify_top(self, frame):
+        if self.top_map is None:
+            return frame
+        if frame.shape[:2] != (720, 1280):
+            raise ValueError("下视分辨率与标定不符")
+        return cv2.remap(frame, *self.top_map, cv2.INTER_LINEAR)
+
     def read(self, mode, station, stamp=None):
         stamp = time.monotonic() if stamp is None else stamp
         ok, top = self.top.read()
@@ -126,6 +148,8 @@ class WorkcellVision:
 
     def process(self, top, rear, mode, station, stamp):
         """接收采集、虚拟投影或回放的 BGR 图像，标注只在当前检测帧上进行。"""
+        if self.top_map is not None and mode and mode != "qr":
+            top = self.rectify_top(top)
         result = Observation(stamp, mode, [])
         if mode != self.last_mode:
             self.tracker.reset()
@@ -177,7 +201,7 @@ class WorkcellVision:
     def block(self, frame, station, result):
         mode, _, color = result.mode.partition(":")
         # 图 5：远处由底座上缘 (z=8) 确定外轮廓；夹持近距时由顶面 (z=60) 确定。
-        distance = 159. if station == "raw" else 249.
+        distance = self.near.rim_depth_mm if station == "raw" else 249.
         if mode == "stack":
             distance = 189.
         if mode in ("verify", "baseline"):

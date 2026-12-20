@@ -2,6 +2,7 @@
 import random
 
 from cameras import SyntheticCapture
+from relative_motion import NearCalibration
 from workcell import WorkcellFeedback, WorkcellVision, preview_pair
 
 
@@ -11,7 +12,8 @@ class VisionNode(WorkcellFeedback):
         self.send_view = send_view
         vision = WorkcellVision(SyntheticCapture("top", args.task_code, args.top_focal),
                                  SyntheticCapture("rear", args.task_code, args.rear_focal),
-                                 args.top_focal, bool(args.viewer_port or args.capture_dir))
+                                 args.top_focal, bool(args.viewer_port or args.capture_dir),
+                                 getattr(args, "near", NearCalibration()))
         super().__init__(vision, obs, cmd)
         self.acquiring = self.detecting = None
         self.preview = None

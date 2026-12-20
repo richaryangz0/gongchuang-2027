@@ -1,5 +1,5 @@
 """俯视物块的运动证据。只消费采集时刻的测量，独立于图像生成器、导航和串口。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import lru_cache
 import math
 
@@ -23,30 +23,76 @@ def normalize_plate(frame):
     return cv2.LUT(frame, lut)
 
 
-@lru_cache(maxsize=1)
-def _centroid_table():
+@dataclass(frozen=True)
+class NearCalibration:
+    """原料高位下视。去畸变、主点居中、方形像素，光轴垂直于盘面。"""
+    lens_to_plate_mm: float = 167.
+    image_right_ccw_deg: float = 0.  # 俯视，车右轴逆时针转到图像右轴
+    grip_right_mm: float = 0.        # 从光轴落点到抓取基准，车右为正
+    grip_forward_mm: float = 0.      # 车前为正
+
+    def __post_init__(self):
+        if (not all(type(x) in (int, float) and math.isfinite(x) for x in vars(self).values())
+                or self.lens_to_plate_mm <= 60. or abs(self.image_right_ccw_deg) > 180.
+                or math.hypot(self.grip_right_mm, self.grip_forward_mm) >= 60.):
+            raise ValueError("原料高位标定无效或抓取基准超出检测范围")
+
+    @classmethod
+    def from_dict(cls, data):
+        if not isinstance(data, dict) or data.keys() != {f.name for f in fields(cls)}:
+            raise ValueError("原料高位标定字段错误")
+        return cls(**data)
+
+    @property
+    def rim_depth_mm(self):
+        return self.lens_to_plate_mm - 8.
+
+    @property
+    def top_depth_mm(self):
+        return self.lens_to_plate_mm - 60.
+
+    def scale(self, focal_px):
+        if not math.isfinite(focal_px) or focal_px <= 0 or not .03 <= self.rim_depth_mm/focal_px <= 1.6:
+            raise ValueError("原料高位像素尺度超出 near_begin 范围")
+        return self.rim_depth_mm/focal_px
+
+    def error(self, obs):
+        """先校正径向视差，再按安装角转到车体对齐的右、下坐标，原点为抓取基准。"""
+        if not .5 <= obs.block_conf <= 1:
+            return None
+        p = high_center(obs.center_mm, self.lens_to_plate_mm)
+        if p is None:
+            return None
+        u, v = p
+        a = math.radians(self.image_right_ccw_deg)
+        c, s = math.cos(a), math.sin(a)
+        return (c*u + s*v - self.grip_right_mm, -s*u + c*v + self.grip_forward_mm)
+
+
+@lru_cache(maxsize=4)
+def _centroid_table(height):
     """图 5 的三个直段/锥台投影轮廓，沿径向预计算中心偏差。只用于原料高位。"""
-    # 镜头离原料面 167 mm，现有 WorkcellVision 以底座上缘 159 mm 换算。
+    # WorkcellVision 在底座上缘平面换算轮廓形心。
     angle = np.arange(64)*math.tau/64
     circle = np.column_stack((np.cos(angle), np.sin(angle)))
     profile = ((0., 25.), (8., 25.), (52., 15.), (60., 15.))
     offsets = np.arange(0., 61., .5)
     projected = []
     for x in offsets:
-        pts = np.vstack([(circle*r + (x, 0.))*159./(167.-z) for z, r in profile])
+        pts = np.vstack([(circle*r + (x, 0.))*(height-8.)/(height-z) for z, r in profile])
         moments = cv2.moments(cv2.convexHull(pts.astype(np.float32)))
         projected.append(moments["m10"]/moments["m00"])
     return projected, offsets
 
 
-def high_center(center_mm):
+def high_center(center_mm, height=NearCalibration.lens_to_plate_mm):
     """将高位完整轮廓的形心换算成柱轴落点。升降途中及遮挡时不可复用此比例。"""
     if center_mm is None:
         return None
     radius = math.hypot(*center_mm)
     if not math.isfinite(radius) or radius > 60.:
         return None
-    scale = float(np.interp(radius, *_centroid_table()))/radius if radius > 1e-6 else 1.
+    scale = float(np.interp(radius, *_centroid_table(height)))/radius if radius > 1e-6 else 1.
     return tuple(x*scale for x in center_mm)
 
 

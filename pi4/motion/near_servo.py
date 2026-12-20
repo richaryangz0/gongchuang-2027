@@ -5,11 +5,11 @@ import math
 from handling import RAW
 from obs_client import fmt_grasp
 from raw_alignment import NearAlignment, reach_margin
-from relative_motion import CameraPlane, RelativeMotion, high_center
+from relative_motion import CameraPlane, RelativeMotion, NearCalibration
 
 
 class NearServo:
-    def __init__(self, send, now, focal):
+    def __init__(self, send, now, focal, calibration=NearCalibration()):
         self.send = send
         self.start = now
         self.poses = deque(maxlen=64)
@@ -18,7 +18,8 @@ class NearServo:
         self.pending = None
         self.last_drive = None
         self.finishing = False
-        self.scale = 159./focal
+        self.calibration = calibration
+        self.scale = calibration.scale(focal)
         self.frames = self.requests = self.moving = self.unknown = 0
         self.expired = 0
         self.max_age = 0.
@@ -39,7 +40,7 @@ class NearServo:
                            1000*y+RAW[1]*math.cos(yaw), yaw)
 
     def camera(self, stamp):
-        # 地图 +x 朝左、+y 朝前，theta 顺时针。转为装配系右、前、逆时针。
+        # 图像已校正到抓取基准。用该基准的车心杆臂补偿自运动，避免重复扣镜头偏置。
         for a, b in zip(self.poses, list(self.poses)[1:]):
             if a[0] <= stamp <= b[0] and b[0]-a[0] <= .020:
                 k = (stamp-a[0])/(b[0]-a[0])
@@ -83,7 +84,7 @@ class NearServo:
         self.max_age = max(self.max_age, now-t)
         self.expired += now-t >= .1
         camera = self.camera(t)
-        point = high_center(obs.center_mm) if .5 <= obs.block_conf <= 1 else None
+        point = self.calibration.error(obs)
         motion = self.track.update(t, obs.color, point, camera, now)
         self.moving += motion.state == "moving"
         self.unknown += motion.state == "unknown"
@@ -109,7 +110,8 @@ class NearServo:
             x, y = error
             self.last_drive = t
             self.requests += 1
-            self.send(fmt_grasp(t, x, y, 107., -x/self.scale, -y/self.scale, obs.block_conf))
+            self.send(fmt_grasp(t, x, y, self.calibration.top_depth_mm,
+                                -x/self.scale, -y/self.scale, obs.block_conf))
 
     def report(self, now):
         if not self.finishing:

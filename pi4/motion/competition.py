@@ -28,7 +28,7 @@ class Competition:
         self.ready = self.started = False
         self.display_deadline = None
         self.final_requested = self.finished = False
-        self.near_focal = self.servo = self.nav_stamp = None
+        self.near_setup = self.servo = self.nav_stamp = None
 
     def start(self):
         if not self.ready or self.started:
@@ -101,9 +101,9 @@ class Competition:
                     self.send_status(f"action_done {self.action}")
                 self.action = None
             elif self.preparing:
-                if self.station == "raw" and self.near_focal is not None:
+                if self.station == "raw" and self.near_setup is not None:
                     from near_servo import NearServo
-                    self.servo = NearServo(self.send_nav, now, self.near_focal)
+                    self.servo = NearServo(self.send_nav, now, *self.near_setup)
                     return
                 self.send_status("arrived 1")
                 self.preparing = False

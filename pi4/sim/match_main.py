@@ -31,6 +31,7 @@ from competition_io import CompetitionIO, child, launch_decision
 from arm_config import load_arm_config
 from course import center
 from match_vision import VisionNode
+from relative_motion import NearCalibration
 from firmware import Firmware407
 from field_profile import FIELD_CONFIG, field_plant, GYRO_BIAS, GYRO_NOISE
 from session_log import Recorder
@@ -54,7 +55,7 @@ class Match:
                                 G.START_GIMBAL_DEG, nav, cmd, self.observe, args.calibration,
                                 args.estimate_servos)
         self.program = self.io.program
-        self.program.near_focal = args.top_focal
+        self.program.near_setup = (args.top_focal, args.near)
         self.arm = self.program.arm
         self.pick_log = []
         self.error_mm = 0.
@@ -270,6 +271,8 @@ def main():
                     help="平移速度规划，legacy 保留旧版比例控制供对照")
     ap.add_argument("--rear-focal", type=float, default=REAR_FOCAL)
     ap.add_argument("--top-focal", type=float, help="下视去畸变焦距，px")
+    ap.add_argument("--top-intrinsics", type=Path, help="只读 UVC 台架的下视内参 YAML")
+    ap.add_argument("--near-config", type=Path, help="Pi 端原料高位相机标定 JSON")
     ap.add_argument("--config", type=Path)
     ap.add_argument("--backend", choices=["sim", "bench", "replay"], default="sim")
     ap.add_argument("--firmware", choices=["native", "python"], default="native")
@@ -286,7 +289,7 @@ def main():
     ap.add_argument("--source", type=Path)
     ap.add_argument("--serial", type=Path)
     ap.add_argument("--camera-config", type=Path)
-    ap.add_argument("--observe", choices=["qr", "near", "ring", "stack"], default="qr")
+    ap.add_argument("--observe", choices=["qr", "near", "centering", "ring", "stack"], default="qr")
     ap.add_argument("--station", choices=["raw", "rough", "temp"], default="raw")
     ap.add_argument("--imu-offset-us", type=int, default=0, help="模拟 IMU 相对编码器的时间戳偏差")
     ap.add_argument("--pair-us", type=int, help="允许的最大采样时差，默认严格同戳，回放沿用记录")
@@ -304,6 +307,19 @@ def main():
         ap.error("检查下视焦距")
     if args.top_focal is None and args.backend != "replay":
         args.top_focal = TOP_FOCAL
+    if args.observe == "centering" and args.station != "raw":
+        ap.error("高位对中仅适用于原料工位")
+    if args.top_intrinsics and (args.backend != "bench" or not args.camera_config):
+        ap.error("下视内参仅用于带相机的只读台架，录像回放沿用录制时的内参")
+    if args.backend == "replay" and args.near_config:
+        ap.error("回放自动使用录像内的原料高位标定")
+    try:
+        args.near = (NearCalibration.from_dict(json.loads(args.near_config.read_text(encoding="utf-8")))
+                     if args.near_config else NearCalibration())
+        if args.backend == "sim" or (args.backend == "bench" and args.observe == "centering"):
+            args.near.scale(args.top_focal)
+    except (OSError, ValueError) as exc:
+        ap.error(str(exc))
     if not (0 <= args.slip <= 1 and 0 <= args.gyro_noise <= 100
             and abs(args.gyro_bias) <= 500 and 0 <= args.camera_drop <= 1
             and 0 <= args.link_delay_ms <= 1000 and abs(args.imu_offset_us) < 2500
@@ -352,6 +368,7 @@ def main():
             metadata = {k: getattr(args, k) for k in options}
             metadata["sensor_pod_yaw_mm"] = G.POD_YAW_MM
             metadata["arm_config"] = asdict(args.calibration)
+            metadata["near_calibration"] = asdict(args.near)
             metadata["estimate_servos"] = args.estimate_servos
             metadata["pod_yaw_mm"] = args.pod_yaw_mm
             if args.field_1219:

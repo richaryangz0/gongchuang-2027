@@ -1,7 +1,7 @@
 // pi4/sim/sim_main.py 启动的 PTY 专用闭环。只接受继承的 PTY master，
 // 由内核给出对应 slave，无硬件设备路径选项。motion_main 的默认行为不变。
 #include "odom_options.h"
-#include "near_bridge.h"
+#include <motion/near_bridge.h>
 #include <motion/pty_match.h>
 #include <motion/evlog.h>
 #include <motion/axes_bridge.h>
@@ -98,7 +98,7 @@ int motion::runPtyMatch(int argc, char** argv) {
     const auto wheels = [&](BodyVel velocity) {
         return field.enabled ? installedWheels(velocity, field.sign, 2600) : wheelCmd(velocity);
     };
-    sim_v2::NearBridge servo;
+    motion::NearBridge servo;
     ChassisSamples::Batch batch{};
     if (with_axes) link.pairBeforeHello();
     // 仅供两角出发演示。先按 PlannerNode::TRANSLATE 的车体系投影内收，

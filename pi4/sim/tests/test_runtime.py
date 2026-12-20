@@ -27,7 +27,8 @@ import test_f407sim as contract
 from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL
 from f407sim import STATE_DISARMED, POD_MM_PER_COUNT, build_frame
 from firmware import Firmware407
-from handling import LOOK_QR
+from handling import LOOK_QR, OPEN, RAW, above
+from relative_motion import NearCalibration
 from match_vision import VisionNode
 from match_world import World
 from match_clock import MatchClock, timer_text
@@ -408,6 +409,55 @@ class RuntimeTests(unittest.TestCase):
         (self.path/"wire.bin").write_bytes(raw[:-1]+bytes([raw[-1]^1]))
         with self.assertRaisesRegex(ValueError, "上行帧"):
             self.replay()
+
+    def test_rectify_principal_point_and_scale(self):
+        with ExitStack() as stack:
+            vision = devices.Monitor(self.args, stack).vision
+            intr = dict(resolution=[1280, 720], K=[[850, 0, 628], [0, 850, 404], [0, 0, 1]],
+                        D=[0.]*5)
+            for bad in ({"resolution": [640, 360]}, {"D": [0.]}, {"K": [[0]]}):
+                with self.assertRaises(ValueError):
+                    vision.configure_top({**intr, **bad})
+            vision.configure_top(intr)
+            frame = np.zeros((720, 1280, 3), np.uint8)
+            frame[404, 628] = 255
+            self.assertTrue(vision.rectify_top(frame)[360, 640].all())
+            with self.assertRaises(ValueError):
+                vision.rectify_top(frame[:360])
+
+    def test_passive_centering_replays_its_own_calibration(self):
+        sim = make_sim(None)
+        sim.pose = [-.015, .905, 0.]
+        sim.mechanism.command(**above(RAW), jaw_deg=OPEN)
+        sim.mechanism.tick(4.)
+        world = World(sim)
+        world.arrive("raw", 0.)
+        top = SyntheticCapture("top", G.TASK, TOP_FOCAL)
+        top.snap = dict(sim.snapshot(), blocks=world.blocks(0.))
+        top.read()
+        self.args.near = NearCalibration(177., 90., 3., 0.)
+        intr = dict(resolution=[1280, 720], K=[[850, 0, 628], [0, 850, 365], [0, 0, 1]],
+                    D=[.15, -.39, .0002, .001, .33])
+        meta = dict(backend="bench", near_calibration=vars(self.args.near), top_intrinsics=intr)
+        with ExitStack() as stack:
+            monitor = devices.Monitor(self.args, stack)
+            monitor.vision.configure_top(intr)
+            log = stack.enter_context(closing(Recorder(self.path, meta)))
+            log.pair(1., "centering", "raw", top.jpeg, top.jpeg)
+            result = monitor.process(1., dict(mode="centering", station="raw"), top.jpeg, top.jpeg)
+            log.observation(result)
+            log.complete = True
+            measured = monitor.report()["last_centering_frame"]
+            # 同一张 JPEG 的检测形心有亚毫米偏差。只比较安装角和偏置的变换。
+            u, v = NearCalibration(177.).error(result)
+            self.assertEqual(measured["right_mm"], round(v-3., 3))
+            self.assertEqual(measured["forward_mm"], round(u, 3))
+            self.assertGreater(measured["forward_mm"], 10.)
+            self.assertEqual(result.lines, [])
+        self.args.near = NearCalibration()
+        report = self.replay()
+        self.assertEqual((report["vision_checked"], report["last_centering_frame"]), (1, measured))
+        self.assertFalse((self.path/"wire.bin").stat().st_size)
 
     def test_separate_layout_and_scene_replay(self):
         code = "234+312+423+213"

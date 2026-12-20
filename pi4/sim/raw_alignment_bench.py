@@ -23,7 +23,7 @@ from obs_client import fmt_grasp
 from pick import PickMachine
 from raw_alignment import NearAlignment
 from raw_light import LitCamera
-from relative_motion import CameraPlane, RelativeMotion, high_center, normalize_plate
+from relative_motion import CameraPlane, NearCalibration, RelativeMotion, high_center, normalize_plate
 from workcell import Observation, WorkcellVision
 from sim_main import make_sim
 
@@ -65,12 +65,12 @@ class Bridge:
             raise RuntimeError("缺少同步编码器和 IMU")
         return tuple(pose)
 
-    def drive(self, stamp, error, confidence):
+    def drive(self, stamp, error, confidence, calibration=NearCalibration()):
         if error is None:
             return ZERO
         x, y = error
-        scale = 159./TOP_FOCAL
-        line = fmt_grasp(stamp, x, y, 107., -x/scale, -y/scale, confidence)
+        scale = calibration.scale(TOP_FOCAL)
+        line = fmt_grasp(stamp, x, y, calibration.top_depth_mm, -x/scale, -y/scale, confidence)
         wheels = (ct.c_int16*4)()
         if not self.lib.gc_servo_wheels(line.encode("ascii"), scale, wheels):
             return ZERO
@@ -124,10 +124,10 @@ def run(dx_mm=35., dy_mm=0., clockwise=False, start_s=0., lighting=None, out=Non
                 else:
                     obs = vision.process(top, None, "near", "raw", t)
                 plane = CameraPlane(t, x-RAW[1]*math.sin(theta), y+RAW[1]*math.cos(theta), theta)
-                center = obs.center_mm if obs.block_conf >= .5 else None
-                motion = tracker.update(t, obs.color, high_center(center), plane, t)
+                center = vision.near.error(obs)
+                motion = tracker.update(t, obs.color, center, plane, t)
                 error = align.update(motion, obs.color, center, t)
-                wheels = bridge.drive(t, error, obs.block_conf)
+                wheels = bridge.drive(t, error, obs.block_conf, vision.near)
                 old_turn = any(line.split()[2] == "1" for line in obs.lines
                                if line.startswith("turntable "))
                 history.append(dict(t=round(t, 3), rejected=top is None,

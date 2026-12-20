@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from raw_alignment_bench import run, sweep, ZERO, PickMachine
-from relative_motion import CameraPlane, Motion, RelativeMotion, normalize_plate
+from relative_motion import CameraPlane, Motion, NearCalibration, RelativeMotion, normalize_plate
 from raw_alignment import NearAlignment, reach_margin
 from near_servo import NearServo
 from workcell import Observation
@@ -37,6 +37,41 @@ class AlignmentTests(unittest.TestCase):
             self.assertEqual(row.state, "unknown")
         self.assertEqual(observe(.65, (6.2, 3.)).state, "unknown")
         self.assertEqual(observe(.7, (25., 3.)).state, "unknown")
+
+    def test_measured_high_camera(self):
+        cfg = NearCalibration(188., 90., 3., 4.)
+        obs = Observation(0., "centering", [], color=1, center_mm=(0., 0.), block_conf=1.)
+        self.assertEqual(cfg.error(obs), (-3., 4.))
+        obs.center_mm = (15., 0.)
+        right, down = cfg.error(obs)
+        self.assertAlmostEqual(right, -3.)
+        self.assertLess(down, -5.)  # 图像右侧在车前
+        lines = []
+        servo = NearServo(lines.append, 0., 900., cfg)
+        for i in range(31):
+            t = .005*i
+            servo.pose(t, 1.2, 2.105, math.pi/2)
+            if i and i % 10 == 0:
+                obs.stamp = t
+                servo.tick(t+.01, obs)
+        self.assertAlmostEqual(float(lines[0].split()[1]), .2)
+        self.assertEqual(lines[-1].split()[0], "grasp")
+        _, x, y, depth, du, dv, _ = map(float, lines[-1].split()[1:])
+        self.assertEqual((x, depth, du), (-3., 128., 15.))
+        # fmt_grasp 在线上以 0.01 mm 和 0.01 px 为单位取舍。
+        self.assertEqual((y, dv), (round(down, 2), round(-down/.2, 2)))
+
+    def test_bad_camera_config_never_starts(self):
+        lines = []
+        data = vars(NearCalibration())
+        for bad in ({}, {**data, "focal": 800}, {**data, "lens_to_plate_mm": 60.},
+                    {**data, "grip_right_mm": math.nan}, {**data, "image_right_ccw_deg": True}):
+            with self.assertRaises(ValueError):
+                NearCalibration.from_dict(bad)
+        for bad in (0., math.nan, 10000.):
+            with self.assertRaises(ValueError):
+                NearServo(lines.append, 0., bad)
+        self.assertFalse(lines)
 
     def test_block_velocity_independent_of_camera(self):
         # 采样 20 Hz，mm/s。相机与物块等速时图像静止，物块实际仍在动。
@@ -154,6 +189,7 @@ class AlignmentTests(unittest.TestCase):
     def test_all_three_planar_limits(self):
         self.assertAlmostEqual(reach_margin(0., 0.)[0], 5.846, places=3)
         self.assertGreater(min(reach_margin(2., 1.)), 0.)
+        self.assertLess(reach_margin(3., 1.)[0], 0.)
         self.assertLess(reach_margin(2., 1.5)[0], 0.)
         self.assertLess(reach_margin(0., 5.)[0], 0.)
         for invalid in (-1., math.inf, math.nan):

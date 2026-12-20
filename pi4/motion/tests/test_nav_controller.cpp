@@ -12,7 +12,7 @@
 // kLaserOffset 杆臂）；这里独立实现一份，防止两处悄悄漂移——若改口径需同步。
 #include <motion/nav_controller.h>
 #include <motion/drive_v2.h>
-#include "../sim/near_bridge.h"
+#include <motion/near_bridge.h>
 #include <motion/fusion_node.h>   // kLaserOffset（与 cmd_server simStep 同口径）
 
 #include <cmath>
@@ -214,12 +214,13 @@ int main() {
     }
 
     {
-        sim_v2::NearBridge s;
+        motion::NearBridge s;
         odom_v2::Odom pose;
         check(!s.input("grasp 1 30 0 107 -100 0 1", 1.) &&
               s.begin("near_begin 0.3", .9, pose), "伺服必须先进入高位观察");
         const std::string line = "grasp 1 30 -30 107 -100 100 1";
         check(s.input(line, 1.01), "解析高位图像误差");
+        check(!s.output(.99).vx && !s.withinBounds(pose, .8), "单调时钟回退不放行");
         const auto v = s.output(1.099);
         check(v.vx > 0 && v.vy == 0 && v.w == 0 && v.vx <= .050001,
               "右上目标先直行，限速 50 mm/s");
@@ -241,6 +242,22 @@ int main() {
         pose.theta += .081;
         check(!s.withinBounds(pose, 1.52), "异常偏航中止伺服");
         const int signs[] = {1,-1,1,-1};
+        // 1005 的 Pi 安装极性只能应用一次。表内偏差是实测减基准，右、下为正。
+        const struct { int x, y, fl, fr, rl, rr; } directions[] = {
+            {0, -10, 1, -1, 1, -1}, {0, 10, -1, 1, -1, 1},
+            {10, 0, 1, 1, -1, -1}, {-10, 0, -1, -1, 1, 1},
+        };
+        for (const auto& d : directions) {
+            GraspObs obs{};
+            obs.z_mm = 107.f;
+            obs.conf = 1.f;
+            obs.du_px = -d.x * 4.f;
+            obs.dv_px = -d.y * 4.f;
+            const auto cmd = installedWheels(nearServo(obs, .25f), signs, 2600);
+            check(cmd.wheel[0] * d.fl > 0 && cmd.wheel[1] * d.fr > 0 &&
+                  cmd.wheel[2] * d.rl > 0 && cmd.wheel[3] * d.rr > 0,
+                  "高位图像前后左右分别映射到 1005 装配轮序");
+        }
         auto lim = NavLimits::matchProfile();
         lim.v_max = .2f;
         const auto step = fixedHeadingStep(lim, {}, 1.6, .01, 0., -.03, .02, true);

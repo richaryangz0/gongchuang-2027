@@ -11,6 +11,41 @@
 
 Windows 入口使用 UTF-8，Open3D 采用内置完整中文范围，依次查找微软雅黑、黑体、宋体和 Linux Noto Sans CJK。每个窗口需单独构建字形图集。回放脚本的第二个参数可选起始秒数，例如 `pi4\sim\run_replay.cmd .local\league2 23`。回放默认暂停。
 
+## 高位下视标定与只读验收
+
+原料区仿真和只读台架都用 [WorkcellVision](../vision/detect/workcell.py) 检测，经 [NearCalibration](../vision/detect/relative_motion.py) 把物块的轮廓中心换算到夹爪基准。仅闭环入口继续送 [NearServo](../motion/near_servo.py) 和 [NearBridge](../motion/include/motion/near_bridge.h)。后者只产生限时速度，接真车前还要完成曝光对时、实车会话和停车验证。台架只报告单帧偏移，不发车、不判断停盘。
+
+1. 固定好原料近点的高位观察姿态，量下视镜头光心到**承料面**的垂直距离。可以用光心离地高度减盘面离地高度。下面 `167` 是模型值，现场要实测。地面到盘面的高度不能直接填给镜头。视觉配置不改机械臂抓取高度，也不改仿真场景真值。
+2. 把下面四项保存到本机 `.local/near.json`。俯视时从车身右向转到图像右向，逆时针为正，单位度。后两项是从光轴落点指向实际抓取中心的车身右向、前向分量，单位 mm。该平面模型要求相机垂直下视、图像未镜像。相机倾斜时要先重新标定平面映射。
+
+```json
+{
+  "lens_to_plate_mm": 167,
+  "image_right_ccw_deg": 0,
+  "grip_right_mm": 0,
+  "grip_forward_mm": 0
+}
+```
+
+3. 在 Pi 端确认双相机设备绑定和下视相机自己的 1280×720 内参。示例中的文件应替换为本机实测值。`--top-intrinsics` 读取现有 `calib_intr.py` 生成的 K、D 和分辨率，预建去畸变映射，把主点校正到 (640, 360)。`--top-focal` 是校正后的等效焦距，单位 px。省略内参时程序假定输入已经校正，不能用原始 UVC 图像据此验收毫米精度。校正只作用于下视检测，保留原始录制帧供复算。
+
+```bash
+python3 pi4/sim/match_main.py --backend bench --observe centering --station raw \
+  --camera-config .local/cameras.yaml --top-intrinsics .local/top-intrinsics.yaml \
+  --near-config .local/near.json --top-focal 850 --seconds 5 --record-dir .local/near-right-01
+python3 pi4/sim/match_main.py --backend replay --source .local/near-right-01
+```
+
+4. 固定车身，将静止物块分别置于抓取基准前、后、左、右约 10 mm。逐次换新录制目录。检查 `last_centering_frame` 中 `forward_mm` 和 `right_mm` 的符号、量值及重复性。该字段只报告最后一个对中帧，未有效识别时为 `null`。先检查中心和四向，再检查三个盘位的可达性。录像自带标定快照，旧录像保留默认几何。
+
+投影尺度为 `(镜头到盘面距离 − 8 mm) / 焦距`，物块顶面深度为镜头到盘面距离减 60 mm。轮廓径向修正后再做安装角和夹爪偏置换算，生成以抓取中心为原点、车右及车后为正的等效图像误差。判向和移车使用同一个校正结果。工作高度变化、遮挡、运动模糊和地胶起伏都可能让该模型失准。转场导航外测目标 ≤20 mm、≤3°，抓取前另验平面 ≤3 mm、航向 ≤1° 和三个盘位的行程余量。后两项同时取上界时远点余量约为 −0.18 mm，建议先把近点径向偏差调到 2 mm 以内。
+
+### 标定路径验证（WSL，2026-12-20）
+
+- 合成图和内存采集器覆盖主点回正、分辨率不符、安装角 90°、非零夹爪偏置、工作距离变化和回放恢复标定。只读试录 22 帧，回放逐帧核对，串口记录为 0 字节。旧二区录像仍匹配 823 条视觉结果及 5598 个决策节拍。未连接实拍相机。
+- 方向测试串联 `nearServo` 和 `installedWheels`，四向均符合 1005 极性。单帧后断图与随后中断 IMU 的虚拟串口测试分别在约 110 ms 和 305 ms 观察到零给定，后者撤销会话，未报告到站。它们只反映软件和调度延迟，不能作为实物刹停时间。
+- 导航与相机进程需要共享单调时间。今后接真实 407 时先对齐 MCU 时钟和曝光时间，再检查主机接收延迟。仅有 `grab` 返回的主机时间不足以证明这一点。
+
 ## 2026-12-20 场地方环与两批对中
 
 Windows 双击 [run_match.cmd](run_match.cmd) 编辑场景。回放看「一批对中」「二批对中」及「判空」。可选「舵机估时」只对三只舵机使用时间估计，升降和伸缩仍需虚拟反馈。以下 WSL 命令在仓库根目录运行，记录目录和日志须不存在。
@@ -336,7 +371,7 @@ Windows 双击 `pi4/sim/run_replay.cmd` 查看 `.local/review`，也可把其他
 
 ### 台架仅采集
 
-Linux `--backend bench` 要求新录制目录和明确指定的 `--serial` 或 `--camera-config`。可单独录 CDC 或配对的 top/rear，拒绝同一视频设备。CDC 用只读描述符，临时关闭终端回显，退出后恢复。不启动导航和决策，不发控制帧。相机请求 1280×720、30 fps，两次 grab 后再取图，记录两路主机时刻。该差值不能代表曝光同步。可用 `--observe qr|near|ring|stack` 和 `--station raw|rough|temp` 选择静态观察任务。用 `--backend replay` 加 `--viewer-port 9100` 配合 Windows `viewer.py --tcp` 观察图像。无实物位姿时不合成 3D 运动。
+Linux `--backend bench` 要求新录制目录和明确指定的 `--serial` 或 `--camera-config`。可单独录 CDC 或配对的 top/rear，拒绝同一视频设备。CDC 用只读描述符，临时关闭终端回显，退出后恢复。不启动导航和决策，不发控制帧。相机请求 1280×720、30 fps，两次 grab 后再取图，记录两路主机时刻。该差值不能代表曝光同步。可用 `--observe qr|near|centering|ring|stack` 和 `--station raw|rough|temp` 选择静态观察任务。用 `--backend replay` 加 `--viewer-port 9100` 配合 Windows `viewer.py --tcp` 观察图像。无实物位姿时不合成 3D 运动。
 
 实测跟踪 [#67 传感器与五轴](https://github.com/richaryangz0/gongchuang-2027/issues/67)、[#68 后摄远距解码](https://github.com/richaryangz0/gongchuang-2027/issues/68)、[#69 双 UVC 与抓取校验](https://github.com/richaryangz0/gongchuang-2027/issues/69)。
 
