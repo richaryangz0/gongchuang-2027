@@ -33,6 +33,7 @@ class Observation:
     radius: float = 0.
     preview: bytes = b""
     center_mm: tuple = None
+    block_conf: float = 0.
 
 
 class StopEdge:
@@ -207,6 +208,7 @@ class WorkcellVision:
             return
         result.color, result.radius = b.cid, b.r_px
         result.center_mm = (b.cx_mm, b.cy_mm)
+        result.block_conf = b.conf
         cv2.circle(frame, (round(b.u), round(b.v)), round(b.r_px), (15, 222, 38), 3)
         if mode == "baseline":
             self.grip_color = b.cid

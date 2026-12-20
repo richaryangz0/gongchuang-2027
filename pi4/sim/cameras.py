@@ -184,6 +184,9 @@ class SyntheticCapture:
         if self.eye[2] > z+G.BLOCK_HEIGHT:
             self.polygon(rings[-1], tuple(np.minimum(color*1.08, 255)))
 
+    def expose(self):
+        return self.image
+
     def read(self):
         if self.snap is None:
             return False, None
@@ -200,6 +203,7 @@ class SyntheticCapture:
         for block in sorted(self.snap["blocks"], key=lambda b: math.dist(self.eye, b["xyz"]),
                             reverse=True):
             self.block(block)
+        self.image = self.expose()
         if self.role == "top":
             # 两个指尖在镜头两侧，开度随关节反馈变化。中心留出夹持物视野。
             opening = math.radians(self.snap["joints"]["jaw_deg"]["position"])
