@@ -1,10 +1,13 @@
 """本地记录格式。原始上行字节、主机收包时刻和成对 JPEG，采集线程不等待磁盘。"""
 import bisect
+from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
 from queue import Queue, Full
+import shutil
 import struct
+from tempfile import TemporaryDirectory
 from threading import Thread
 
 PAIR = struct.Struct("<dIII")  # 主机单调秒，元数据、下视、后视字节数
@@ -23,6 +26,24 @@ class Recorder:
         self.error = None
         self.worker = Thread(target=self._write, daemon=True)
         self.worker.start()
+
+    @contextmanager
+    def motion_log(self):
+        """仅 PTY 比赛使用。子进程退出后归档，再由 close 写入清单。"""
+        # SerialNodeV2 在收发线程内同步刷日志。不要让 /mnt/d 的录像写入
+        # 延迟阻塞会话续命。保留原始字节和异常退出时已经刷出的部分。
+        with TemporaryDirectory(prefix="gc-match-") as temp:
+            log = Path(temp) / "motion.evlog"
+            try:
+                yield log
+            finally:
+                if log.is_file() or self.complete:
+                    try:
+                        with log.open("rb") as src, (self.path/log.name).open("xb") as dst:
+                            shutil.copyfileobj(src, dst)
+                    except OSError:
+                        self.complete = False
+                        raise
 
     def _write(self):
         try:
@@ -165,17 +186,22 @@ def pairs(folder):
             yield read_pair(f, header)
 
 
+def is_centering(stage):
+    return bool(stage and stage.startswith(("高位移车对中", "高位对中")))
+
+
 class PairIndex:
     """Windows 按需读取同拍 3D 和双路画面。内存仅随帧数增长，不缓存视频。"""
     def __init__(self, folder):
         self.complete = check_record(folder)
         self.settings = json.loads((folder/"session.json").read_text(encoding="utf-8"))
         self.chapters = {}
+        self.center_origins = {}
         self.path = folder/"cameras.bin"
         self.stamps, self.offsets = [], []
         size = self.path.stat().st_size
         with self.path.open("rb") as f:
-            prev = last_pose = None
+            prev = last_pose = origin = None
             was_centering = False
             while header := pair_header(f, prev):
                 stamp, meta_len, a, b = header
@@ -185,10 +211,14 @@ class PairIndex:
                 scene = json.loads(f.read(meta_len)).get("scene", {})
                 stage, pose = scene.get("stage"), scene.get("pose")
                 index = len(self.stamps)-1
-                centering = bool(stage and stage.startswith(("高位移车对中", "高位对中")))
+                centering = is_centering(stage)
                 if centering and not was_centering:
+                    origin = pose[:2] if pose else None
                     key = "二批对中" if "高位对中" in self.chapters else "高位对中"
                     self.chapters.setdefault(key, index)
+                # 拖动、跳章或倒放仍使用这一段首帧的车中心，绝不改写录像。
+                if centering and origin is not None:
+                    self.center_origins[index] = origin
                 was_centering = centering
                 if stage in ("远程读码", "夹爪闭合", "后盘换位", "抬升校验", "追踪下一位"):
                     self.chapters.setdefault(stage, index)

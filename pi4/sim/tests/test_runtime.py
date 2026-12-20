@@ -202,17 +202,51 @@ class RuntimeTests(unittest.TestCase):
             monitor = devices.Monitor(self.args, stack)
             return dict(**devices.replay(self.args, monitor), **monitor.report())
 
+    def test_motion_log_archived_before_manifest(self):
+        for early_exit in (True, False):
+            folder = self.path / str(early_exit)
+            dest = folder / "motion.evlog"
+            data = b"# EVLOG v1\nC,42,pi:link,2,1,0,0,0,0\n"
+            with closing(Recorder(folder, {})) as log:
+                try:
+                    with log.motion_log() as source:
+                        self.assertNotEqual(source.parent, folder)
+                        source.write_bytes(data)
+                        self.assertFalse(dest.exists())
+                        if early_exit:
+                            raise InterruptedError
+                        log.complete = True
+                except InterruptedError:
+                    self.assertTrue(early_exit)
+                self.assertFalse(source.exists())
+            self.assertEqual(dest.read_bytes(), data)
+            self.assertEqual(check_record(folder), not early_exit)
+            dest.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, "motion.evlog"):
+                check_record(folder)
+
+    def test_motion_log_archive_error_marks_incomplete(self):
+        with closing(Recorder(self.path, {})) as log:
+            with self.assertRaises(FileExistsError), log.motion_log() as source:
+                source.write_bytes(b"new")
+                (self.path/"motion.evlog").write_bytes(b"old")
+                log.complete = True
+        self.assertEqual((self.path/"motion.evlog").read_bytes(), b"old")
+        self.assertFalse(check_record(self.path))
+
     def test_chapters_distinguish_batches_and_failed_lift(self):
         with closing(Recorder(self.path, {"backend": "sim"})) as log:
             stages = ["高位移车对中", "高位对中 1.2 mm", "夹爪闭合", "抬升校验", "高位对中 8.0 mm"]
             for n, stage in enumerate(stages):
-                scene = dict(stage=stage, pick=dict(failure="抬升判空" if n == 3 else None))
+                scene = dict(stage=stage, pose=[n*3., n*4., 0.],
+                             pick=dict(failure="抬升判空" if n == 3 else None))
                 log.pair(float(n), "", "raw", b"a", b"b", scene=scene)
             log.complete = True
         index = PairIndex(self.path)
         self.assertEqual(index.chapters["高位对中"], 0)
         self.assertEqual(index.chapters["二批对中"], 4)
         self.assertEqual(index.chapters["抬升判空"], 1)
+        self.assertEqual(index.center_origins, {0: [0., 0.], 1: [0., 0.], 4: [12., 16.]})
 
     def test_no_motion_before_stow_feedback(self):
         s = Firmware407(boot_id=41)

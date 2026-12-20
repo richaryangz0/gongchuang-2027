@@ -22,7 +22,7 @@ import geometry as G
 from mechanism import AXES, JointDemo
 from rig import forward
 from sim_main import make_sim
-from session_log import PairIndex
+from session_log import PairIndex, is_centering
 from match_world import World, validate_scene, raw_offset
 from match_clock import timer_text, LIMIT_S
 
@@ -324,7 +324,9 @@ def drive_command(port, zone, match=False):
                        stdout=subprocess.PIPE if sys.stdout is None else None,
                        stderr=subprocess.STDOUT if sys.stdout is None else None)
     if match:
-        return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port), "--watch-viewer"]
+        # 允许校赛联调跑到终场。初赛 180 s 计时与各环节的保护仍独立生效。
+        return prefix + ["python3", "pi4/sim/match_main.py", "--viewer-port", str(port),
+                         "--watch-viewer", "--seconds", "780"]
     return prefix + ["python3", "pi4/sim/sim_main.py", "--demo", "--zone", str(zone),
                      "--viewer-port", str(port), "--seconds", "60"]
 
@@ -360,6 +362,7 @@ class Inspector:
         self.args = args
         self.starts_process = args.drive or args.match
         self.record = PairIndex(args.replay) if args.replay else None
+        self.center_origin = None
         self.index, self.elapsed, self.playing = -1, 0., False
         self.zone = args.zone or (1 if self.starts_process else None)
         self.sim = make_sim(self.zone)
@@ -496,7 +499,7 @@ class Inspector:
             self.sliders[name], self.readouts[name] = slider, label
         if not self.live:
             buttons([("联动演示", self.start_demo), ("保持", self.hold), ("复位", self.reset)])
-        self.panel.add_child(gui.Label("角度与速度为仿真假设\n升降 0–145 mm    伸缩 0–190 mm"))
+        self.panel.add_child(gui.Label("角度与速度为仿真假设\n升降 0-145 mm    伸缩 0-190 mm"))
         self.wheels = gui.Label("")
         self.panel.add_child(self.wheels)
 
@@ -827,6 +830,12 @@ class Inspector:
         self.plant.command(**{k: s.reference for k, s in AXES.items()})
 
     def refresh(self, snap):
+        if not is_centering(snap.get("stage")):
+            self.center_origin = None
+        elif self.record:
+            self.center_origin = self.record.center_origins.get(self.index)
+        elif self.center_origin is None:
+            self.center_origin = snap["pose"][:2]
         if self.live:
             title = "闭环结束" if self.finished else ("正在接收" if self.rx and self.rx.latest else "等待反馈")
         else:
@@ -867,6 +876,10 @@ class Inspector:
             names = {"home": "启停区", "moving": "转场", "qr": "读码",
                      "raw": "原料区", "rough": "粗加工区", "temp": "暂存区"}
             text = names[snap["station"]] + "   " + snap.get("stage", "")
+            if self.center_origin is not None:
+                travel = math.dist(self.center_origin, (x, y))
+                extension = snap["joints"]["extend_mm"]["position"]
+                text += f"\n车身净移 {travel:.1f} mm    伸缩 {extension:.1f} mm"
             if snap.get("pick"):
                 pick = snap["pick"]
                 side = ("近", "右远", "左远")[pick["position"]]
@@ -1002,17 +1015,19 @@ class Inspector:
 def init_gui():
     app = gui.Application.instance
     app.initialize()
-    fonts = ["C:/Windows/Fonts/msyh.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+    win = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    fonts = [win / "msyh.ttc", win / "simhei.ttf", win / "simsun.ttc",
+             Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")]
     for file in fonts:
-        if Path(file).exists():
+        if file.is_file():
             font = gui.FontDescription()
-            chars = {ord(c) for source in [Path(__file__), ROOT / "pi4/motion/handling.py",
-                                          ROOT / "pi4/sim/match_main.py", ROOT / "pi4/sim/match_clock.py",
-                                          ROOT / "pi4/sim/match_world.py"]
-                     for c in source.read_text(encoding="utf-8") if ord(c)>127}
-            font.add_typeface_for_code_points(file, sorted(chars))
+            # Open3D 0.19 的自定义码点表在构建字形图集前可能已释放。
+            # 使用内置常驻范围，也覆盖来自历史录像、日志和子进程的中文。
+            font.add_typeface_for_language(file.as_posix(), "zh_all")
             app.set_font(app.DEFAULT_FONT_ID, font)
-            break
+            return
+    print("[viewer] Chinese font missing. Install Microsoft YaHei or Noto Sans CJK.",
+          file=sys.stderr)
 
 
 def main():

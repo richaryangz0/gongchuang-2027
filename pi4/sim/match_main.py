@@ -387,14 +387,22 @@ def main():
             nav_cmd.append(f"--field-config={FIELD_CONFIG}")
             nav_cmd.append("--refine-still")
         if args.record_dir:
-            nav_cmd.append(f"--pty-log={args.record_dir/'motion.evlog'}")
+            # ExitStack 先回收导航进程，再归档日志，最后关闭 Recorder。
+            nav_cmd.append(f"--pty-log={stack.enter_context(args.recorder.motion_log())}")
         nav = stack.enter_context(child(
             nav_cmd, pass_fds=(pty.master,),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE))
         viewer = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) \
             if args.viewer_port else None
         worker = stack.enter_context(ThreadPoolExecutor(max_workers=3))
-        Match(args, sim, pty, nav, obs, cmd, viewer).run(decision, worker)
+        try:
+            Match(args, sim, pty, nav, obs, cmd, viewer).run(decision, worker)
+        except RuntimeError as exc:
+            # 上层可能只看见五轴反馈超时。保留独立的 407 故障位供排查。
+            if sim.faults:
+                detail = "，会话指令超时" if sim.faults & 1 else ""
+                raise RuntimeError(f"{exc}。虚拟 407 故障 0x{sim.faults:04X}{detail}") from exc
+            raise
         if args.recorder:
             args.recorder.complete = True
 
