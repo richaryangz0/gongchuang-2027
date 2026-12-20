@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>原料工位 · 双摄取景对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#192c31;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1260px;margin:auto;padding:32px 4vw}small{font-weight:bold;color:#056b65;letter-spacing:.1em}
+h1,h2,p,figure{margin:0}h1{font-size:32px;margin:4px 0 12px}h2{font-size:21px}p{color:#526067;margin:6px 0 12px}
+section{border-top:1px solid #c6d0cd;margin-top:24px;padding-top:20px}
+header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px 22px}header{justify-content:space-between}
+label{white-space:nowrap}select{font:inherit;color:#172d32;border:1px solid #bac8ca;background:white;padding:4px 8px;border-radius:5px;margin-left:6px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(3,minmax(0,1fr))}
+figure{background:white;border:1px solid #d1d8d7;border-radius:9px;overflow:hidden}
+img,.empty{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#e3e7e6}
+.empty{display:grid;place-content:center;color:#657379}figcaption{padding:10px 14px}b{display:block;font-size:16px}
+.good{color:#026b55}.bad{color:#ab4617}a{color:#145b87}footer{margin-top:24px;color:#526067}
+@media(max-width:800px){.grid{grid-template-columns:1fr}h1{font-size:25px}}
+</style>
+<main>
+<small>1005　/　原料工位　/　离线模型</small>
+<h1>停在同一处，两路相机能看清什么？</h1>
+<nav>
+<label>任务码<select id="task"></select></label>
+<label>车头偏角<select id="yaw"></select></label>
+<span>俯视逆时针为正　·　点击任意照片查看原始帧</span>
+</nav>
+<section>
+<header><h2>夹爪下视　·　高位找料</h2><nav>
+<label>目标<select id="slot"><option value="0">近点</option><option value="1">右远点</option><option value="2">左远点</option></select></label>
+<label>盘心横移<select id="disk"></select></label></nav></header>
+<p>近点分别检查中位、左右 50 和 100 mm。远点只测原观察位，保留 30 mm 视觉门限。误差按虚拟夹爪中心与物块中心计算。</p>
+<div id="top" class="grid"></div>
+</section>
+<section>
+<header><h2>后盘平视　·　五帧读码</h2><nav>
+<label>码板偏移<select id="board"></select></label>
+<label>模糊 σ<select id="blur"></select></label></nav></header>
+<p>并排比较三种等效焦距。图为每轮第一帧，宽度含白边。每轮五帧间隔 100 ms，三票一致才锁定。时刻取自模型采样。</p>
+<div id="rear" class="grid"></div>
+</section>
+<footer>1280 × 720　·　MJPEG　·　静态取景，未计入转盘换位、机械臂扫动时间和 Pi 延迟。<br>
+<a href="top.csv">下视明细</a>　<a href="rear.csv">后摄明细</a>　<a id="frames">当前任务的后摄逐帧标注</a></footer>
+</main>
+<script>
+const data = /*RESULTS*/null;
+const el = id => document.getElementById(id);
+function fill(id, field, unit, value) {
+  const rows = id === 'disk' ? data.top : data.rear;
+  const values = [...new Set(rows.map(r => r[field]))];
+  for (const v of values) el(id).add(new Option(v+unit, v));
+  el(id).value = value ?? values[0];
+}
+fill('task','task','');
+fill('yaw','yaw_deg','°',5);
+fill('disk','disk_dx_mm',' mm',100);
+fill('board','board_dy_mm',' mm',100);
+fill('blur','blur_px',' px',1);
+function frame(path, title, detail, ok) {
+  const view = path ? '<a href="'+path+'" target="_blank" rel="noopener"><img src="'+path+'" alt="'+title+'"></a>'
+                    : '<div class="empty">无可用测量</div>';
+  return '<figure>'+view+'<figcaption><b class="'+(ok?'good':'bad')+'">'+title+'</b>'+detail+'</figcaption></figure>';
+}
+function show() {
+  const task = el('task').value, yaw = Number(el('yaw').value), slot = Number(el('slot').value);
+  const same = r => r.task === task && r.yaw_deg === yaw;
+  el('disk').disabled = slot !== 0;
+  if (slot) el('disk').value = 0;
+  const t = data.top.find(r => same(r) && r.position === slot && r.disk_dx_mm === Number(el('disk').value));
+  const img = name => name && task+'/top/'+name;
+  const identified = t.color === t.expected;
+  el('top').innerHTML =
+    frame(img(t.image),'原观察位 · '+(t.fixed_ok?'可修正':'未通过'),
+      t.fixed_mm == null?'没有可用中心':'检测中心偏移 '+t.fixed_mm+' mm',t.fixed_ok && identified) +
+    frame(img(t.found_image),t.probe_mm == null?'无修正目标':'取景偏移 '+t.probe_mm+' mm',
+      identified?'一次修正后误差 '+t.residual_mm+' mm':slot?'未扫描远点':'未确认目标颜色',identified) +
+    frame(img(t.check_image),'高位复拍',t.second_mm == null?'未执行二次修正':'二次修正后误差 '+t.second_mm+' mm',
+      identified && t.second_mm != null);
+  const rows = data.rear.filter(r => same(r) && r.board_dy_mm === Number(el('board').value) && r.blur_px === Number(el('blur').value));
+  el('rear').innerHTML = rows.map(r => frame(task+'/rear/'+r.image, r.focal_px+' px · '+r.result+
+    (r.lock_ms == null?'':' @ '+r.lock_ms+' ms'), '宽 '+r.width_px+' px　检框 '+r.boxes+'/5　读对 '+r.correct+'/5',r.result==='通过')).join('');
+  el('frames').href = task+'/frames.csv';
+}
+document.addEventListener('change',show);
+show();
+</script>
+</html>

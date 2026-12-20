@@ -29,9 +29,9 @@ def rectangle(x, y, w, h):
                      for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
 
 
-def plane_board(w, h):
+def plane_board(w, h, dy_mm=0.):
     x, y = G.QR_POS
-    return np.array([[x, y+i*w/2, G.GROUND_Z+105+j*h/2]
+    return np.array([[x, y+dy_mm+i*w/2, G.GROUND_Z+105+j*h/2]
                      for i, j in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
 
 
@@ -58,11 +58,12 @@ def project_pose(snap, role):
 class SyntheticCapture:
     """提供和 camera.open_cap 返回值相同的 read() 帧入口，每次取最新快照。"""
 
-    def __init__(self, role, task, focal):
+    def __init__(self, role, task, focal, *, blur_px=0.):
         if role not in ("top", "rear"):
             raise ValueError(f"未知镜头 {role!r}")
         self.role = role
         self.focal = focal
+        self.blur_px = blur_px
         self.snap = None
         if role == "top":
             # 固定于世界坐标的哑光地胶。低对比度无彩纹理，不引入新的导航地标。
@@ -122,11 +123,12 @@ class SyntheticCapture:
                                     INK, max(1, round(scale*G.RING_STROKE)), cv2.LINE_AA)
                 cv2.putText(self.image, str(index), (center[0]-round(8*scale), center[1]+round(10*scale)),
                             cv2.FONT_HERSHEY_SIMPLEX, scale, INK, max(1, round(2*scale)), cv2.LINE_AA)
-        surface = circle((*G.RAW_CENTER, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
+        raw = self.snap.get("raw_center", G.RAW_CENTER)
+        surface = circle((*raw, G.GROUND_Z + G.RAW_HEIGHT), G.RAW_RADIUS)
         if self.role == "rear":
             for r, low, high, color in [(90., 0., 80., (95, 90, 86)),
                                        (G.RAW_RADIUS, 80., G.RAW_HEIGHT, (195, 195, 195))]:
-                base = circle((*G.RAW_CENTER, G.GROUND_Z+low), r)
+                base = circle((*raw, G.GROUND_Z+low), r)
                 self.side(base, base + (0., 0., high-low), color)
         self.polygon(surface, WHITE)
 
@@ -156,8 +158,9 @@ class SyntheticCapture:
         cv2.polylines(self.image, [border], False, (216, 216, 214), 2)
 
     def board(self):
-        self.polygon(plane_board(297., 210.), WHITE)
-        dst = self.project(plane_board(80., 80.))
+        dy = self.snap.get("board_dy_mm", 0.)
+        self.polygon(plane_board(297., 210., dy), WHITE)
+        dst = self.project(plane_board(80., 80., dy))
         if dst is None or not (np.all(dst[:, 0] >= 0) and np.all(dst[:, 0] < WIDTH)
                                and np.all(dst[:, 1] >= 0) and np.all(dst[:, 1] < HEIGHT)):
             return
@@ -207,6 +210,8 @@ class SyntheticCapture:
             for sign in (-1, 1):
                 x = WIDTH//2 + sign*gap
                 cv2.rectangle(self.image, (x, 265), (x+sign*55, 455), (96, 98, 99), -1)
+        if self.blur_px:
+            self.image = cv2.GaussianBlur(self.image, (0, 0), self.blur_px)
         ok, data = cv2.imencode(".jpg", self.image, [cv2.IMWRITE_JPEG_QUALITY, 92])
         self.jpeg = data.tobytes() if ok else None
         return (True, cv2.imdecode(data, cv2.IMREAD_COLOR)) if ok else (False, None)

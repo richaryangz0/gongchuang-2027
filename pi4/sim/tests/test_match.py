@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import cv2
@@ -19,6 +20,7 @@ from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_poin
 from sim_main import make_sim, map_center
 from workcell import WorkcellVision, StopEdge, Observation
 from finger_contact import FingerGuard
+import vision_bench
 
 
 class MatchTests(unittest.TestCase):
@@ -60,6 +62,42 @@ class MatchTests(unittest.TestCase):
         self.vision.voter.reset()
         for n in range(5):
             self.assertIsNone(self.vision.read("qr", "raw", 1.+n/10.).measure)
+
+    def test_off_center_board_replays_through_pi_voter(self):
+        with tempfile.TemporaryDirectory() as root:
+            task = vision_bench.TASKS[1]
+            row, meta = vision_bench.rear_trial(Path(root), task, REAR_FOCAL, 0, 100, -5)
+            self.assertEqual(row["visible"], 5)
+            self.assertEqual(row["result"], "通过")
+            self.assertTrue(80 < row["width_px"] < 130)
+            replay = WorkcellVision(None, None, TOP_FOCAL)
+            first = None
+            for item in meta:
+                rear = cv2.imread(str(Path(root)/item["path"]))
+                t = item["t_ms"]
+                obs = replay.process(None, rear, "qr", "raw", t/1000.)
+                if obs.measure is not None and first is None:
+                    self.assertEqual(obs.measure, task)
+                    first = t
+            self.assertEqual(first, row["lock_ms"])
+            self.assertGreaterEqual(first, 200)
+            blurred, _ = vision_bench.rear_trial(Path(root), task, REAR_FOCAL, 4, 100, -5)
+            self.assertEqual(blurred["visible"], 5)
+            self.assertIsNone(blurred["lock_ms"])
+
+    def test_high_view_search_stays_separate_from_fixed_pick_gate(self):
+        with tempfile.TemporaryDirectory() as root:
+            for sign in (-1, 1):
+                row = vision_bench.top_trial(Path(root), G.TASK, sign*100, sign*5, 0)
+                self.assertFalse(row["fixed_ok"])
+                self.assertEqual(row["color"], 1)
+                self.assertEqual(row["probe_mm"], sign*100)
+                self.assertLess(row["second_mm"], 2.)
+                self.assertLess(row["second_mm"], row["residual_mm"])
+            far = vision_bench.top_trial(Path(root), G.TASK, 0, 5, 1)
+            self.assertEqual(far["fixed_color"], 6)
+            self.assertGreater(far["fixed_mm"], 30.)
+            self.assertIsNone(far["probe_mm"])
 
     def test_cameras_move_independently_after_qr(self):
         def live(tray, jaw):
