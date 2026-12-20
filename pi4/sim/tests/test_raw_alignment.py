@@ -182,6 +182,14 @@ class AlignmentTests(unittest.TestCase):
         self.assertTrue(any(row["old_turn"] for row in r["trace"]))
         self.assertFalse(any(row["moving"] == "moving" for row in r["trace"]))
         self.assertEqual(r["trace"][-1]["wheels"], ZERO)
+        # 逻辑轮序 FL FR RL RR。先前后再左右，每拍都不能有对角轮抵消。
+        active = [row["wheels"] for row in r["trace"] if row["wheels"] != ZERO]
+        self.assertTrue(active)
+        self.assertEqual(len(set(active[0])), 1)
+        self.assertEqual(active[-1][0], -active[-1][1])
+        for fl, fr, rl, rr in active:
+            self.assertEqual((fl, fr), (rr, rl))
+            self.assertEqual(abs(fl), abs(fr))
 
     def test_turn_during_alignment(self):
         for cw, color in ((True, 6), (False, 5)):

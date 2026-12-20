@@ -78,14 +78,19 @@ inline DriveCmd servoDrive(const GraspObs& obs, const ServoDriveConfig& cfg) {
 }
 
 // 工位高位下视。图像右/下，车体系前/右。偏差为目标像素减实测像素。
+// 先调前后，进入容差后才调左右。每帧重判两轴，不追旧目标或叠加转向。
 inline BodyVel nearServo(GraspObs obs, float mm_per_px) {
     if (!std::isfinite(mm_per_px) || mm_per_px <= 0.f) return {};
     std::swap(obs.du_px, obs.dv_px);
     ServoDriveConfig cfg;
     cfg.mm_per_px = mm_per_px;
     const auto d = servoDrive(obs, cfg);
-    const auto scale = cfg.v_max_mps / std::max(std::hypot(d.vx, d.vy), cfg.v_max_mps);
-    return {d.vx * scale, -d.vy * scale, 0.f};
+    if (!d.active) return {};
+    // 若横向还在容差外，先把前后收至半个死区。否则两轴各余 2 mm
+    // 时合成偏差可达 2.83 mm，已超台架的 2.5 mm。最终锁定仍看原始观测。
+    if (std::fabs(obs.du_px * mm_per_px) > cfg.deadzone_mm * .5f)
+        return {d.vx, 0.f, 0.f};
+    return {0.f, -d.vy, 0.f};
 }
 
 } // namespace motion

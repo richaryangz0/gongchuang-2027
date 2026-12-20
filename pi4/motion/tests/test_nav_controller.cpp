@@ -221,15 +221,25 @@ int main() {
         const std::string line = "grasp 1 30 -30 107 -100 100 1";
         check(s.input(line, 1.01), "解析高位图像误差");
         const auto v = s.output(1.099);
-        check(v.vx > 0 && v.vy > 0 && v.w == 0 && std::hypot(v.vx,v.vy) <= .050001,
-              "右上目标向右前移，合速度限幅 50 mm/s");
+        check(v.vx > 0 && v.vy == 0 && v.w == 0 && v.vx <= .050001,
+              "右上目标先直行，限速 50 mm/s");
         check(!s.output(1.101).vx && s.input(line, 1.11) && !s.output(1.11).vx,
               "相机断流与重复帧不续动");
-        s.input("grasp 1.2 10 0 107 -33 0 1", 1.21);
-        check(s.output(1.21).vy > 0 && s.input("near_stop", 1.22) && !s.output(1.22).vy,
+        s.input("grasp 1.16 10 -1.5 107 -33 5 1", 1.17);
+        check(s.output(1.17).vx > 0 && !s.output(1.17).vy, "换轴前给平面残差留余量");
+        s.input("grasp 1.2 10 -0.6 107 -33 2 1", 1.21);
+        const auto side = s.output(1.21);
+        check(side.vx == 0 && side.vy > 0 && side.w == 0, "前后到位后只向右移");
+        check(s.input("near_stop", 1.22) && !s.output(1.22).vy,
               "盘转立即要求零速");
+        s.input("grasp 1.3 -10 3 107 33 -10 1", 1.31);
+        check(s.output(1.31).vx < 0 && !s.output(1.31).vy, "前后超差时重新退车");
+        s.input("grasp 1.4 -10 0 107 33 0 1", 1.41);
+        check(!s.output(1.41).vx && s.output(1.41).vy < 0, "纵向恢复后单独向左移");
+        s.input("grasp 1.5 -1 1 107 3 -3 1", 1.51);
+        check(!s.output(1.51).vx && !s.output(1.51).vy, "两轴到位给零");
         pose.theta += .081;
-        check(!s.withinBounds(pose, 1.23), "异常偏航中止伺服");
+        check(!s.withinBounds(pose, 1.52), "异常偏航中止伺服");
         const int signs[] = {1,-1,1,-1};
         auto lim = NavLimits::matchProfile();
         lim.v_max = .2f;
