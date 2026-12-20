@@ -15,7 +15,9 @@ from cameras import SyntheticCapture, REAR_FOCAL, TOP_FOCAL, plane_board
 from competition import Competition
 from course import center, route_data
 from handling import Handling, LOOK_QR, OPEN, RAW, TRANSFER, TRAY_INDEX, above, inverse, raw_target
-from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point
+from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point, GRIP_HEIGHT
+from mechanism import AXES
+from rig import forward
 from sim_main import make_sim, map_center
 from workcell import WorkcellVision, StopEdge, Observation, WorkcellFeedback
 from finger_contact import FingerGuard
@@ -32,6 +34,22 @@ class MatchTests(unittest.TestCase):
         self.top = SyntheticCapture("top", G.TASK, TOP_FOCAL)
         self.rear = SyntheticCapture("rear", G.TASK, REAR_FOCAL)
         self.vision = WorkcellVision(self.top, self.rear, TOP_FOCAL, preview=True)
+
+    def test_grip_tracks_vehicle_and_arm_like_full_assembly(self):
+        rng = np.random.default_rng(105)
+        snap = self.sim.snapshot()
+        for _ in range(25):
+            for axis, spec in AXES.items():
+                snap["joints"][axis]["position"] = rng.uniform(spec.minimum, spec.maximum)
+            joints = {k: v["position"] for k, v in snap["joints"].items()}
+            for yaw in (-179., 0., 87.):
+                snap["pose"] = [*rng.uniform(-1000., 1000., 2), yaw]
+                m = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints)["tool"]
+                x, y, z, _ = m @ [*G.TOOL_CENTER, 1.]
+                self.assertLess(math.dist(grip_xyz(snap), (x, y, z-GRIP_HEIGHT)), 1e-9)
+        snap["joints"]["jaw_deg"]["position"] = math.nan
+        with self.assertRaises(ValueError):
+            grip_xyz(snap)
 
     def pose(self, stamp=0., **goals):
         self.axes.command(**goals)

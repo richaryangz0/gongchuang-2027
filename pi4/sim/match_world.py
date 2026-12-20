@@ -4,7 +4,7 @@ import math
 import re
 
 import geometry as G
-from rig import forward
+import rig
 from finger_contact import FingerGuard
 
 # 实物 HSV 范围见 detect_block.py，颜色值为投影材质的近似。
@@ -44,10 +44,10 @@ def pocket_xyz(pose, angle, slot):
 
 def grip_xyz(snap):
     joints = {k: v["position"] for k, v in snap["joints"].items()}
-    tool = forward(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints,
-                   snap.get("tray_zero_deg", 0.))["tool"]
-    x, y, z, _ = tool @ [*G.TOOL_CENTER, 1.]
-    return (float(x), float(y), float(z)-GRIP_HEIGHT)
+    rig.validate(snap["pose"], snap["wheel_deg"], snap["pod_deg"], joints)
+    local = rig.tool_center_local(joints["gimbal_deg"], joints["lift_mm"], joints["extend_mm"])
+    x, y, z = vehicle_point(snap["pose"], local)
+    return (x, y, z-GRIP_HEIGHT)
 
 
 def touches(point, target):
