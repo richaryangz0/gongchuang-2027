@@ -14,6 +14,46 @@ import subprocess
 import time
 
 CONTROL, STATUS, SESSION_CMD, IMU, ENCODER, DISPLAY = range(0x10, 0x16)
+WHEEL_FAULT = 0x18
+
+
+def wheel_fault(data):
+    stages = ("无在途事务", "速度模式", "使能", "调速", "单轮失能", "撤销失能",
+              "启动失能", "启动测速", "停车测速", "补救刹车", "补救失能")
+    causes = ("", "等待有效应答超时", "发送超时", "发送失败", "拒绝或回显不符",
+              "测速非零", "总线关闭", "初始化失败")
+    if len(data) != 40:
+        raise ValueError("WHEEL_FAULT 长度错误")
+    v, stage, cause, addr, boot, ts, elapsed, esr, fn, check, n, reserved, rpm, limit, raw, rx_id = (
+        struct.unpack("<4B4I4BhH8sI", data))
+    if (v != 2 or stage >= len(stages) or not 1 <= cause < len(causes)
+            or addr > 4 or n > 8 or reserved):
+        raise ValueError("WHEEL_FAULT 字段错误")
+    return dict(boot=boot, at_us=ts, elapsed_us=elapsed, stage=stages[stage],
+                cause=causes[cause], address=addr, wheel=("未知", "右后", "左后", "左前", "右前")[addr],
+                function=f"0x{fn:02X}", stop_pass=check, rpm=rpm if cause == 5 else None,
+                limit_steps_s=limit, rx_id=rx_id, rx=raw[:n].hex(" ").upper(),
+                esr=f"{esr:08X}", tec=(esr>>16)&255, rec=esr>>24, lec=(esr>>4)&7,
+                bus_off=bool(esr & 4))
+
+
+def monitor_wheel_fault(client, seconds):
+    """等待同一启动号的 STATUS 和首错快照，允许先收到其中任一种。"""
+    snapshot = None
+    def observe(kind, seq, data):
+        nonlocal snapshot
+        if kind == WHEEL_FAULT:
+            snapshot = wheel_fault(data)
+
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        client.poll(observe)
+        st = client.latest
+        if snapshot and st and st["boot_id"] == snapshot["boot"] and st["faults"] & 4:
+            return snapshot
+    if client.latest is None:
+        raise TimeoutError("没有有效 STATUS")
+    raise TimeoutError("未收到同启动号的 CAN 故障和首错快照，请核对固件与供电")
 
 
 def encode(kind, payload, seq=0):
@@ -364,6 +404,7 @@ def main():
     mode.add_argument('--match-inputs', action='store_true', help='test HELLO/DISARM, encoders, IMU and display, without ARM')
     mode.add_argument('--chassis-inputs', action='store_true', help='same test on the four-wheel build, without ARM')
     mode.add_argument('--encoders', action='store_true', help='read-only ENCODER 0x14 monitor, never transmits')
+    mode.add_argument('--wheel-fault', action='store_true', help='只读首个底盘 CAN 异常，不发送任何帧')
     ap.add_argument('--seconds', type=float, default=5.0, help='monitor duration or display hold per page')
     args = ap.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
@@ -375,6 +416,8 @@ def main():
         c = Client(transport)
         if args.bench_test:
             bench_test(c)
+        elif args.wheel_fault:
+            print(json.dumps(monitor_wheel_fault(c, args.seconds), ensure_ascii=False))
         elif args.match_inputs or args.chassis_inputs:
             if not match_inputs(c, args.seconds, args.chassis_inputs):
                 raise SystemExit(1)

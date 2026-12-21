@@ -18,7 +18,10 @@
 #define LINK_VERSION 2u          /* 协议版本 */
 #define CMD_TIMEOUT_US 200000u   /* ARMED 下 200ms 无合法指令就超时 */
 #define ARM_ZERO_AGE_US 100000u  /* 收到的「零目标」有效期 100ms，过期不能 ARM */
-#define CMD_LIMIT_STEPS_S 4000   /* 单轮目标速度软件包络 ±4000 等效步/s */
+/* 单轮目标速度软件包络 ±6400 等效步/s。3200 步/转、Φ80 mm 轮 → 12733 步/m，
+ * 6400 步/s ≈ 0.50 m/s，给整车速度留满余量，换速度不用再换构建。
+ * 这是输入合法性上限，不是推荐速度；实际速度由 Pi 的 v_max 和加速度斜坡决定。 */
+#define CMD_LIMIT_STEPS_S 6400
 /* 安全状态 */
 enum { SAFE_DISARMED = 0, SAFE_READY = 1, SAFE_ARMED = 2, SAFE_FAULT = 3 };
 /* CONTROL 帧的 op 操作码 */

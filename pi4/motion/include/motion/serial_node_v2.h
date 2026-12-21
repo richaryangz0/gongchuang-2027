@@ -6,6 +6,7 @@
 //           → CONTROL ARM(op=2,带token) → STATUS ARMED → 100Hz SESSION_CMD
 // 上行：STATUS(0x11) + IMU(0x13) + ENCODER(0x14)；下行：CONTROL + SESSION_CMD
 #include <motion/mailbox.h>
+#include <motion/chassis_samples.h>
 #include <motion/messages.h>
 #include <motion/node.h>
 #include <motion/protocol.h>
@@ -40,6 +41,7 @@ public:
         uint32_t rx_imu     = 0;  // 合法 IMU 帧
         uint32_t rx_encoder = 0;
         uint32_t bad_encoder = 0; // 长度或保留字段不符合契约
+        char wheel_fault[256]{}; // 本进程第一次诊断，只在 stop() 后读取
         uint32_t crc_errors = 0;  // FrameParser 坏帧计数
         uint32_t tx_session = 0;  // 发出的 SESSION_CMD 帧
         uint32_t tx_control = 0;  // 发出的 CONTROL 帧
@@ -59,6 +61,10 @@ public:
     void endSession() { ending_ = true; }
     // 实车底盘在主线程收到足量且新鲜的编码器/IMU 配对前不发 HELLO。
     void chassisSensorsReady() { chassis_ready_ = true; }
+    // 显式解锁存：只有操作者要求时调用。只在武装之前尝试，能否清由 407 判
+    // （协议要求当前 FAULT 且 live_faults=0），Pi 负责发起并记录 SESSION_CLEAR。
+    void enableFaultClear() { clear_fault_ = true; }
+    ChassisSamples chassis_samples;
 
     // 会话状态快照（主线程查询）
     uint8_t  state() const { return state_; }
@@ -78,7 +84,11 @@ private:
     void sendSessionCmdTick();                         // ARMED 阶段 100Hz
     void sendZeroConfirm();                            // READY 阶段零速确认
     void handleStatusFrame();
+    void handleWheelFault();
     void handleImuFrame();
+    // Issue #94：407 的诊断文本（wfault/imutrace）与二进制帧共用 USB CDC，
+    // 接收端按行收进 evlog。只做记录，不计 crc、不影响超时、不参与控制。
+    void handleTextByte(uint8_t b);
 
     Mailbox<CmdMsg>&    mb_cmd_;
     Mailbox<StatusMsg>& mb_status_;
@@ -99,6 +109,8 @@ private:
 
     FrameParser parser_;
     Stats       st_;
+    char     text_[160]{};     // 诊断文本累积：跨 read 保留，帧完成或遇二进制噪声即清空
+    unsigned text_len_ = 0;
 
     Hs       hs_    = Hs::HELLO;
     std::atomic<bool> ending_{false};
@@ -107,6 +119,10 @@ private:
     bool     hello_logged_ = false;   // 每次重连只记一条 HELLO
     bool     arm_logged_   = false;   // 每次 READY 只记一条 ARM
     bool     rx_stale_logged_ = false;
+    bool     clear_fault_ = false;    // 操作者要求启动时清一次锁存
+    bool     clear_done_  = false;    // 已经清过（或本来就没有锁存）
+    unsigned clear_tries_ = 0;
+    std::chrono::steady_clock::time_point last_clear_{};
 
     CmdMsg                  last_cmd_{};
     uint32_t                cmd_seq_ = 0;

@@ -9,7 +9,8 @@
 #if BOARD_CHASSIS_ENABLE
 #include "wheel_group.h"
 static WheelGroup wheels;
-static const WheelWiring wiring = {{1,2,3,4}, {1,1,1,1}};
+/* Pi sends signed motor speeds in FL, FR, RL, RR order. */
+static const WheelWiring wiring = CHASSIS_WIRING_1005;
 
 static void chassis_tick(Safety *s) {
     uint32_t now = board_micros();
@@ -21,8 +22,10 @@ static void chassis_tick(Safety *s) {
         uint8_t data[8], len;
         int extended, remote;
         int result = board_can_read(&id, &extended, &remote, data, &len);
-        if (result < 0 && !(s->faults & FAULT_CAN))
+        if (result < 0 && !(s->faults & FAULT_CAN)) {
+            wheel_group_note_fault(&wheels, WHEEL_BUS_OFF, board_micros());
             safety_fault(s, FAULT_CAN);
+        }
         if (result <= 0)
             break;
         wheel_group_receive(&wheels, s, id, extended, remote, data, len, board_micros());
@@ -72,6 +75,13 @@ int main(void) {
     uint16_t fault, tx_seq = 0;
     uint8_t byte;
     unsigned budget;
+#if BOARD_CHASSIS_ENABLE
+    uint32_t fault_esr = 0, last_fault_report = 0;
+    int have_fault = 0;
+#endif
+#if BOARD_IMU_TRACE
+    uint32_t last_trace = 0;
+#endif
 #if BOARD_CAN_SCHED_ENABLE
     PD42Sched sched;
     unsigned k;
@@ -86,8 +96,10 @@ int main(void) {
     if (!board_boot_id())
         safety_fault(&safety, FAULT_PLATFORM);
 #if BOARD_CHASSIS_ENABLE
-    if (!board_can_init() || !wheel_group_init(&wheels, board_can_bus(), &wiring, board_micros()))
+    if (!board_can_init() || !wheel_group_init(&wheels, board_can_bus(), &wiring, board_micros())) {
+        wheel_group_note_fault(&wheels, WHEEL_INIT_FAILED, board_micros());
         safety_fault(&safety, FAULT_CAN);
+    }
 #endif
 
 #if BOARD_CAN_SCHED_ENABLE
@@ -122,7 +134,9 @@ int main(void) {
             if (wire_feed(&parser, byte, &in) && !match_display_receive(&in)) {
                 uint16_t live = board_live_faults();
 #if BOARD_CHASSIS_ENABLE
-                if (wheels.latched || !wheels.configured)
+                /* 锁存本身不是"活动故障"，否则 CLEAR 永远被拒、只能复位。
+                 * 停车序列没跑完之前仍然拦着，避免没做完失能与复查就清除。 */
+                if (!wheels.configured || wheel_group_clear_blocked(&wheels))
                     live |= FAULT_CAN;
                 if (!(match_capabilities(last_rx) & CAP_IMU))
                     live |= FAULT_PLATFORM;
@@ -137,12 +151,30 @@ int main(void) {
         }
 #if BOARD_CHASSIS_ENABLE
         chassis_tick(&safety);
+        /* 清除故障后轮组会重建并清空首错快照，这时要重新允许捕获下一次首错。 */
+        if (have_fault && !wheels.first.reason)
+            have_fault = 0;
+        if (!have_fault && wheels.first.reason) {
+            fault_esr = board_can_esr();
+            last_fault_report = board_micros() - 250000u;
+            have_fault = 1;
+            /* 首错那一刻的分片/回包时序，只在诊断文本里出现一次。 */
+            match_wheel_diag_report(&wheels.first, safety.boot_id, fault_esr);
+        }
 #endif
 #if BOARD_CAN_SCHED_ENABLE
         if (!safety.faults)
             can_service(&sched, &safety);
 #endif
         now = board_micros();
+#if BOARD_CHASSIS_ENABLE
+        /* 冻结首错，低频重发使重新接入的只读程序也能取回现场。 */
+        if (have_fault && (uint32_t)(now-last_fault_report) >= 250000u &&
+            wheel_fault_frame(&wheels, &out, safety.boot_id, fault_esr)) {
+            last_fault_report = now;
+            publish(&out, &safety, &tx_seq);
+        }
+#endif
         if ((uint32_t)(now - last_status) >= 20000u) {
             uint8_t caps = match_capabilities(now);
 #if BOARD_CHASSIS_ENABLE
@@ -168,6 +200,14 @@ int main(void) {
             publish(&out, &safety, &tx_seq);
 #endif
         match_display_tick(board_micros());
+
+#if BOARD_IMU_TRACE
+        /* 1Hz IMU 诊断行（仅诊断构建）：状态机阶段 + 最近失败现场，见 match_peripherals.c */
+        if ((uint32_t)(now - last_trace) >= 1000000u) {
+            last_trace = now;
+            match_imu_trace_report(now);
+        }
+#endif
 
         now = board_micros();
         safety_tick(&safety, now);

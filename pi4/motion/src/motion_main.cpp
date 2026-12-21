@@ -3,7 +3,7 @@
 // 运行时接缝（docs/决策层状态机.md §6.1，2026-12-09 定，独立进程拓扑）：
 //   视觉(zch·Python) ──TCP 观测行──> 决策层(main.py) ──TCP 指令行──> 本进程 ──USB CDC v2帧──> F407
 //
-// 能力（安全纪律：**无执行器输出**，不连串口、不发帧）：
+// --chassis-route 显式运行四轮底盘联调路线。TCP 入口仍是以下功能：
 //   1. 监听 --port（默认 7000）接受决策层连接；
 //   2. 解析决策层指令行（唯一格式定义：pi4/decision/commands.py fmt_cmd）：
 //        nav <t> <x> <y> <theta> | align <t> <du> <dv> | pick <t> <target>
@@ -24,12 +24,15 @@
 // 回环测试：tests/test_motion_cmd.cpp（ctest 条目 motion_cmd）、
 //           tests/test_nav_controller.cpp（ctest 条目 motion_nav，纯控制律）
 #include <motion/cmd_server.h>
+#include <motion/chassis_session.h>
 
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "--chassis-route"))
+        return motion::runChassisRoute(argc-1, argv+1);
     int port = 7000;
     double seconds = 0;
     bool simPose = true;

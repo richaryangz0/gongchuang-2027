@@ -35,6 +35,7 @@ constexpr float V_ALIGN_MPS    = 0.05f;   // 视觉对准段限速
 constexpr float W_MAX_RADPS    = 1.50f;   // 最大角速度
 // 单轮步进目标上限（步/秒）。必须与 407/Core/safety.h 的 CMD_LIMIT_STEPS_S 一致：
 // F407 对超包络帧整帧拒绝，连续拒绝会走 200ms 超时锁 FAULT，而不是限幅。
-constexpr float MAX_WHEEL_STEPS = 4000.0f;
+// 3200 步/转、Φ80 mm 轮 → 12733 步/m，6400 步/s ≈ 0.50 m/s。
+constexpr float MAX_WHEEL_STEPS = 6400.0f;
 
 } // namespace motion

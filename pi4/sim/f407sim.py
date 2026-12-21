@@ -48,7 +48,7 @@ CAP_AXES = 0x08
 # ---------------------------------------------------------------- 换算参数（单点）
 
 # 电机步数→轮角速度的换算。口径：**v2 契约"无减速比"，电机轴直连轮**
-# （4000 步/s ÷ 3200 步/转 × 0.251m = 0.313 m/s ≈ V_MAX，与契约速度上限自洽）。
+# （6400 步/s ÷ 3200 步/转 × 0.251m = 0.50 m/s，等于 2026-12-20 起的包络上限）。
 # v1 仿真链路的 GEAR_RATIO=30 占位口径是 Issue #51 待冻结项 —— 仿真器按契约
 # 口径实现，#51 冻结结论与此不一致时回填此处。
 STEPS_PER_MOTOR_REV = 3200.0     # [待实测] 200 整步 × 16 细分，与驱动器核对
@@ -62,7 +62,10 @@ POD_WHEEL_DIAMETER_MM = 58.0     # [实测] 58mm 全向轮
 POD_COUNTS_PER_REV = 4096.0      # [契约] 1024 线 × 4 四倍频
 POD_MM_PER_COUNT = (math.pi * POD_WHEEL_DIAMETER_MM) / POD_COUNTS_PER_REV
 
-MAX_WHEEL_STEPS = 4000           # [契约] 软件输入包络
+# [契约] 软件输入包络，与 407/Core/safety.h 的 CMD_LIMIT_STEPS_S、Pi 的
+# MAX_WHEEL_STEPS 同一个数。2026-12-20 由 4000 提到 6400（≈0.50 m/s），
+# 虚拟板必须同步，否则仿真比实车更严、合法目标会被误拒。
+MAX_WHEEL_STEPS = 6400
 
 TELEM_STATUS_HZ = 50.0
 TELEM_FAST_HZ = 200.0            # ENCODER 与 IMU 同拍（各自独立 5ms 调度）
@@ -138,6 +141,14 @@ class SimF407:
         #   time_constant_s: 一阶响应时间常数；默认 0 = 理想（立即跟随）
         self.time_constant_s = 0.0
         self.slip = 0.0
+        self.wheel_slip = (0., 0., 0., 0.)
+        # 接地停滞（Issue #98）：轮子照常转，但车体从开始运动满 stall_after_motion_s
+        # 秒后不再位移。用于复现"给了轮速、车不走"的实车末段。
+        self.stall_after_motion_s = None
+        self._motion_start_us = None
+        self.pod_mm_per_count = (POD_MM_PER_COUNT, POD_MM_PER_COUNT)
+        self.forward_channel = 0
+        self.gyro_gain = 1.
         self.imu_offset_us = 0
         self.gyro_bias_dps = 0.0
         self.gyro_noise_dps = 0.0
@@ -314,8 +325,9 @@ class SimF407:
             self.wheel_steps = list(applied)
 
         # 麦轮 FK（理想）：步/s → 轮角速度 → 车体系速度
-        wheel_w = [w / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
-                   for w in self.wheel_steps]             # rad/s（轮）
+        # 按 FL/FR/RL/RR 独立注入接地损失。轴仍转动，仅减小参与正解的滚动分量。
+        wheel_w = [w * (1.-loss) / STEPS_PER_MOTOR_REV / GEAR_RATIO * 2 * math.pi
+                   for w, loss in zip(self.wheel_steps, self.wheel_slip, strict=True)]
         r = WHEEL_RADIUS_M
         a, b = HALF_TRACK_M, HALF_WHEELBASE_M
         denom = 4.0 * (a + b)
@@ -327,6 +339,15 @@ class SimF407:
         scale = 1.0-self.slip
         vx, vy, w = vx*scale, vy*scale, w*scale
         self.body_v = [vx, vy, w]
+
+        # 接地停滞（Issue #98）：轮子照转、给定照收，从开始运动满 N 秒后车体不再位移。
+        if any(self.wheel_steps) and self._motion_start_us is None:
+            self._motion_start_us = now_us
+        if (self.stall_after_motion_s is not None
+                and self._motion_start_us is not None
+                and now_us - self._motion_start_us > self.stall_after_motion_s * 1e6):
+            vx = vy = w = 0.0
+            self.body_v = [0.0, 0.0, 0.0]
 
         # 位姿积分（装配系 z 朝上、绕 z 右手系）：
         #   车头 (-sinθ, cosθ)，车右 (cosθ, sinθ)。恒定车体速度按圆弧精确积分。
@@ -392,17 +413,21 @@ class SimF407:
         return self._enc_frame(now_us), self._imu_frame(now_us + self.imu_offset_us)
 
     def _gyro_raw(self):
-        dps = math.degrees(self.body_v[2]) + self.gyro_bias_dps
+        dps = math.degrees(self.body_v[2]) / self.gyro_gain + self.gyro_bias_dps
         if self.gyro_noise_dps:
             dps += self.sensor_rng.gauss(0., self.gyro_noise_dps)
         return max(-32768, min(32767, round(dps*65.5)))
 
+    def _pod_counts(self):
+        f, r = (round(d/k) for d, k in zip(self.pod_disp, self.pod_mm_per_count))
+        return (r, f) if self.forward_channel else (f, r)
+
     def _enc_frame(self, now_us):
         # 按 i32 的补码位模式写入，累计量跨过 ±2^31 时仍可差分。
+        a, b = self._pod_counts()
         p = struct.pack("<IIIIIHH",
                         now_us & 0xffffffff,
-                        round(self.pod_disp[0] / POD_MM_PER_COUNT) & 0xffffffff,
-                        round(self.pod_disp[1] / POD_MM_PER_COUNT) & 0xffffffff,
+                        a & 0xffffffff, b & 0xffffffff,
                         0, 0,                              # Z 相累计（仿真无 Z）
                         self.enc_seq & 0xFFFF, 0)
         self.enc_seq += 1

@@ -24,6 +24,7 @@
 #define MSG_DISPLAY 0x15u      /* v2 屏幕显示（Pi→F407：task_code + picked + placed，F407 拼淘晶驰指令发 UART4） */
 #define MSG_AXES_TARGET 0x16u  /* 仅虚拟端点启用。独立于 SESSION_CMD */
 #define MSG_AXES_STATE  0x17u
+#define MSG_WHEEL_FAULT 0x18u  /* 仅上报，底盘首次 CAN 异常 */
 /* 一帧的语义表示：type=类型, len=payload 长度, seq=序号, data=payload */
 typedef struct {
     uint8_t type, len;

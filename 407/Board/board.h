@@ -24,6 +24,11 @@
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
 #endif
+/* IMU 诊断探针：在正式主循环（BOARD_USB_TEST=0）里启用 I2C 失败现场捕获与
+ * match_imu_trace_report() 文本上报。默认 0，不改变任何现有构建的行为。 */
+#ifndef BOARD_IMU_TRACE
+#define BOARD_IMU_TRACE 0
+#endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
@@ -197,6 +202,21 @@ void board_servo_set_counts(int channel, unsigned counts);
 /* ---- IMU（硬件 I2C1）---- */
 /* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
 MPU6050Bus board_imu_bus(void);
+#if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
+typedef struct {
+    uint16_t wait_flag, sr1, sr2;
+    uint8_t lines; /* bit 0 = SCL, bit 1 = SDA, sampled before abort */
+    uint8_t address_byte, rx_left; /* Last address sent this transaction; unread data bytes. */
+} BoardImuFault;
+const BoardImuFault *board_imu_last_fault(void);
+uint8_t board_imu_line_levels(void);
+uint32_t board_imu_berr_cleared(void);
+uint32_t board_imu_read_retries(void);
+uint32_t board_imu_arlo_retries(void);
+uint32_t board_imu_arlo_recovered(void);
+uint32_t board_imu_clear_attempts(void);
+uint32_t board_imu_clear_ok(void);
+#endif
 
 #if BOARD_BT_ENABLE
 /* ---- 蓝牙（HC-05 V3，USART2 + PC0=EN）---- */
@@ -233,6 +253,7 @@ int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊
 /* ---- 电机 CAN1（PB8=RX / PB9=TX，AF9，500kbps 扩展帧）---- */
 /* 返回 PD42 电机使用的 CAN 总线接口（send/poll/abort 回调，由 CAN1 实现）。 */
 PD42Bus board_can_bus(void);
+uint32_t board_can_esr(void);
 /* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
