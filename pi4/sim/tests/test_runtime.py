@@ -12,7 +12,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -322,6 +322,98 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             G.pod_option([0, float("nan")])
 
+    def test_dual_grab_intervals_and_skew(self):
+        timing = devices.GrabTiming()
+        empty = timing.report()["grab_timing"]
+        self.assertEqual(empty["pairs"], 0)
+        self.assertEqual(empty["top"], dict(fps=None, interval=None))
+        self.assertEqual(empty["rear"], empty["top"])
+        self.assertEqual(empty["rear_minus_top"], dict(p95_ms=None, max_ms=None))
+        timing.add(1., "near", [1., 1.001])
+        first = timing.report()["grab_timing"]
+        self.assertIsNone(first["top"]["fps"])
+        self.assertIsNone(first["rear"]["interval"])
+        self.assertEqual(first["rear_minus_top"]["max_ms"], 1.)
+        timing.add(1.035, "qr", [1.030, 1.035])
+        timing.add(1.100, "", [1.100, 1.104])
+        report = timing.report()["grab_timing"]
+        self.assertEqual(report["pairs"], 3)
+        self.assertEqual(report["top"], dict(fps=20., interval=dict(p95_ms=68., max_ms=70.)))
+        self.assertEqual(report["rear"], dict(fps=19.417, interval=dict(p95_ms=67.25, max_ms=69.)))
+        self.assertEqual(report["rear_minus_top"], dict(p95_ms=4.9, max_ms=5.))
+
+    def test_numpy_grab_times_exclude_booleans(self):
+        timing = devices.GrabTiming()
+        timing.add(np.float32(1.), "", [np.int64(1), np.float32(1.125)])
+        self.assertEqual(timing.report()["grab_timing"]["rear_minus_top"]["max_ms"], 125.)
+        for bad in (True, np.bool_(True), np.nan, np.inf):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                devices.GrabTiming().add(bad, "", [bad, 2.])
+
+    def test_camera_alias_not_saved_and_list_api_preserved(self):
+        alias = "/dev/v4l/by-id/usb-Example_PRIVATE123-video-index0"
+        specs = [(alias, {}), (1, {})]
+        caps = [Mock(), Mock()]
+        identities = {}
+        with ExitStack() as stack, patch.object(devices.camera, "load_cameras", return_value={}), \
+                patch.object(devices.camera, "resolve", side_effect=specs*2), \
+                patch.object(devices.camera, "open_cap", side_effect=caps*2), \
+                patch.object(devices.camera, "describe", return_value="MJPG"):
+            self.assertEqual(devices.open_cameras(None, stack), caps)
+            self.assertEqual(devices.open_cameras(None, stack, identities=identities), caps)
+        self.assertNotIn("PRIVATE123", json.dumps(identities))
+        self.assertIsNone(identities["top"]["node"])
+        self.assertEqual(identities["rear"]["node"], "/dev/video1")
+
+    def test_replay_rejects_bad_grab_times(self):
+        for i, times in enumerate((None, [2.], [True, 2.], [float("nan"), 2.],
+                                   [2., float("inf")], [2.1, 2.], [1.1, 2.], [1., 1.2], [2., 3.])):
+            with self.subTest(times=times):
+                self.args.source = self.path/str(i)
+                with closing(Recorder(self.args.source, {"backend": "bench"})) as log:
+                    log.pair(1., "", "raw", b"a", b"b", grab_times=[1., 1.2])
+                    log.pair(2., "qr", "raw", b"a", b"b", grab_times=times)
+                    log.complete = True
+                with self.assertRaisesRegex(ValueError, "grab_times"):
+                    self.replay()
+
+    def test_bench_idle_and_qr_replay_same_host_timing(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        caps = [Mock(), Mock()]
+        for cap in caps:
+            cap.get.side_effect = {cv2.CAP_PROP_FRAME_WIDTH: 1280, cv2.CAP_PROP_FRAME_HEIGHT: 720,
+                                   cv2.CAP_PROP_FPS: 30,
+                                   cv2.CAP_PROP_FOURCC: cv2.VideoWriter_fourcc(*"MJPG")}.get
+            cap.retrieve.return_value = True, frame
+        for observe in ("idle", "qr"):
+            folder = self.path/observe
+            args = SimpleNamespace(source=None, record_dir=folder, camera_config="test.yaml",
+                                   serial=None, pair_us=0, pod_yaw_mm=None, top_focal=TOP_FOCAL,
+                                   viewer_port=0, observe=observe, station="raw", seconds=1)
+            with self.subTest(observe=observe), ExitStack() as stack:
+                monitor = devices.Monitor(args, stack)
+                with patch.object(devices.camera, "load_cameras", return_value={}), \
+                        patch.object(devices.camera, "resolve", side_effect=[(0, {}), (1, {})]), \
+                        patch.object(devices.camera, "open_cap", side_effect=caps), \
+                        patch.object(devices, "time") as clock, \
+                        patch.object(monitor.vision, "process", wraps=monitor.vision.process) as detect:
+                    clock.monotonic.side_effect = [0., 0., .001, .004123, .02, .032, .033, 1., 1.]
+                    report = devices.bench(args, monitor, stack)
+                    self.assertEqual(detect.call_count, 0 if observe == "idle" else 2)
+            self.assertEqual(report["max_grab_gap_ms"], 3.123)
+            self.assertEqual(report["max_grab_gap_ms"], report["grab_timing"]["rear_minus_top"]["max_ms"])
+            meta = json.loads((folder/"session.json").read_text(encoding="utf8"))
+            self.assertEqual(meta["observe"], observe)
+            self.assertEqual(meta["cameras"]["top"]["node"], "/dev/video0")
+            self.assertNotIn("device", meta["cameras"]["top"])
+            self.assertEqual(meta["cameras"]["rear"]["format"], "1280x720 MJPG @30fps")
+            self.args.source = folder
+            replay = self.replay()
+            self.assertTrue(replay["complete"])
+            self.assertEqual(replay["frames"], {observe: 2})
+            self.assertEqual(replay["vision_checked"], 0 if observe == "idle" else 2)
+            self.assertEqual(report["grab_timing"], replay["grab_timing"])
+
     def test_passive_capture_skew_wrap_and_no_downlink(self):
         s = Firmware407()
         s.imu_offset_us = -700
@@ -336,6 +428,8 @@ class RuntimeTests(unittest.TestCase):
             log.complete = True
         self.assertEqual((self.path/"wire.bin").read_bytes(), raw)
         report = self.replay()
+        self.assertEqual(report["grab_timing"]["pairs"], 0)
+        self.assertIsNone(report["grab_timing"]["rear_minus_top"]["max_ms"])
         self.assertEqual(report["arrival"]["bytes"], len(raw))
         self.assertEqual(report["odom"]["pairs"], 3)
         self.assertEqual(report["odom"]["max_skew_us"], 700)
