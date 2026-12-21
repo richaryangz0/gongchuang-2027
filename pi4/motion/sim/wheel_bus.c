@@ -63,16 +63,18 @@ static void respond(WheelBus *bus, Safety *safety) {
         uint32_t bytes = ((uint32_t)p[5]<<24) | ((uint32_t)p[6]<<16) | (p[7]<<8) | p[8];
         float rpm;
         memcpy(&rpm, &bytes, sizeof rpm);
-        if (!(rpm >= 0.1f && rpm <= 75.0f))
+        const float max_rpm = CHASSIS_MAX_STEPS_S * 60.0f / WHEEL_GROUP_STEPS_PER_REV;
+        if (!(rpm >= 0.1f && rpm <= max_rpm))
             return;
-        bus->applied[index] = (int16_t)lroundf(rpm * (p[3] ? -3200.f : 3200.f) / 60.f);
+        const float steps = rpm * WHEEL_GROUP_STEPS_PER_REV / 60.0f;
+        bus->applied[index] = (int16_t)lroundf(p[3] ? -steps : steps);
         ++bus->speed_writes;
         if (bus->drop_speed_ack == p[1])
             return; /* 驱动器可能已执行，但应答丢失。 */
     } else if (p[2] == 0xfc && n == 5) {
         bus->applied[index] = 0;
     } else if (p[2] == 0x29 && n == 5) {
-        int16_t rpm = (int16_t)lroundf(bus->applied[index]*60.f/3200.f);
+        int16_t rpm = (int16_t)lroundf(bus->applied[index]*60.f/WHEEL_GROUP_STEPS_PER_REV);
         if (bus->group.latched && bus->moving_at_verify == p[1]) {
             bus->moving_at_verify = 0; /* 模拟首次复查仍有余转，随后的读数恢复正常。 */
             /* 2 RPM 才超过 WHEEL_STOP_RPM_TOL（1）：1 RPM 属驱动器整数回包分辨率，

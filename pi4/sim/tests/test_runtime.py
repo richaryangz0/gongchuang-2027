@@ -132,6 +132,17 @@ class NativeTests(contract.SimTests):
     """两套端点复用所有可观察的协议断言。C 解析器和真实计数器另测。"""
     endpoint = Firmware407
 
+    def test_virtual_wheel_bus_applies_full_signed_envelope(self):
+        self.sim.enable_wheel_bus()
+        self.arm()
+        # 走完整的 F1 分片、应答和驱动器模型，不能只查 SESSION_CMD 是否入队。
+        wheels = [4001, -4001, 6400, -6400]
+        self.drive(wheels)
+        self.assertEqual(self.sim.faults, 0)
+        self.assertEqual(self.sim.reject_count, 0)
+        self.assertGreaterEqual(self.sim.speed_writes, 4)
+        self.assertEqual(self.sim.wheel_steps, wheels)
+
     def test_motor_requests_actually_drive_plant(self):
         s = self.sim
         self.arm()
