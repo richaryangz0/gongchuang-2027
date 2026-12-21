@@ -17,7 +17,7 @@ from course import center, route_data
 from handling import Handling, LOOK_QR, OPEN, RAW, TRANSFER, TRAY_INDEX, above, inverse, raw_target
 from match_world import World, footprint_gap, grip_xyz, pocket_xyz, vehicle_point
 from sim_main import make_sim, map_center
-from workcell import WorkcellVision, StopEdge, Observation
+from workcell import WorkcellVision, StopEdge, Observation, WorkcellFeedback
 from finger_contact import FingerGuard
 
 
@@ -366,6 +366,49 @@ class MatchTests(unittest.TestCase):
                 self.assertIsNone(sample(again, 2., stable=True))
                 sample(again+.1, 10.)
                 self.assertAlmostEqual(sample(again+.2, 10., stable=True), again)
+
+    def test_same_color_after_occlusion_stays_high_until_fresh_stop(self):
+        arm = Handling(self.axes)
+        list(arm.prepare("raw"))
+        arm.pick_window(.2, .2, 0.)
+        edge = 7. + arm.config.turn_s
+        arm.start(arm.pick(4), edge-.5)
+        self.axes.tick(5.)
+        arm.tick(edge-.1)
+        self.assertEqual(arm.step.watch, "block:4")
+        feedback = WorkcellFeedback(self.vision, None, None)
+
+        def observe(offset, x, stable=False):
+            center = None if x is None else (x, 0.)
+            frame = Observation(edge+offset, "block:4", [], center if stable else None,
+                                color=4 if center else 0, center_mm=center)
+            return feedback.deliver(frame, "raw")
+
+        observe(0., 8.)
+        observe(.1, 0.)
+        visible = observe(.2, 0., True)
+        # 对照：旧窗口尚有充足余量，若沿用原起点就会放行。
+        self.assertIsNotNone(arm.pick_window(edge+.2, *visible[2:]))
+        self.assertAlmostEqual(arm.dwell_s, 7. - arm.config.drift_s)
+        observe(.25, None)
+        arm.tick(edge+.3, observe(.3, 0., True))
+        self.assertEqual(arm.step.watch, "block:4")
+        self.assertIsNone(arm.stop_end)
+        self.assertEqual(self.axes.axes["lift_mm"].target, 145.)
+        self.assertFalse(arm.slots)
+
+    def test_shorter_observed_cycle_shrinks_same_batch_window(self):
+        arm = Handling(self.axes)
+        list(arm.prepare("raw"))
+        arm.pick_window(.2, .2, 0.)
+        edge = 7. + arm.config.turn_s
+        self.assertIsNotNone(arm.pick_window(edge+1.5, edge+1.5, edge))
+        # 只有观察到缩短后的下一次停稳，才能测出前一个周期已经变短。
+        fresh = edge + arm.config.stop_s + arm.config.turn_s
+        self.assertIsNone(arm.pick_window(fresh+1.5, fresh+1.5, fresh))
+        self.assertEqual(arm.dwell_s, arm.config.stop_s)
+        self.assertEqual(arm.last_stop, fresh)
+        self.assertEqual(arm.batch, 1)
 
     def test_field_dwell_independent_of_arm(self):
         for bad in (0., -1., math.inf, math.nan):
