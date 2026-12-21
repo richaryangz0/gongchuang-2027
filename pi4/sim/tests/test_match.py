@@ -134,6 +134,62 @@ class MatchTests(unittest.TestCase):
             self.assertEqual(status.count("verify_ready 2.100"), int(not lost))
             self.assertEqual(status[-1], "pick_done 2.100 0 1")
             self.assertEqual(pi.arm.failure, "夹持前丢失" if lost else "抬升判空")
+            if not lost:
+                # 验空后停在实际抓取点，远点不能作为近点上报。重试重新观察同一位置。
+                self.assertEqual(WorkcellFeedback.mode(pi.arm, "raw"), "")
+                for axis, value in above(raw_target(1)).items():
+                    self.assertAlmostEqual(self.axes.axes[axis].position, value)
+                self.assertEqual(self.axes.axes["jaw_deg"].position, OPEN)
+                pi.on_cmd("pick_at 22.000 4 0 -1", 22.)
+                self.assertEqual(pi.arm.position, 1)
+                self.assertEqual(pi.arm.step.watch, "block:4")
+                self.assertFalse(pi.arm.step.targets)
+                pi.tick(22.1, (0., 0., 22.1, None))
+                self.assertEqual(pi.arm.step.watch, "block:4")
+                self.assertFalse(pi.arm.slots)
+
+    def test_entering_at_probe_deadline_holds_high_for_a_fresh_stop(self):
+        arm = Handling(self.axes)
+        arm.station = "raw"
+        arm.start(arm.pick(4, 0, 1), 0.)
+        self.axes.tick(4.)
+        arm.tick(.1)
+        arm.tick(1.)  # 第一处未找到，换位
+        self.axes.tick(4.)
+        arm.tick(2.)
+        self.assertEqual(arm.position, 1)
+        for t, dist in ((2.75, 20.), (2.83, 14.), (2.9, 8.)):
+            arm.observe_target(t, 4, (dist, 0.))
+            arm.tick(t)
+        self.assertEqual(arm.step.watch, "block:4")
+        self.assertEqual(arm.position, 1)
+        self.assertEqual(self.axes.axes["lift_mm"].target, 145.)
+        arm.tick(3.1, (1., 1., 3.1, 2.9))
+        self.assertEqual(arm.step.name, "视觉对准")
+        self.assertEqual(arm.position, 1)
+
+    def test_absent_or_outgoing_target_cannot_extend_search(self):
+        for color, pairs in ((4, [(1., 4.), (1.05, 10.)]), (3, [(1., 12.), (1.05, 4.)]),
+                             (4, [(1., 12.), (1., 4.)])):
+            arm = Handling(self.axes)
+            arm.station = "raw"
+            arm.start(arm.pick(4, 0, 1), 0.)
+            self.axes.tick(4.)
+            arm.tick(.25)
+            for t, dist in pairs:
+                arm.observe_target(t, color, (dist, 0.))
+            arm.tick(1.11)
+            self.assertEqual(arm.position, 1)
+            self.assertEqual(arm.step.name, "接近抓取点")
+
+    def test_new_batch_forgets_previous_long_stop(self):
+        arm = Handling(self.axes)
+        arm.pick_window(.1, .1, 0.)
+        arm.pick_window(9.8, 9.8, 9.7)
+        self.assertGreater(arm.dwell_s, 6.)
+        arm.start(arm.prepare("raw"), 40.)
+        self.assertEqual(arm.dwell_s, arm.config.stop_s)
+        self.assertIsNone(arm.pick_window(42., 42., 40.))
 
     def test_no_qr_does_not_advance(self):
         arm = Handling(self.axes)
@@ -187,6 +243,17 @@ class MatchTests(unittest.TestCase):
         self.pose(3., jaw_deg=OPEN, **inverse(*RAW))
         with self.assertRaisesRegex(RuntimeError, "夹指与物料 1-1 干涉"):
             self.pose(4.3, jaw_deg=0.)
+
+    def test_turn_during_baseline_aborts_without_closing(self):
+        for sign in (-1, 1):
+            self.world.direction = sign
+            vision = WorkcellVision(self.top, self.rear, TOP_FOCAL)
+            self.pose(4., jaw_deg=OPEN, **inverse(*RAW))
+            self.assertIsNone(vision.read("baseline:1", "raw", 4.).measure)
+            # 盘以约 78.5 mm/s 起转，50 ms 后同色物块仍在画面内。
+            self.top.snap["blocks"] = self.world.blocks(4.05)
+            self.assertIs(vision.read("baseline:1", "raw", 4.05).measure, False)
+            self.assertIsNone(vision.grip.baseline)
 
     def test_sweep_between_clear_endpoints_and_overhead_clearance(self):
         for sign in (-1, 1):
