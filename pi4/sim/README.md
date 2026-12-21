@@ -25,6 +25,8 @@ python3 pi4/sim/chassis_replay.py "$TRACE" --loss .01 0 .01 0 --csv .local/left-
 
 12 项底盘测试通过。速度应答丢失会在运行中锁存故障。停车时丢一次失能应答、首次复查注入 1 RPM 都会产生 `reached=true, stopped=false, faults=4`，没有重新使能。后者是测速回包注入，不代表已测得实际余转。#80 仍需实机逐笔定位。
 
+2026-12-21 在 WSL 用 `python3 pi4/sim/tests/test_runtime.py NativeTests.test_virtual_wheel_bus_applies_full_signed_envelope` 验证虚拟 PD42。给四轮同时发送 4001、−4001、6400、−6400 步/s。旧模型将超过 75 RPM 的合法 F1 报文丢弃，复现 `faults=4`。改为按 `CHASSIS_MAX_STEPS_S` 和 `WHEEL_GROUP_STEPS_PER_REV` 换算后，四轮执行值均与给定相同，拒绝计数和故障均为零。当前模型上限为 120 RPM。只验证虚拟总线，不代表实车速度验收。
+
 ## 2026-12-16 四轮、估时和空抓复测
 
 默认 native 整场由真实 Pi 侧程序通过 PTY 发送 v2 帧，在主机执行与 [Chassis 目标](../../docs/底盘联调.md) 共用的 C 轮组调度器、厂商帧构造和事务状态机。四台虚拟 PD42 逐台接收 CAN 分片，核对地址、校验、模式和使能，再解析 F1 更新车轮并回包。模拟总线以 100 µs 子步推进，末片后 1.8 ms 应答仅参考静态读数，驱动器仍理想跟随。未模拟线束、电机力矩、滑行和实车写事务时延。独立 Python 后端及部分单测保留简化模型。
