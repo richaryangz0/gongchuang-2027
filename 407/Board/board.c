@@ -864,7 +864,15 @@ static void i2c1_configure(void) {
     I2C_InitTypeDef i;
     I2C_StructInit(&i);
     i.I2C_Mode = I2C_Mode_I2C;
-    i.I2C_ClockSpeed = 100000;
+    /* 2026-12-31 信号完整性实验：装车后 IMU 出现随机 SDA 被拉低 + BERR
+     * （抓包 dt 17～28 s 不规律、canrx=0、失败点漂移在 ADDR/读中途/写指针），
+     * 台架上 25 分钟才 1 次。先降速验证是否为边沿/上拉不足：50 kHz 下
+     * 14 字节连读约 2.7 ms，仍小于 5 ms 采样周期。默认回到 100 kHz 前
+     * 需确认失败率已由硬件上拉或走线解决。 */
+#ifndef BOARD_IMU_I2C_KHZ
+#define BOARD_IMU_I2C_KHZ 50
+#endif
+    i.I2C_ClockSpeed = (uint32_t)BOARD_IMU_I2C_KHZ * 1000u;
     i.I2C_DutyCycle = I2C_DutyCycle_2;
     i.I2C_OwnAddress1 = 0;
     i.I2C_Ack = I2C_Ack_Enable;

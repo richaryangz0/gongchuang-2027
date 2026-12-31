@@ -53,7 +53,9 @@ static void diag_line(void) {
 }
 
 /* 把 u32/i32 转成十进制字符串写入缓冲区（返回写后的指针）。
- * 供各测试 main 拼 CDC 文本上报行用；不依赖 printf/浮点，裸机安全。 */
+ * 供编码器/IMU 诊断段拼 CDC 文本行用；不依赖 printf/浮点，裸机安全。
+ * 只在用到的构建里定义，避免其他诊断档出现“声明未引用”警告。 */
+#if BOARD_USB_TEST == 4 || BOARD_USB_TEST == 5
 static char *put_u32(char *p, uint32_t v) {
     char t[10];
     int n = 0;
@@ -75,6 +77,7 @@ static char *put_i32(char *p, int32_t v) {
     }
     return put_u32(p, u);
 }
+#endif
 
 #if BOARD_USB_TEST == 1
 int main(void) {
@@ -107,22 +110,34 @@ int main(void) {
  * safety/ARM 门控，不经此测试通路。
  * ------------------------------------------------------------------------- */
 #include "servo.h"
+#include <stdio.h>
 
 extern int vcp_rx_byte(uint8_t *b);
 extern void vcp_tx_str(const char *s);
 
-/* 行解析：'s'+数字 → 角度；'x' → 脱力；其余 err。 */
+/* 行解析：s<角度>=0 路（兼容旧脚本）；s<路>:<角度> 指定 0..2 路；
+ * x 三路全脱力、x<路> 单路脱力；其余 err。 */
 static void servo_cmd_line(char *line, unsigned len) {
+    char msg[32];
     long angle = 0;
-    unsigned i, pwm;
+    unsigned i, pwm, ch = 0;
     int neg = 0;
-    char b[11];
-    int n = 10;
     if (len < 1u)
         return;
-    if (line[0] == 'x' && len == 1u) {
-        board_servo_set_counts(0, servo_pwm_off());
-        vcp_tx_str("ok off\r\n");
+    if (line[0] == 'x') {
+        if (len == 1u) {
+            for (i = 0; i < 3u; i++)
+                board_servo_set_counts((int)i, servo_pwm_off());
+            vcp_tx_str("ok off all\r\n");
+            return;
+        }
+        if (len == 2u && line[1] >= '0' && line[1] <= '2') {
+            board_servo_set_counts((int)(line[1] - '0'), servo_pwm_off());
+            snprintf(msg, sizeof(msg), "ok off ch=%c\r\n", line[1]);
+            vcp_tx_str(msg);
+            return;
+        }
+        vcp_tx_str("err cmd\r\n");
         return;
     }
     if (line[0] != 's' || len < 2u) {
@@ -130,7 +145,12 @@ static void servo_cmd_line(char *line, unsigned len) {
         return;
     }
     i = 1;
-    if (line[i] == '-') {
+    /* 三路选择：仅当形如 s<0..2>: 时才解析，避免与旧 s<角度> 冲突 */
+    if (i + 1u < len && line[i] >= '0' && line[i] <= '2' && line[i + 1u] == ':') {
+        ch = (unsigned)(line[i] - '0');
+        i += 2u;
+    }
+    if (i < len && line[i] == '-') {
         neg = 1;
         i++;
     }
@@ -150,15 +170,9 @@ static void servo_cmd_line(char *line, unsigned len) {
     if (neg)
         angle = -angle;
     pwm = servo_pwm_from_angle((int)angle);
-    board_servo_set_counts(0, pwm);
-    b[10] = 0;
-    if (!pwm)
-        b[--n] = '0';
-    while (pwm && n)
-        b[--n] = (char)('0' + (pwm % 10u)), pwm /= 10u;
-    vcp_tx_str("ok pwm=");
-    vcp_tx_str(&b[n]);
-    vcp_tx_str("\r\n");
+    board_servo_set_counts((int)ch, pwm);
+    snprintf(msg, sizeof(msg), "ok ch=%u pwm=%u\r\n", ch, pwm);
+    vcp_tx_str(msg);
 }
 
 int main(void) {
@@ -169,7 +183,7 @@ int main(void) {
     board_init();
     board_servo_init(); /* 比较值 0：无脉冲，舵机脱力 */
     board_usb_init();
-    diag_str("\r\nservo-test: s<deg> / x\r\n");
+    diag_str("\r\nservo-test: s<deg>=ch0 / s<ch>:<deg> ch0..2 / x[ch]\r\n");
     for (;;) {
         board_watchdog_feed();
         while (vcp_rx_byte(&byte)) {
