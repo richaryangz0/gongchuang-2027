@@ -1087,6 +1087,286 @@ int main(void) {
 #endif
     }
 }
+#elif BOARD_USB_TEST == 9
+/* ---------------------------------------------------------------------------
+ * 综合台架（BenchAll）：舵机 + CAN 六电机 + IMU 同一固件，现场不必来回烧录。
+ * 上电安全态：舵机三路比较值 0（无脉冲、脱力），电机不使能，CAN 不发任何帧。
+ * 命令（每条以 \r 或 \n 结束）：
+ *   s<路>:<角度>   舵机 0..2 路 → 0..270°（例 s1:135）；s<角度> 等同 0 路
+ *   x / x<路>      三路全脱力 / 单路脱力
+ *   q <地址>       查询该电机状态（读转速，地址 1..6）
+ *   e <地址> <0|1> 电机失能 / 使能
+ *   v <地址> <rpm> 设转速（±120 RPM 内；地址 1-4 扩展帧、5-6 标准帧）
+ *   z              急停：当前事务取消，依次给 1..6 发零速并失能，舵机全脱力
+ *   ?              打印命令表
+ * IMU 每 200 ms 自动上报一行；状态每秒一行。电机结果按完成顺序打印。
+ * ------------------------------------------------------------------------- */
+#include "usbd_cdc_vcp.h"
+#include "servo.h"
+#include "imu660ra.h"
+#include <stdio.h>
+
+static PD42Bus bench_can;
+static PD42Transaction bench_tx;
+static int bench_can_ready;
+static char bench_tag;
+static uint8_t bench_addr;
+static uint32_t bench_ok, bench_fault;
+static uint8_t stop_addr, stop_stage; /* stop_addr=0 表示急停序列未激活 */
+
+static const char *bench_uint(const char *p, unsigned *v) {
+    unsigned n = 0;
+    while (*p == ' ')
+        p++;
+    if (*p < '0' || *p > '9')
+        return 0;
+    while (*p >= '0' && *p <= '9') {
+        n = n * 10u + (unsigned)(*p - '0');
+        p++;
+    }
+    *v = n;
+    return p;
+}
+static const char *bench_int(const char *p, int *v) {
+    unsigned n;
+    int neg = 0;
+    while (*p == ' ')
+        p++;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    }
+    p = bench_uint(p, &n);
+    if (!p)
+        return 0;
+    *v = neg ? -(int)n : (int)n;
+    return p;
+}
+/* 地址 1-4 走 PD42 扩展帧，5-6 走 PDxx 标准帧（与 CAN6Speed 同口径）。 */
+static void bench_motor_start(PD42Request *r, uint8_t addr, char tag, uint32_t now) {
+    bench_tag = tag;
+    bench_addr = addr;
+    if (!bench_can_ready) {
+        vcp_tx_str("MOTOR CAN_INIT_ERROR\r\n");
+        return;
+    }
+    if (bench_tx.state != PD42_IDLE) {
+        vcp_tx_str("MOTOR BUSY\r\n");
+        return;
+    }
+    if (addr <= 4u)
+        pd42_begin(&bench_tx, 0x1000u | addr, 1u, r, now);
+    else
+        pdxx_begin_standard(&bench_tx, addr, 1u, r, now);
+}
+static void bench_motor_tick(uint32_t now) {
+    char line[56];
+    unsigned i;
+    int rpm = 0;
+    pd42_tick(&bench_tx, now);
+    for (i = 0; i < 8u; ++i) {
+        uint32_t id;
+        uint8_t data[8], len;
+        int extended, remote;
+        if (board_can_read(&id, &extended, &remote, data, &len) <= 0)
+            break;
+        pd42_receive(&bench_tx, id, extended, remote, data, len, now);
+    }
+    if (bench_tx.state != PD42_OK && bench_tx.state != PD42_ERROR)
+        return;
+    if (bench_tx.state == PD42_OK) {
+        ++bench_ok;
+        if (bench_tx.request.bytes[2] == 0x29u)
+            rpm = pd42_reply_rpm(bench_tx.reply);
+    } else {
+        ++bench_fault;
+    }
+    snprintf(line, sizeof(line), "MOTOR %c addr=%u %s rpm=%d\r\n", bench_tag,
+             (unsigned)bench_addr, bench_tx.state == PD42_OK ? "OK" : "FAULT", rpm);
+    vcp_tx_str(line);
+    pd42_transaction_init(&bench_tx, bench_can, now);
+}
+/* 急停序列：每台先零速再失能，共 12 笔短事务，空闲后自动推进。 */
+static void bench_stop_step(uint32_t now) {
+    PD42Request r;
+    if (!stop_addr || bench_tx.state != PD42_IDLE)
+        return;
+    if (stop_stage == 0u) {
+        if (pd42_speed(&r, stop_addr, 0.0f, 100))
+            bench_motor_start(&r, stop_addr, 'Z', now);
+        stop_stage = 1u;
+        return;
+    }
+    if (pd42_enable(&r, stop_addr, 0))
+        bench_motor_start(&r, stop_addr, 'Z', now);
+    stop_stage = 0u;
+    if (++stop_addr > 6u)
+        stop_addr = 0u;
+}
+static void bench_help(void) {
+    vcp_tx_str("bench: s<ch>:<deg> s<deg> x[ch]\r\n"
+               "       q <addr> e <addr> <0|1> v <addr> <rpm> z ?\r\n"
+               "       addr 1-4 ext, 5-6 std; rpm -120..120\r\n");
+}
+static int32_t bench_temp_x10(const Imu660Ra *m) {
+    if (m->whoami == 0x42) /* ICM-42605：raw/132.48 + 25 */
+        return (int32_t)m->temperature * 1000 / 13248 + 250;
+    return (int32_t)m->temperature * 10 / 340 + 365; /* MPU 系：raw/340 + 36.53 */
+}
+static void bench_servo(const char *line) {
+    unsigned ch = 0, deg;
+    const char *p = line + 1;
+    if (*p >= '0' && *p <= '2' && p[1] == ':') {
+        ch = (unsigned)(*p - '0');
+        p += 2;
+    }
+    if (!bench_uint(p, &deg)) {
+        vcp_tx_str("SERVO err\r\n");
+        return;
+    }
+    board_servo_set_counts((int)ch, servo_pwm_from_angle((int)deg));
+    {
+        char msg[32];
+        snprintf(msg, sizeof(msg), "SERVO ch=%u deg=%u\r\n", ch, deg);
+        vcp_tx_str(msg);
+    }
+}
+static void bench_command(char *line, unsigned len, uint32_t now) {
+    char msg[48];
+    PD42Request r;
+    unsigned addr, on;
+    int rpm;
+    const char *p;
+    if (!len)
+        return;
+    if (line[0] == '?') {
+        bench_help();
+        return;
+    }
+    if (line[0] == 'z') {
+        stop_addr = 1u;
+        stop_stage = 0u;
+        board_servo_set_counts(0, servo_pwm_off());
+        board_servo_set_counts(1, servo_pwm_off());
+        board_servo_set_counts(2, servo_pwm_off());
+        if (bench_tx.state == PD42_TX || bench_tx.state == PD42_ACK)
+            pd42_cancel(&bench_tx, now);
+        vcp_tx_str("STOP: servo off, motors zero+disable queued\r\n");
+        return;
+    }
+    if (line[0] == 'x') {
+        if (len == 1u) {
+            board_servo_set_counts(0, servo_pwm_off());
+            board_servo_set_counts(1, servo_pwm_off());
+            board_servo_set_counts(2, servo_pwm_off());
+            vcp_tx_str("SERVO off all\r\n");
+        } else if (len == 2u && line[1] >= '0' && line[1] <= '2') {
+            board_servo_set_counts((int)(line[1] - '0'), servo_pwm_off());
+            snprintf(msg, sizeof(msg), "SERVO off ch=%c\r\n", line[1]);
+            vcp_tx_str(msg);
+        }
+        return;
+    }
+    if (line[0] == 's') {
+        bench_servo(line);
+        return;
+    }
+    if (line[0] == 'q' || line[0] == 'e' || line[0] == 'v') {
+        p = bench_uint(line + 1, &addr);
+        if (!p || addr < 1u || addr > 6u) {
+            vcp_tx_str("MOTOR addr 1..6\r\n");
+            return;
+        }
+        if (line[0] == 'q') {
+            if (pdxx_read_match(&r, (uint8_t)addr, 0x29u))
+                bench_motor_start(&r, (uint8_t)addr, 'Q', now);
+            return;
+        }
+        if (line[0] == 'e') {
+            p = bench_uint(p, &on);
+            if (!p || on > 1u) {
+                vcp_tx_str("MOTOR e <addr> <0|1>\r\n");
+                return;
+            }
+            if (pd42_enable(&r, (uint8_t)addr, (int)on))
+                bench_motor_start(&r, (uint8_t)addr, 'E', now);
+            return;
+        }
+        p = bench_int(p, &rpm);
+        if (!p) {
+            vcp_tx_str("MOTOR v <addr> <rpm>\r\n");
+            return;
+        }
+        if (rpm > 120 || rpm < -120) {
+            vcp_tx_str("MOTOR rpm -120..120\r\n");
+            return;
+        }
+        if (pd42_speed(&r, (uint8_t)addr, (float)rpm, 100))
+            bench_motor_start(&r, (uint8_t)addr, 'V', now);
+        return;
+    }
+    vcp_tx_str("? for commands\r\n");
+}
+
+int main(void) {
+    Imu660Ra imu;
+    char line[24];
+    char msg[112];
+    unsigned size = 0;
+    uint8_t byte;
+    uint32_t last_imu_rpt = 0, last_status = 0, imu_samples = 0;
+    board_init();
+    board_servo_init(); /* 比较值 0：三路无脉冲、舵机脱力 */
+    board_usb_init();
+    bench_can = board_can_bus();
+    bench_can_ready = board_can_init();
+    pd42_transaction_init(&bench_tx, bench_can, board_micros());
+    imu660ra_init(&imu, board_imu_bus(), board_micros());
+    diag_line();
+    bench_help();
+    for (;;) {
+        const uint32_t now = board_micros();
+        board_watchdog_feed();
+        if (imu660ra_tick(&imu, now))
+            ++imu_samples;
+        if (imu.valid && (uint32_t)(now - last_imu_rpt) >= 200000u) {
+            last_imu_rpt = now;
+            snprintf(msg, sizeof(msg),
+                     "imu g=%ld,%ld,%ld a=%d,%d,%d t=%ld seq=%u\r\n",
+                     (long)((int32_t)imu.gyro[0] * 200 / 131),
+                     (long)((int32_t)imu.gyro[1] * 200 / 131),
+                     (long)((int32_t)imu.gyro[2] * 200 / 131),
+                     (int)((int32_t)imu.accel[0] * 125 / 1024),
+                     (int)((int32_t)imu.accel[1] * 125 / 1024),
+                     (int)((int32_t)imu.accel[2] * 125 / 1024),
+                     (long)bench_temp_x10(&imu), (unsigned)imu.seq);
+            vcp_tx_str(msg);
+        }
+        bench_motor_tick(now);
+        bench_stop_step(now);
+        if ((uint32_t)(now - last_status) >= 1000000u) {
+            last_status = now;
+            snprintf(msg, sizeof(msg),
+                     "bench boot=%lu who=%02X addr=%02X imu=%lu err=%lu can=%u ok=%lu fault=%lu esr=%08lX\r\n",
+                     (unsigned long)board_boot_id(), (unsigned)imu.whoami, (unsigned)imu.address,
+                     (unsigned long)imu_samples, (unsigned long)imu.errors,
+                     (unsigned)bench_can_ready, (unsigned long)bench_ok,
+                     (unsigned long)bench_fault, (unsigned long)board_can_esr());
+            vcp_tx_str(msg);
+        }
+        while (board_rx_byte(&byte)) {
+            if (byte == '\r' || byte == '\n') {
+                line[size < sizeof(line) ? size : sizeof(line) - 1u] = 0;
+                bench_command(line, size < sizeof(line) ? size : sizeof(line) - 1u, now);
+                size = 0;
+            } else if (size < sizeof(line) - 1u) {
+                line[size++] = (char)byte;
+            } else {
+                size = 0; /* 超长行丢弃 */
+            }
+        }
+    }
+}
 #elif BOARD_USB_TEST == 7
 #include "usbd_cdc_vcp.h"
 #include "wheel_bench.h"
