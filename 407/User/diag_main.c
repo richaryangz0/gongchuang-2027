@@ -366,7 +366,8 @@ int main(void) {
 }
 #elif BOARD_USB_TEST == 5
 /* ---------------------------------------------------------------------------
- * IMU 测试（MPU6050，硬件 I2C1：PB6=SCL / PB7=SDA，AD0 下拉 → 地址 0x68）：
+ * IMU 测试（逐飞 IMU660RA / ICM-42605，硬件 I2C1：PB6=SCL / PB7=SDA，
+ * I2C 地址由驱动探测：0x18/0x19/0x68/0x69）：
  * 纯输入测试，不跑安全核心/CAN/舵机/编码器。直接初始化 I2C1，不依赖
  * BOARD_IMU_ENABLE（那是正式固件里"是否采样并上传 IMU 帧"的开关）。
  *   CDC 每 200ms 上报一行（imu.valid 有效才发）：
@@ -380,16 +381,16 @@ int main(void) {
  *   2) 绕某轴转：对应 g 轴明显变化；
  *   3) 静止平放：a 的 z 轴 ≈ ±1000，x/y 接近 0；
  *   4) 温度接近室温。
- * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/340 + 36.53。
+ * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/132.48 + 25。
  * 每秒输出状态，失败时另记失败步骤、寄存器与总线现场。
  * ------------------------------------------------------------------------- */
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include <stdio.h>
 
 extern void vcp_tx_str(const char *s);
 
 /* Observe existing transactions; never issue an extra read of INT_STATUS. */
-static MPU6050Bus imu_hardware;
+static Imu660RaBus imu_hardware;
 static struct {
     char op;
     uint8_t reg, value;
@@ -409,13 +410,14 @@ static int observe_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value)
     imu_io.ok = imu_hardware.write(ctx, address, reg, value);
     return imu_io.ok;
 }
-static void imu_diag_status(const MPU6050 *m) {
-    char line[144];
+static void imu_diag_status(const Imu660Ra *m) {
+    char line[160];
     unsigned pins = board_imu_line_levels();
     snprintf(line, sizeof(line),
-             "imu-state boot=%lu state=%u valid=%u seq=%u errors=%lu scl=%u sda=%u\r\n",
+             "imu-state boot=%lu state=%u valid=%u seq=%u errors=%lu addr=%02X who=%02X scl=%u sda=%u\r\n",
              (unsigned long)board_boot_id(), (unsigned)m->state, (unsigned)m->valid,
-             (unsigned)m->seq, (unsigned long)m->errors, pins & 1u, (pins >> 1) & 1u);
+             (unsigned)m->seq, (unsigned long)m->errors, (unsigned)m->address,
+             (unsigned)m->whoami, pins & 1u, (pins >> 1) & 1u);
     vcp_tx_str(line);
 }
 static void imu_diag_failure(unsigned phase) {
@@ -438,10 +440,10 @@ static void imu_diag_failure(unsigned phase) {
 static int32_t gyro_cds(int16_t raw) { return (int32_t)raw * 200 / 131; }
 /* 加速度 mg = raw×125/1024（g = raw/8192，×1000 得 mg）。 */
 static int32_t accel_mg(int16_t raw) { return (int32_t)raw * 125 / 1024; }
-/* 温度 °C ×10 = raw×10/340 + 365（°C = raw/340 + 36.53）。 */
-static int32_t temp_x10(int16_t raw) { return (int32_t)raw * 10 / 340 + 365; }
+/* 温度 °C ×10 = raw×1000/13248 + 250（°C = raw/132.48 + 25，ICM-42605 换算）。 */
+static int32_t temp_x10(int16_t raw) { return (int32_t)raw * 1000 / 13248 + 250; }
 
-static char *imu_report(char *p, const MPU6050 *m) {
+static char *imu_report(char *p, const Imu660Ra *m) {
     int i;
     memcpy(p, "imu g=", 6u);
     p += 6;
@@ -467,8 +469,8 @@ static char *imu_report(char *p, const MPU6050 *m) {
 }
 
 int main(void) {
-    MPU6050 imu;
-    MPU6050Bus observed;
+    Imu660Ra imu;
+    Imu660RaBus observed;
     char line[80];
     char *p;
     uint32_t last_rpt = 0, last_status = 0;
@@ -478,14 +480,14 @@ int main(void) {
     observed.ctx = imu_hardware.ctx;
     observed.read = observe_read;
     observed.write = observe_write;
-    mpu6050_init(&imu, observed, 0x68, board_micros());
+    imu660ra_init(&imu, observed, board_micros());
     diag_line();
     vcp_tx_str("\r\nimu-test: report per 200ms\r\n");
     for (;;) {
         unsigned phase = imu.state;
         uint32_t errors = imu.errors;
         board_watchdog_feed();
-        mpu6050_tick(&imu, board_micros());
+        imu660ra_tick(&imu, board_micros());
         if (imu.errors != errors)
             imu_diag_failure(phase);
         if (imu.valid && (uint32_t)(board_micros() - last_rpt) >= 200000u) {

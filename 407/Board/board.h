@@ -8,7 +8,7 @@
  *
  * 分层关系（单向依赖，往下引用）：
  *   main.c ──调用──> 本层(初始化硬件) + Core 各头文件(跑逻辑)
- *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、MPU6050Bus 等）
+ *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、Imu660RaBus 等）
  *   Core 层源文件 ──只依赖自己，不碰寄存器，可在电脑上单独测试。
  *
  * 注意：本层是 F407 特有写法最集中的地方（AF 复用、SYSCFG、双 CAN、硬件 I2C、
@@ -19,7 +19,7 @@
 #define GC_BOARD_H
 #include "wire.h"
 #include "pd42.h"
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include "encoder.h"
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
@@ -31,7 +31,7 @@
 #endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
-#define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
+#define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4）；IMU660RA 地址由探测得出 */
 #endif
 
 /* ---- 独立里程计编码器（PD-1503-ENC ABZ，TIM 编码器接口模式四倍频）----
@@ -200,8 +200,8 @@ void board_servo_set_counts(int channel, unsigned counts);
 #endif
 
 /* ---- IMU（硬件 I2C1）---- */
-/* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
-MPU6050Bus board_imu_bus(void);
+/* 返回 IMU660RA 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
+Imu660RaBus board_imu_bus(void);
 #if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
 typedef struct {
     uint16_t wait_flag, sr1, sr2;

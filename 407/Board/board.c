@@ -533,7 +533,7 @@ void board_usb_init(void) {
 }
 #endif
 /* ---- 硬件 I2C1（PB6=SCL / PB7=SDA，AF4）----
- * MPU6050 地址 0x68（7 位，AD0 下拉）。标准模式 100kHz。
+ * IMU660RA（ICM-42605）地址由驱动探测（0x18/0x19/0x68/0x69）。标准模式 100kHz。
  * 初始化用 SPL 算 CCR/TRISE；传输用寄存器级实现并带 3ms 超时（与旧软件 I2C 一致）。 */
 #define I2C_TIMEOUT_US 3000u
 #define I2C1_TRANSFER_ERRORS (I2C_SR1_AF | I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_OVR)
@@ -758,10 +758,9 @@ static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t 
     if (!i2c1_addr((uint8_t)(address << 1), 0))
         return i2c1_read_error(0);
     if (!i2c1_send(reg)) {
-        /* A runtime read has only sent the register pointer at this point. */
-        if ((reg == 0x3au && n == 1u) || (reg == 0x3bu && n == 14u))
-            return i2c1_read_error(1);
-        return i2c1_abort();
+        /* 寄存器指针还没发出去，payload 未开始：读操作无副作用，单次重试安全。
+         * 芯片无关——读失败时从机没收到任何地址/指针，不会有清状态副作用。 */
+        return i2c1_read_error(1);
     }
     if (!i2c1_start())
         return i2c1_abort();
@@ -873,8 +872,8 @@ static void i2c1_configure(void) {
     I2C_Init(I2C1, &i);
     I2C_Cmd(I2C1, ENABLE);
 }
-MPU6050Bus board_imu_bus(void) {
-    MPU6050Bus b;
+Imu660RaBus board_imu_bus(void) {
+    Imu660RaBus b;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_I2C1, ENABLE);
     GPIO_PinAFConfig(GPIOB, GPIO_PinSource6, GPIO_AF_I2C1);

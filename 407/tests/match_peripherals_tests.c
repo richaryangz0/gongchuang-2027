@@ -28,20 +28,20 @@ int board_lcd_try_write(uint8_t byte) {
 
 static int imu_read_stub(void *ctx, uint8_t address, uint8_t reg, uint8_t *out, uint8_t len) {
     (void)ctx;
-    CHECK(address == 0x68 && (unsigned)reg + len <= sizeof(registers));
+    CHECK(address == 0x18 && (unsigned)reg + len <= sizeof(registers));
     memcpy(out, registers + reg, len);
     return 1;
 }
 
 static int imu_write_stub(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
     (void)ctx;
-    CHECK(address == 0x68);
+    CHECK(address == 0x18);
     registers[reg] = value;
     return 1;
 }
 
-MPU6050Bus board_imu_bus(void) {
-    MPU6050Bus bus = {NULL, imu_read_stub, imu_write_stub};
+Imu660RaBus board_imu_bus(void) {
+    Imu660RaBus bus = {NULL, imu_read_stub, imu_write_stub};
     return bus;
 }
 
@@ -52,11 +52,11 @@ int main(void) {
     WireFrame out, display = {0};
     int imu_frames = 0;
 
-    registers[0x75] = 0x68;
-    registers[0x3a] = 1;    /* DATA_RDY */
-    registers[0x3f] = 0x20; /* 加速度 z = +8192 */
-    registers[0x47] = 0xff; /* 陀螺 z = -2 */
-    registers[0x48] = 0xfe;
+    registers[0x75] = 0x42; /* WHO_AM_I：探测候选 0x18 命中 */
+    registers[0x2d] = 0x08; /* INT_STATUS DATA_RDY */
+    registers[0x23] = 0x20; /* 加速度 z = +8192 */
+    registers[0x29] = 0xff; /* 陀螺 z = -2 */
+    registers[0x2a] = 0xfe;
     match_peripherals_init();
     CHECK(match_capabilities(now) == CAP_BENCH);
     display.type = MSG_DISPLAY;
@@ -92,7 +92,7 @@ int main(void) {
     CHECK(tx_count == sizeof(page) + sizeof(text) - 2u);
     CHECK(memcmp(tx, page, sizeof(page) - 1u) == 0);
     CHECK(memcmp(tx+sizeof(page)-1u, text, sizeof(text)-1u) == 0);
-    registers[0x3a] = 0;
+    registers[0x2d] = 0;
     now += 25000u;
     CHECK(!match_imu_frame(&out, now) && match_capabilities(now) == CAP_BENCH);
     puts("PASS: match display, ENCODER and IMU share the main scheduler clock");

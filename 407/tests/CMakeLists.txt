@@ -11,7 +11,7 @@ add_library(f407_core
   ../Core/pd42.c
   ../Core/pd42_sched.c
   ../Core/wheel_group.c
-  ../Core/mpu6050.c
+  ../Core/imu660ra.c
   ../Core/encoder.c
   ../Core/servo.c
   ../Core/lcd_display.c

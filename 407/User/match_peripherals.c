@@ -11,7 +11,7 @@ static uint32_t last_encoder_us;
 static uint16_t encoder_seq;
 #endif
 #if BOARD_IMU_ENABLE
-static MPU6050 imu;
+static Imu660Ra imu;
 #endif
 #if BOARD_IMU_TRACE
 /* ---- IMU 诊断探针（BOARD_IMU_TRACE=1，仅诊断构建启用）----
@@ -22,7 +22,7 @@ static MPU6050 imu;
  * 诊断文本每秒上报，经 vcp_tx_str 与二进制帧共用 CDC。 */
 #include <stdio.h>
 #include "usbd_cdc_vcp.h"
-static MPU6050Bus imu_raw_bus;
+static Imu660RaBus imu_raw_bus;
 typedef struct {
     char op;
     uint8_t reg, rb;
@@ -42,7 +42,7 @@ static int trace_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8
     last_io.reg = reg;
     last_io.ok = ok;
     last_io.rb = ok ? p[0] : 0;
-    if (ok && reg == 0x3a && !(p[0] & 1u))
+    if (ok && reg == 0x2d && !(p[0] & 0x08u))
         ++imu_trace.not_ready;
     return ok;
 }
@@ -61,11 +61,12 @@ void match_imu_trace_report(uint32_t now) {
     unsigned pins = board_imu_line_levels();
     snprintf(line, sizeof(line),
              "imutrace boot=%lu tick=%lu due=%lu samples=%lu notready=%lu "
-             "st=%u val=%u seq=%u addr=%02X scl=%u sda=%u fail=%lu berr=%lu retry=%lu clear=%lu/%lu arlo=%lu/%lu\r\n",
+             "st=%u val=%u seq=%u addr=%02X who=%02X scl=%u sda=%u fail=%lu berr=%lu retry=%lu clear=%lu/%lu arlo=%lu/%lu\r\n",
              (unsigned long)board_boot_id(), (unsigned long)imu_trace.ticks,
              (unsigned long)imu_trace.due, (unsigned long)imu_trace.samples,
              (unsigned long)imu_trace.not_ready, (unsigned)imu.state,
              (unsigned)imu.valid, (unsigned)imu.seq, (unsigned)imu.address,
+             (unsigned)imu.whoami,
              pins & 1u, (pins >> 1) & 1u, (unsigned long)imu_trace.fail,
              (unsigned long)board_imu_berr_cleared(), (unsigned long)board_imu_read_retries(),
              (unsigned long)board_imu_clear_ok(), (unsigned long)board_imu_clear_attempts(),
@@ -132,15 +133,15 @@ void match_peripherals_init(void) {
 #if BOARD_IMU_ENABLE
 #if BOARD_IMU_TRACE
     {
-        MPU6050Bus observed;
+        Imu660RaBus observed;
         imu_raw_bus = board_imu_bus();
         observed.ctx = imu_raw_bus.ctx;
         observed.read = trace_read;
         observed.write = trace_write;
-        mpu6050_init(&imu, observed, 0x68, board_micros());
+        imu660ra_init(&imu, observed, board_micros());
     }
 #else
-    mpu6050_init(&imu, board_imu_bus(), 0x68, board_micros());
+    imu660ra_init(&imu, board_imu_bus(), board_micros());
 #endif
 #endif
 #if BOARD_LCD_ENABLE
@@ -196,7 +197,7 @@ int match_imu_frame(WireFrame *out, uint32_t now) {
     if ((int32_t)(now - imu.deadline_us) >= 0)
         ++imu_trace.due;
 #endif
-    got = mpu6050_tick(&imu, now);
+    got = imu660ra_tick(&imu, now);
 #if BOARD_IMU_TRACE
     if (imu.errors != errors) {
         ++imu_trace.fail;
