@@ -42,7 +42,8 @@ static int trace_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8
     last_io.reg = reg;
     last_io.ok = ok;
     last_io.rb = ok ? p[0] : 0;
-    if (ok && reg == 0x2d && !(p[0] & 0x08u))
+    /* ICM-42605: INT_STATUS 0x2D bit3；MPU6050/6500: 0x3A bit0 */
+    if (ok && ((reg == 0x2d && !(p[0] & 0x08u)) || (reg == 0x3a && !(p[0] & 0x01u))))
         ++imu_trace.not_ready;
     return ok;
 }

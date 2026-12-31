@@ -52,11 +52,11 @@ int main(void) {
     WireFrame out, display = {0};
     int imu_frames = 0;
 
-    registers[0x75] = 0x42; /* WHO_AM_I：探测候选 0x18 命中 */
-    registers[0x2d] = 0x08; /* INT_STATUS DATA_RDY */
-    registers[0x23] = 0x20; /* 加速度 z = +8192 */
-    registers[0x29] = 0xff; /* 陀螺 z = -2 */
-    registers[0x2a] = 0xfe;
+    registers[0x75] = 0x70; /* WHO_AM_I：MPU6500 备件（实测同款），MPU 路径 */
+    registers[0x3a] = 1;    /* DATA_RDY */
+    registers[0x3f] = 0x20; /* 加速度 z = +8192 */
+    registers[0x47] = 0xff; /* 陀螺 z = -2 */
+    registers[0x48] = 0xfe;
     match_peripherals_init();
     CHECK(match_capabilities(now) == CAP_BENCH);
     display.type = MSG_DISPLAY;
@@ -92,7 +92,7 @@ int main(void) {
     CHECK(tx_count == sizeof(page) + sizeof(text) - 2u);
     CHECK(memcmp(tx, page, sizeof(page) - 1u) == 0);
     CHECK(memcmp(tx+sizeof(page)-1u, text, sizeof(text)-1u) == 0);
-    registers[0x2d] = 0;
+    registers[0x3a] = 0;
     now += 25000u;
     CHECK(!match_imu_frame(&out, now) && match_capabilities(now) == CAP_BENCH);
     puts("PASS: match display, ENCODER and IMU share the main scheduler clock");
