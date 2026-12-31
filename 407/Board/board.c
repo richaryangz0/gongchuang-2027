@@ -941,6 +941,8 @@ PD42Bus board_can_bus(void) {
     b.abort = can_abort;
     return b;
 }
+static uint32_t can_rx_total;
+uint32_t board_can_rx_count(void) { return can_rx_total; }
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len) {
     CanRxMsg m;
     if (CAN_GetFlagStatus(MOTOR_CAN, CAN_FLAG_BOF) != RESET)
@@ -948,6 +950,7 @@ int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint
     if (!CAN_MessagePending(MOTOR_CAN, CAN_FIFO0))
         return 0;
     CAN_Receive(MOTOR_CAN, CAN_FIFO0, &m);
+    ++can_rx_total; /* IMU 抓包旁证：判断 I2C 失败是否与 CAN 接收中断同期 */
     *extended = m.IDE == CAN_Id_Extended;
     *remote = m.RTR != CAN_RTR_Data;
     *id = *extended ? m.ExtId : m.StdId;

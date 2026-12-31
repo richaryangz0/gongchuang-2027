@@ -14,6 +14,7 @@ static uint8_t registers[256], tx[96];
 static size_t tx_count;
 
 uint32_t board_micros(void) { return now; }
+uint32_t board_can_rx_count(void) { return 0; }
 void board_encoder_init(void) {}
 uint32_t board_encoder_raw(int i) { return raw[i]; }
 uint32_t board_encoder_mask(int i) { return i ? UINT32_MAX : UINT16_MAX; }

@@ -36,6 +36,28 @@ static struct {
     TraceTransfer failed_io;
     BoardImuFault fault;
 } imu_trace;
+/* 失败现场立即打印：不等每秒汇总，避免同一秒内多次失败只留最后一次；
+ * canrx 是旁证——若失败前后 CAN 接收计数有跳变，说明 CAN 中断可能在拉长
+ * I2C 时序；dt_us 用来判断失败是否周期性（例如与某个 5s 周期任务同期）。 */
+static void trace_fail_line(uint32_t now, unsigned phase, uint32_t prev_us) {
+    char line[288];
+    const BoardImuFault *f = &imu_trace.fault;
+    const TraceTransfer *io = &imu_trace.failed_io;
+    snprintf(line, sizeof(line),
+             "imufail t=%lu n=%lu dt_us=%lu phase=%u op=%c reg=%02X ok=%u rb=%02X "
+             "wait=%04X sr1=%04X sr2=%04X scl=%u sda=%u busaddr=%02X rxleft=%u "
+             "canrx=%lu retry=%lu arlo=%lu/%lu berr=%lu\r\n",
+             (unsigned long)now, (unsigned long)imu_trace.fail,
+             (unsigned long)(prev_us ? now - prev_us : 0u), phase,
+             io->op ? io->op : '-', (unsigned)io->reg, (unsigned)io->ok, (unsigned)io->rb,
+             (unsigned)f->wait_flag, (unsigned)f->sr1, (unsigned)f->sr2,
+             f->lines & 1u, (f->lines >> 1) & 1u,
+             (unsigned)f->address_byte, (unsigned)f->rx_left,
+             (unsigned long)board_can_rx_count(), (unsigned long)board_imu_read_retries(),
+             (unsigned long)board_imu_arlo_recovered(), (unsigned long)board_imu_arlo_retries(),
+             (unsigned long)board_imu_berr_cleared());
+    vcp_tx_str(line);
+}
 static int trace_read(void *ctx, uint8_t address, uint8_t reg, uint8_t *p, uint8_t n) {
     int ok = imu_raw_bus.read(ctx, address, reg, p, n);
     last_io.op = 'R';
@@ -201,6 +223,7 @@ int match_imu_frame(WireFrame *out, uint32_t now) {
     got = imu660ra_tick(&imu, now);
 #if BOARD_IMU_TRACE
     if (imu.errors != errors) {
+        uint32_t prev = imu_trace.last_fail_us;
         ++imu_trace.fail;
         imu_trace.last_fail_us = now;
         imu_trace.phase = phase;
@@ -210,6 +233,7 @@ int match_imu_frame(WireFrame *out, uint32_t now) {
             memset(&imu_trace.failed_io, 0, sizeof(imu_trace.failed_io));
         else if (!last_io.ok)
             imu_trace.fault = *board_imu_last_fault();
+        trace_fail_line(now, phase, prev);
     }
     if (got)
         ++imu_trace.samples;
