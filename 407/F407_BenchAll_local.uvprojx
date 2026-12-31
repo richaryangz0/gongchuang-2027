@@ -55,7 +55,7 @@
           <CreateHexFile>1</CreateHexFile>
           <DebugInformation>1</DebugInformation>
           <BrowseInformation>1</BrowseInformation>
-          <ListingPath>.\Listings\BenchAll\</ListingPath>
+          <ListingPath>.\Listings\ImuDiag\</ListingPath>
           <HexFormatSelection>1</HexFormatSelection>
           <Merge32K>0</Merge32K>
           <CreateBatchFile>0</CreateBatchFile>
@@ -731,34 +731,126 @@
         <Group>
           <GroupName>Project core</GroupName>
           <Files>
-            <File><FileName>lcd_display.c</FileName><FileType>1</FileType><FilePath>.\Core\lcd_display.c</FilePath></File>
-            <File><FileName>wire.c</FileName><FileType>1</FileType><FilePath>.\Core\wire.c</FilePath></File>
-            <File><FileName>safety.c</FileName><FileType>1</FileType><FilePath>.\Core\safety.c</FilePath></File>
-            <File><FileName>axes.c</FileName><FileType>1</FileType><FilePath>.\Core\axes.c</FilePath></File>
-            <File><FileName>pd42.c</FileName><FileType>1</FileType><FilePath>.\Core\pd42.c</FilePath></File>
-            <File><FileName>drive.c</FileName><FileType>1</FileType><FilePath>.\Core\drive.c</FilePath></File>
-            <File><FileName>pd42_sched.c</FileName><FileType>1</FileType><FilePath>.\Core\pd42_sched.c</FilePath></File>
-            <File><FileName>wheel_group.c</FileName><FileType>1</FileType><FilePath>.\Core\wheel_group.c</FilePath></File>
-            <File><FileName>imu660ra.c</FileName><FileType>1</FileType><FilePath>.\Core\imu660ra.c</FilePath></File>
-            <File><FileName>encoder.c</FileName><FileType>1</FileType><FilePath>.\Core\encoder.c</FilePath></File>
-            <File><FileName>servo.c</FileName><FileType>1</FileType><FilePath>.\Core\servo.c</FilePath></File>
-            <File><FileName>board.c</FileName><FileType>1</FileType><FilePath>.\Board\board.c</FilePath></File>
+            <File>
+              <FileName>lcd_display.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\lcd_display.c</FilePath>
+            </File>
+            <File>
+              <FileName>wire.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\wire.c</FilePath>
+            </File>
+            <File>
+              <FileName>safety.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\safety.c</FilePath>
+            </File>
+            <File>
+              <FileName>axes.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\axes.c</FilePath>
+            </File>
+            <File>
+              <FileName>pd42.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\pd42.c</FilePath>
+            </File>
+            <File>
+              <FileName>drive.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\drive.c</FilePath>
+            </File>
+            <File>
+              <FileName>pd42_sched.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\pd42_sched.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_group.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\wheel_group.c</FilePath>
+            </File>
+            <File>
+              <FileName>imu660ra.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\imu660ra.c</FilePath>
+            </File>
+            <File>
+              <FileName>encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\encoder.c</FilePath>
+            </File>
+            <File>
+              <FileName>servo.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Core\servo.c</FilePath>
+            </File>
+            <File>
+              <FileName>board.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Board\board.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
           <GroupName>USB ST</GroupName>
           <Files>
-            <File><FileName>usb_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_core.c</FilePath></File>
-            <File><FileName>usb_dcd.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_dcd.c</FilePath></File>
-            <File><FileName>usb_dcd_int.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_dcd_int.c</FilePath></File>
-            <File><FileName>usbd_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_core.c</FilePath></File>
-            <File><FileName>usbd_req.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_req.c</FilePath></File>
-            <File><FileName>usbd_ioreq.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_ioreq.c</FilePath></File>
-            <File><FileName>usbd_cdc_core.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_cdc_core.c</FilePath></File>
-            <File><FileName>usbd_desc.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_desc.c</FilePath></File>
-            <File><FileName>usbd_usr.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_usr.c</FilePath></File>
-            <File><FileName>usb_bsp.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usb_bsp.c</FilePath></File>
-            <File><FileName>usbd_cdc_vcp.c</FileName><FileType>1</FileType><FilePath>.\Library\usb\src\usbd_cdc_vcp.c</FilePath></File>
+            <File>
+              <FileName>usb_core.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usb_core.c</FilePath>
+            </File>
+            <File>
+              <FileName>usb_dcd.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usb_dcd.c</FilePath>
+            </File>
+            <File>
+              <FileName>usb_dcd_int.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usb_dcd_int.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_core.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_core.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_req.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_req.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_ioreq.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_ioreq.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_cdc_core.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_cdc_core.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_desc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_desc.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_usr.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_usr.c</FilePath>
+            </File>
+            <File>
+              <FileName>usb_bsp.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usb_bsp.c</FilePath>
+            </File>
+            <File>
+              <FileName>usbd_cdc_vcp.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Library\usb\src\usbd_cdc_vcp.c</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>
