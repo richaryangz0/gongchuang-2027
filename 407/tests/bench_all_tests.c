@@ -113,6 +113,10 @@ static void push_reply(uint8_t addr, uint8_t fn) {
         for (i = 0; i < 8u; ++i)
             buf[n++] = act_req[3u + i];
         reply_len = 14u;
+    } else if (fn == 0x90u || fn == 0x98u) {
+        for (i = 0; i < 4u; ++i)
+            buf[n++] = act_req[3u + i];
+        reply_len = 10u;
     } else if (fn == 0x62u || fn == 0xfau || fn == 0x92u || fn == 0x95u ||
                fn == 0x99u || fn == 0x97u) {
         buf[n++] = act_req[3];
@@ -255,7 +259,7 @@ static void queries(void) {
                               "R E 04\n", "R S 05\n", "R S 06\n"};
     unsigned i;
     feed("?\nCAN6?\r\n");
-    CHECK(strstr(output, "BENCHALL READY 3 CAN6_RO") && strstr(output, "CAN6 READY 1 500"));
+    CHECK(strstr(output, "BENCHALL READY 4 CAN6_RO") && strstr(output, "CAN6 READY 1 500"));
     for (i = 0; i < 18; ++i) {
         char expect[64];
         unsigned a = i % 6u + 1u;
@@ -351,6 +355,47 @@ static void actions(void) {
         CHECK(strstr(output, "REJECT bad motor command"));
         CHECK(action_sends == before && !gate_addr);
     }
+
+    /* 反向点动 0xF3（rev=1）与位置清零 0xF8、速度模式 0xF1、设左原点 0x90。 */
+    act_req_len = 0;
+    feed("k 6 20 12800\n");
+    wait_us(2000);
+    CHECK(act_fn == 0xf3 && act_req[3] == 1 && act_req_len == 13);
+    push_reply(6, 0xf3);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR k addr=6 OK fn=F3") && !gate_addr);
+
+    act_req_len = 0;
+    feed("Z 6\n");
+    wait_us(1000);
+    CHECK(act_fn == 0xf8 && act_req_len == 5);
+    push_reply(6, 0xf8);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR Z addr=6 OK fn=F8") && !gate_addr);
+
+    act_req_len = 0;
+    feed("v 6 -20\n");
+    wait_us(1000);
+    CHECK(act_fn == 0xf1 && act_req[3] == 1); /* 负 rpm → 反转位 */
+    push_reply(6, 0xf1);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR V addr=6 OK fn=F1") && !gate_addr);
+
+    act_req_len = 0;
+    feed("O 6 51200\n");
+    wait_us(1000);
+    CHECK(act_fn == 0x90 && act_req_len == 9);
+    push_reply(6, 0x90);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR O addr=6 OK fn=90") && !gate_addr);
+
+    act_req_len = 0;
+    feed("C 6\n");
+    wait_us(1000);
+    CHECK(act_fn == 0xfb);
+    push_reply(6, 0xfb);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR C addr=6 OK fn=FB") && !gate_addr);
 
     /* 只读扩展：0x96 回零状态走白名单通道，不占动作闸门。 */
     feed("S 5\n");

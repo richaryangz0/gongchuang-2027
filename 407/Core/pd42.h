@@ -78,6 +78,13 @@ int pdxx_read_params(PD42Request *r, uint8_t address);
 int pdxx_set_timeout(PD42Request *r, uint8_t address, uint32_t ms);
 int pdxx_limit_config(PD42Request *r, uint8_t address, int enable);
 int pdxx_auto_home(PD42Request *r, uint8_t address, int enable);
+/* 0xF8 将当前位置角度、位置误差和累计脉冲清零。不运动，用于手动摆位后立原点。 */
+int pdxx_clear_position(PD42Request *r, uint8_t address);
+/* 0xF9 解除堵转保护。0xFB 清除状态（堵转/刹车/失能）。均不产生运动。 */
+int pdxx_clear_stall(PD42Request *r, uint8_t address);
+int pdxx_clear_status(PD42Request *r, uint8_t address);
+/* 0x90 / 0x98 设置左 / 右限位原点位置（int32，51200 = 一圈）。 */
+int pdxx_set_origin(PD42Request *r, uint8_t address, int right, uint32_t position);
 /* 比赛台架仅开放已列出的只读功能。反馈校验后输出原厂单位。 */
 int pdxx_read_match(PD42Request *r, uint8_t address, uint8_t function);
 int pdxx_read_match_reply(const PD42Request *r, const uint8_t *data, uint8_t length,

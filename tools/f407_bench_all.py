@@ -59,7 +59,7 @@ def check(port, rounds=3, seconds=6):
     port.write(b"?\n")
     ready = wait_for("BENCHALL READY ", 1.5)
     # 档 9 现在同时含只读与受限动作（仅机械臂 5/6），用版本号区分旧固件。
-    if ready != "BENCHALL READY 3 CAN6_RO IMU ENC LCD SERVO ARM5_6":
+    if ready != "BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6":
         raise ValueError(f"固件版本不符（需 BenchAll 3）：{ready}")
     port.write(b"CAN6?\n")
     if wait_for("CAN6 READY ", 1) != "CAN6 READY 1 500":

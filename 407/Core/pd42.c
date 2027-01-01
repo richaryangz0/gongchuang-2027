@@ -119,14 +119,23 @@ int pdxx_auto_home(PD42Request *r, uint8_t a, int enable) {
     r->bytes[3] = (uint8_t)(enable ? 1 : 0);
     return packet(r, a, 0x97, 1, 7);
 }
+/* 0xF8：清零当前位置/误差/累计脉冲。手册 §4.4.9，回包 6 B。 */
+int pdxx_clear_position(PD42Request *r, uint8_t a) { return packet(r, a, 0xf8, 0, 6); }
+int pdxx_clear_stall(PD42Request *r, uint8_t a) { return packet(r, a, 0xf9, 0, 6); }
+int pdxx_clear_status(PD42Request *r, uint8_t a) { return packet(r, a, 0xfb, 0, 6); }
+/* §4.5.1 / §4.5.9：回包 10 B（结果 + int32 原点值）。 */
+int pdxx_set_origin(PD42Request *r, uint8_t a, int right, uint32_t position) {
+    be32(r->bytes + 3, position);
+    return packet(r, a, (uint8_t)(right ? 0x98 : 0x90), 4, 10);
+}
 int pdxx_read_match(PD42Request *r, uint8_t a, uint8_t fn) {
     switch (fn) {
-    case 0x29: return pd42_read_rpm(r, a);
-    case 0x2a: return packet(r, a, fn, 0, 10);
-    case 0x2d: /* 堵转 */
-    case 0x2f: /* 使能 */
-    case 0x30: /* 到位 */
-    case 0x96: /* 回零状态 */
+    case 0x29: return pd42_read_rpm(r, a); /* 8 B：2 字节转速 */
+    /* 4 字节数值类：位置/母线电压/位置误差/相电流/堵转电流/累计脉冲 */
+    case 0x2a: case 0x24: case 0x2b: case 0x23: case 0x2e: case 0x28:
+        return packet(r, a, fn, 0, 10);
+    /* 1 字节状态类：运行状态/堵转/使能/到位/回零状态 */
+    case 0x2c: case 0x2d: case 0x2f: case 0x30: case 0x96:
         return packet(r, a, fn, 0, 7);
     case 0x94: /* 参数包 23 B */
         return pdxx_read_params(r, a);

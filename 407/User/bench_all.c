@@ -242,6 +242,22 @@ static const char *num_dec(const char *p, unsigned *v) {
     return p;
 }
 
+static const char *num_signed(const char *p, int *v) {
+    unsigned n;
+    int neg = 0;
+    while (*p == ' ')
+        p++;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    }
+    p = num_dec(p, &n);
+    if (!p)
+        return 0;
+    *v = neg ? -(int)n : (int)n;
+    return p;
+}
+
 static const char *num_hex8(const char *p, unsigned *v) {
     unsigned n = 0, k = 0, d;
     char c;
@@ -286,10 +302,15 @@ static void read_function(unsigned a, unsigned fn) {
 }
 
 static void help(void) {
-    vcp_tx_str("BENCHALL READY 3 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n"
+    vcp_tx_str("BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n"
                "read: q 1-6 / R E 01 / p <a> <hex> / S <a>=96 / P <a>=94 / CAN6?\r\n"
+               "      read fn 23-32: 23 phase-I 24 bus-V 28 pulses 29 rpm 2A pos\r\n"
+               "                      2B err 2C run 2D stall 2E stall-I 2F en 30 done\r\n"
                "servo: s<ch>:<deg> s<deg> x[ch]\r\n"
-               "motor(5/6): m a 0|1  b a  c a  j a rpm cnt  J a rpm cnt\r\n"
+               "motor(5/6): m a 0|1  b a  c a  v a rpm(+/- continuous)\r\n"
+               "            j a rpm cnt  J a rpm cnt  k a rpm cnt  K a rpm cnt (rev)\r\n"
+               "            Z a clear-pos  F a clear-stall  C a clear-status\r\n"
+               "            O a pos left-origin  Q a pos right-origin\r\n"
                "            h a side rev rpm  H a mode  a a  t a ms  L a 0|1  u a 0|1\r\n"
                "stop: A motors brake / z servo off + motors brake\r\n");
 }
@@ -297,6 +318,7 @@ static void help(void) {
 static void motor_command(char c, const char *rest, uint32_t now) {
     PD42Request r;
     unsigned a = 0, v1 = 0, v2 = 0, side = 0, rev = 0, mode = 0, ms = 0;
+    int rv = 0;
     const char *p = num_dec(rest, &a);
     if (!p || a < 5u || a > 6u) {
         vcp_tx_str("REJECT action addr 5/6\r\n");
@@ -319,16 +341,52 @@ static void motor_command(char c, const char *rest, uint32_t now) {
             break;
         action_start(&r, (uint8_t)a, 'C', now);
         return;
-    case 'j': /* 相对点动 */
-    case 'J': /* 绝对位置 */
+    case 'j': /* 相对点动（正转方向） */
+    case 'J': /* 绝对位置（正转方向） */
+    case 'k': /* 相对点动（反转方向，用于往反方向退出） */
+    case 'K': /* 绝对位置（反转方向） */
         p = num_dec(p, &v1);            /* rpm */
         if (!p)
             break;
         p = num_dec(p, &v2);            /* counts */
         if (!p || !v1 || v1 > 600u || !v2 || v2 > 51200u)
             break;
-        if (c == 'j' ? !pdxx_rel_position(&r, (uint8_t)a, 0u, 100u, (uint16_t)v1, v2)
-                     : !pdxx_position(&r, (uint8_t)a, 0u, 100u, (uint16_t)v1, v2))
+        if (c == 'j' || c == 'k') {
+            uint8_t rev = (uint8_t)(c == 'k');
+            if (!pdxx_rel_position(&r, (uint8_t)a, rev, 100u, (uint16_t)v1, v2))
+                break;
+        } else {
+            uint8_t rev = (uint8_t)(c == 'K');
+            if (!pdxx_position(&r, (uint8_t)a, rev, 100u, (uint16_t)v1, v2))
+                break;
+        }
+        action_start(&r, (uint8_t)a, c, now);
+        return;
+    case 'Z': /* 当前位置清零（0xF8），不运动 */
+        if (!pdxx_clear_position(&r, (uint8_t)a))
+            break;
+        action_start(&r, (uint8_t)a, 'Z', now);
+        return;
+    case 'v': /* 速度模式（0xF1），rpm 可负；停止用 b 刹车 */
+        p = num_signed(p, &rv);
+        if (!p || !rv || rv > 600 || rv < -600 || !pd42_speed(&r, (uint8_t)a, (float)rv, 100))
+            break;
+        action_start(&r, (uint8_t)a, 'V', now);
+        return;
+    case 'F': /* 解除堵转保护（0xF9），不运动 */
+        if (!pdxx_clear_stall(&r, (uint8_t)a))
+            break;
+        action_start(&r, (uint8_t)a, 'F', now);
+        return;
+    case 'C': /* 清除状态（0xFB）：堵转/刹车/失能，不运动 */
+        if (!pdxx_clear_status(&r, (uint8_t)a))
+            break;
+        action_start(&r, (uint8_t)a, 'C', now);
+        return;
+    case 'O': /* 设左限位原点位置（0x90） */
+    case 'Q': /* 设右限位原点位置（0x98） */
+        p = num_dec(p, &v2);
+        if (!p || v2 > 0xffffffu || !pdxx_set_origin(&r, (uint8_t)a, c == 'Q', v2))
             break;
         action_start(&r, (uint8_t)a, c, now);
         return;
@@ -432,7 +490,7 @@ static void command(const char *line, unsigned len) {
     } else if (line[0] == 's') {
         servo_command(line + 1);
     } else if (len >= 3u && line[1] == ' ' &&
-               strchr("mbcjJhHatLu", line[0]) && line[0] != 'x' && line[0] != 'z') {
+               strchr("mbcjJkKhHatLuvFCOQZ", line[0]) && line[0] != 'x' && line[0] != 'z') {
         motor_command(line[0], line + 2, now);
     } else {
         vcp_tx_str("REJECT unknown; ? for commands\r\n");

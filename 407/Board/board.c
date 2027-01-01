@@ -1009,11 +1009,11 @@ uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
 #if BOARD_USB_TEST == 9
-    /* 台架只读白名单：转速、母线电压、堵转、使能、到位、参数、回零状态。
+    /* 台架只读白名单：0x23~0x32 的读参数组（相电流、母线电压、累计脉冲、转速、
+     * 位置、误差、运行状态、堵转、使能、到位）、0x94 回零参数、0x96 回零状态。
      * 其余功能一律拒绝，避免把只读通道变成任意写入。 */
     if (!address || address > 6u || extended != (address <= 4u) ||
-        !(function == 0x29u || function == 0x2au || function == 0x2du || function == 0x2fu ||
-          function == 0x30u || function == 0x94u || function == 0x96u))
+        !((function >= 0x23u && function <= 0x32u) || function == 0x94u || function == 0x96u))
         return -1;
 #endif
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
