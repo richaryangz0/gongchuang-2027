@@ -14,6 +14,7 @@
  *   isr   → OTG_FS 中断次数。插线后一直为 0 = 中断路径断；增长 = 中断正常。
  *   state → 1=DEFAULT(主机没完成SET_ADDRESS) 2=ADDRESSED 3=CONFIGURED(枚举成功)。
  * ------------------------------------------------------------------------- */
+#if BOARD_USB_TEST != 9 /* 综合台架由 board_log_service 独占 USART1。 */
 #include "usb_core.h"
 
 extern USB_OTG_CORE_HANDLE USB_OTG_dev;
@@ -51,6 +52,7 @@ static void diag_line(void) {
     diag_u32(USB_OTG_dev.dev.device_status);
     diag_str("\r\n");
 }
+#endif
 
 /* 把 u32/i32 转成十进制字符串写入缓冲区（返回写后的指针）。
  * 编码器、IMU、CAN6、单轮和六轴调速诊断共用这些 CDC 文本格式化函数。
@@ -905,7 +907,6 @@ int main(void) {
 int main(void) {
     board_init();
     bench_all_init();
-    diag_line();
     for (;;) {
         board_watchdog_feed();
         bench_all_tick();

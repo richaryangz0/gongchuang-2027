@@ -146,6 +146,12 @@
 #ifndef BOARD_USB_TEST
 #define BOARD_USB_TEST 0
 #endif
+/* USB 主循环和综合台架专用。旧的 USART1 二进制模式独占同一 DMA 流。 */
+#define BOARD_UART_LOG (BOARD_USB_ENABLE && (BOARD_USB_TEST == 0 || BOARD_USB_TEST == 9))
+#if BOARD_UART_LOG
+void board_log_write(const char *line);  /* 主循环调用，一条可打印 ASCII，允许末尾 CRLF */
+int board_log_service(uint32_t now);    /* 非阻塞。启动及以后每秒返回一次 1 */
+#endif
 #if BOARD_CHASSIS_ENABLE && (BOARD_USB_TEST || BOARD_CAN_SCHED_ENABLE || BOARD_SERVO_ENABLE || BOARD_BT_ENABLE || !BOARD_USB_ENABLE || !BOARD_IMU_ENABLE || !BOARD_LCD_ENABLE || !BOARD_ENC_ENABLE)
 #error "Chassis requires USB, IMU, LCD, encoder and exclusive ownership of CAN1"
 #endif

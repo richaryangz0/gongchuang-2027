@@ -6,6 +6,13 @@
 #include <string.h>
 extern void vcp_tx_str(const char *s);
 
+static void probe_line(const char *line) {
+    vcp_tx_str(line);
+#if BOARD_UART_LOG
+    board_log_write(line);
+#endif
+}
+
 static void can_error_snapshot(void) {
     const uint32_t esr = board_can_esr();
     const uint32_t tsr = board_can_tsr();
@@ -15,7 +22,7 @@ static void can_error_snapshot(void) {
     p = hex_write(p, tsr, 8);
     p = append(p, "\r\n");
     *p = 0;
-    vcp_tx_str(line);
+    probe_line(line);
 }
 
 static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
@@ -46,7 +53,7 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
     }
     p = append(p, "\r\n");
     *p = 0;
-    vcp_tx_str(line);
+    probe_line(line);
 }
 
 static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *data, uint8_t len,

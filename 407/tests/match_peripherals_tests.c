@@ -12,6 +12,12 @@
 static uint32_t now, raw[2], z[2];
 static uint8_t registers[256], tx[96];
 static size_t tx_count;
+static char uart[512];
+
+void board_log_write(const char *s) {
+    CHECK(strlen(uart) + strlen(s) < sizeof(uart));
+    strcat(uart, s);
+}
 
 uint32_t board_micros(void) { return now; }
 uint32_t board_can_rx_count(void) { return 0; }
@@ -90,12 +96,16 @@ int main(void) {
             CHECK(tx_count == sizeof(page) - 1u && imu_frames > 0);
     }
     CHECK(match_capabilities(now) == (CAP_BENCH | CAP_IMU));
+    match_log_report(SAFE_READY, 0, 123);
+    CHECK(strstr(uart, "match state=1 fault=0 parse=123") && strstr(uart, "valid=1"));
     CHECK(tx_count == sizeof(page) + sizeof(text) - 2u);
     CHECK(memcmp(tx, page, sizeof(page) - 1u) == 0);
     CHECK(memcmp(tx+sizeof(page)-1u, text, sizeof(text)-1u) == 0);
     registers[0x3a] = 0;
     now += 25000u;
     CHECK(!match_imu_frame(&out, now) && match_capabilities(now) == CAP_BENCH);
+    match_log_report(SAFE_FAULT, FAULT_CAN, 124);
+    CHECK(strstr(uart, "match state=3 fault=4 parse=124") && strstr(uart, "valid=0"));
     puts("PASS: match display, ENCODER and IMU share the main scheduler clock");
     return 0;
 }

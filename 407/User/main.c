@@ -201,6 +201,10 @@ int main(void) {
 #endif
         match_display_tick(board_micros());
 
+#if BOARD_UART_LOG
+        if (board_log_service(board_micros()))
+            match_log_report(safety.state, safety.faults, parser.errors);
+#endif
 #if BOARD_IMU_TRACE
         /* 1Hz IMU 诊断行（仅诊断构建）：状态机阶段 + 最近失败现场，见 match_peripherals.c */
         if ((uint32_t)(now - last_trace) >= 1000000u) {

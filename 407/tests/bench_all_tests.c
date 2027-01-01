@@ -13,8 +13,15 @@ static int pending, mailbox, tx_result = 1, rx_ext, rx_id, init_ok = 1, overflow
 static unsigned starts, aborts, pulse_writes, pwm[3], samples, old_sends;
 static const char *usb = "";
 static char output[8192], lcd[180];
+static char uart[8192];
+static unsigned services;
 static size_t lcd_size;
 
+int board_log_service(uint32_t t) { CHECK(t == now); ++services; return 0; }
+void board_log_write(const char *s) {
+    CHECK(strlen(uart) + strlen(s) < sizeof(uart));
+    strcat(uart, s);
+}
 uint32_t board_micros(void) { return now; }
 uint32_t board_boot_id(void) { return 999u; }
 void board_usb_init(void) {}
@@ -166,7 +173,7 @@ static void queries(void) {
         bench_all_tick();
         snprintf(expect, sizeof(expect), "CAN6 %c %02X OK %c 00000001 0 C5%02X29010000%02X5C",
                  f, a, f, a, 0xefu + a);
-        CHECK(strstr(output, expect));
+        CHECK(strstr(output, expect) && strstr(uart, expect));
         wait_us(2200);
     }
     feed("q 5\r\nq 6\n");
@@ -207,6 +214,7 @@ static void failures(void) {
     feed("q 3\n");
     bench_all_tick();
     CHECK(strstr(output, "FAULT reason=TX_ERROR") && strstr(output, "CAN6 ERR 00000000 00001234"));
+    CHECK(strstr(uart, "CAN6 ERR 00000000 00001234"));
     tx_result = 1;
     wait_us(2500);
     esr = 4;
@@ -233,6 +241,14 @@ int main(void) {
     wait_us(1100000);
     CHECK(samples > 150 && strstr(output, "who=70 addr=68") && strstr(output, "valid=1"));
     CHECK(strstr(output, "io enc=4,-1 z=2,3 pwm=0,0,0"));
+    CHECK(services && strstr(uart, "bench boot=999") && strstr(uart, "valid=1"));
+    CHECK(strstr(uart, "imu g=") && strstr(uart, "io enc=4,-1"));
+    uart[0] = output[0] = 0;
+    online = 0;
+    wait_us(1100000);
+    CHECK(!*output && !pulse_writes && !starts && strstr(uart, "bench boot=999"));
+    CHECK(strstr(uart, "imu g=") && strstr(uart, "pwm=0,0,0"));
+    online = 1;
     feed("e 1 1\nv 2 20\nGO6\nR E 05\nR S 01\nq 0\nq 7\nq 1x\nB 1000\nQ S 05 91\n");
     feed("123456789012345678901234s1:135\ns0:84x\ns2:300\ns3:0\ns4294967296\n");
     overflow = 1;

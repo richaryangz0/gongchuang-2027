@@ -152,8 +152,15 @@ static void receive_commands(void) {
     }
 }
 
-static void report(uint32_t now) {
-    char msg[176];
+/* 保留 USB 自动联测原有行。即使 Pi 还没枚举 USB，PA9 也能独立记录。 */
+static void telemetry(int usb, const char *line) {
+    if (usb)
+        vcp_tx_str(line);
+    board_log_write(line);
+}
+
+static void report(uint32_t now, int usb) {
+    static char msg[208];
     const Imu660Ra *m = &bench.imu;
     if (now - bench.last_io >= 200000u) {
         bench.last_io = now;
@@ -165,13 +172,13 @@ static void report(uint32_t now) {
                      (long)m->gyro[2] * 200 / 131, (long)m->accel[0] * 125 / 1024,
                      (long)m->accel[1] * 125 / 1024, (long)m->accel[2] * 125 / 1024,
                      temp, (unsigned)m->seq);
-            vcp_tx_str(msg);
+            telemetry(usb, msg);
         }
         snprintf(msg, sizeof(msg), "io enc=%ld,%ld z=%lu,%lu pwm=%u,%u,%u\r\n",
                  (long)bench.enc[0].total, (long)bench.enc[1].total,
                  (unsigned long)board_encoder_z(0), (unsigned long)board_encoder_z(1),
                  bench.pwm[0], bench.pwm[1], bench.pwm[2]);
-        vcp_tx_str(msg);
+        telemetry(usb, msg);
     }
     if (now - bench.last_status >= 1000000u) {
         bench.last_status = now;
@@ -183,7 +190,7 @@ static void report(uint32_t now) {
                  (unsigned long)bench.ok, (unsigned long)bench.fault,
                  (unsigned long)(bench.can_ready ? board_can_esr() : 0u), (unsigned)m->valid,
                  (unsigned long)bench.max_gap, (unsigned long)now);
-        vcp_tx_str(msg);
+        telemetry(usb, msg);
         bench.max_gap = 0;
     }
 }
@@ -206,7 +213,7 @@ void bench_all_init(void) {
 
 void bench_all_tick(void) {
     uint32_t prev = bench.imu.sampled_us;
-    int i;
+    int i, usb;
     poll_can();
     if (imu660ra_tick(&bench.imu, board_micros())) {
         uint32_t gap = bench.imu.sampled_us - prev;
@@ -219,12 +226,14 @@ void bench_all_tick(void) {
     for (i = 0; i < 2; ++i)
         encoder_update(&bench.enc[i], board_encoder_raw(i));
     lcd_display_tick(&bench.lcd, board_micros(), board_lcd_try_write, board_lcd_tx_idle);
-    if (board_usb_configured()) {
+    usb = board_usb_configured();
+    if (usb) {
         receive_commands();
-        report(board_micros());
     } else if (bench.size) {
         bench.size = 0;
         bench.discard = 1;
     }
+    (void)board_log_service(board_micros());
+    report(board_micros(), usb);
 }
 #endif

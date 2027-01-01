@@ -3,6 +3,10 @@
 #include "safety.h"
 #include "servo.h"
 #include <string.h>
+#if BOARD_UART_LOG
+#include "uart_log.h"
+extern volatile uint32_t usb_isr_count;
+#endif
 #if BOARD_USB_ENABLE
 #include "usb_core.h"
 #include "usbd_core.h"
@@ -391,15 +395,22 @@ void board_init(void) {
     RNG_Cmd(DISABLE);
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1, ENABLE);
+#if BOARD_USB_ENABLE
+    gpio_af(GPIOA, GPIO_Pin_9, GPIO_AF_USART1, 9, 9); /* PA10 保持复位输入，RE=0。 */
+#else
     gpio_af(GPIOA, GPIO_Pin_9 | GPIO_Pin_10, GPIO_AF_USART1, 9, 10);
+#endif
     USART_StructInit(&u);
     u.USART_BaudRate = 921600;
 #if BOARD_USB_ENABLE
     u.USART_Mode = USART_Mode_Tx; /* USB 配置下 USART1 只保留文本诊断 TX。 */
 #endif
     USART_Init(USART1, &u);
-#if !BOARD_USB_ENABLE
+#if !BOARD_USB_ENABLE || BOARD_UART_LOG
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2, ENABLE);
+    USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
+#endif
+#if !BOARD_USB_ENABLE
     n.NVIC_IRQChannel = USART1_IRQn;
     n.NVIC_IRQChannelPreemptionPriority = 1;
     n.NVIC_IRQChannelSubPriority = 0;
@@ -407,7 +418,6 @@ void board_init(void) {
     NVIC_Init(&n);
     USART_ITConfig(USART1, USART_IT_RXNE, ENABLE);
     USART_ITConfig(USART1, USART_IT_ERR, ENABLE);
-    USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
 #endif
     USART_Cmd(USART1, ENABLE);
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
@@ -417,6 +427,59 @@ void board_init(void) {
     IWDG_Enable();
 }
 uint32_t board_boot_id(void) { return boot_id; }
+#if BOARD_UART_LOG
+static UartLog log_queue;
+
+void board_log_write(const char *line) {
+    (void)uart_log_push(&log_queue, boot_id, board_micros(), line);
+}
+
+/* USART1_TX = DMA2 Stream7 Channel4。无中断，无轮询等待，日志不参与平台故障判定。 */
+static void log_dma_tick(uint32_t now) {
+    const uint32_t errors = DMA_HISR_TEIF7 | DMA_HISR_DMEIF7 | DMA_HISR_FEIF7;
+    const UartLogLine *line;
+    uint32_t enabled, flags;
+    UartLogAction action;
+    if (!log_queue.count)
+        return;
+    enabled = DMA2_Stream7->CR & DMA_SxCR_EN;
+    flags = DMA2->HISR;
+    action = uart_log_step(&log_queue, now, enabled != 0, (flags & DMA_HISR_TCIF7) != 0,
+                           (flags & errors) != 0);
+    if (action == LOG_ABORT)
+        DMA_Cmd(DMA2_Stream7, DISABLE);
+    if (action != LOG_START)
+        return;
+    line = &log_queue.lines[log_queue.head];
+    DMA2->HIFCR = DMA_HIFCR_CTCIF7 | DMA_HIFCR_CHTIF7 | DMA_HIFCR_CTEIF7 |
+                  DMA_HIFCR_CDMEIF7 | DMA_HIFCR_CFEIF7;
+    DMA2_Stream7->CR = DMA_Channel_4 | DMA_DIR_MemoryToPeripheral | DMA_MemoryInc_Enable;
+    DMA2_Stream7->PAR = (uint32_t)&USART1->DR;
+    DMA2_Stream7->M0AR = (uint32_t)line->data;
+    DMA2_Stream7->NDTR = line->len;
+    __DMB();
+    DMA_Cmd(DMA2_Stream7, ENABLE);
+}
+
+int board_log_service(uint32_t now) {
+    static uint32_t last;
+    static int started;
+    static char line[160];
+    log_dma_tick(now);
+    if (started && (uint32_t)(now - last) < 1000000u)
+        return 0;
+    started = 1;
+    last = now;
+    snprintf(line, sizeof(line),
+             "uart role=%s usb=%u state=%u isr=%lu sysclk=%lu drop=%lu dmaerr=%lu",
+             BOARD_USB_TEST == 9 ? "bench" : (BOARD_CHASSIS_ENABLE ? "chassis" : "inputs"),
+             (unsigned)board_usb_configured(), (unsigned)USB_OTG_dev.dev.device_status,
+             (unsigned long)usb_isr_count, (unsigned long)SystemCoreClock,
+             (unsigned long)log_queue.dropped, (unsigned long)log_queue.dma_errors);
+    board_log_write(line);
+    return 1;
+}
+#endif
 #if !BOARD_USB_ENABLE
 void USART1_IRQHandler(void) {
     uint32_t sr = USART1->SR;
