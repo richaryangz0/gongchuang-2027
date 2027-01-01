@@ -72,6 +72,17 @@ int pdxx_position(PD42Request *r, uint8_t a, uint8_t reverse, uint8_t accel,
     be32(r->bytes + 7, position);
     return packet(r, a, 0xf2, 8, 6);
 }
+int pdxx_rel_position(PD42Request *r, uint8_t a, uint8_t reverse, uint8_t accel,
+                      uint16_t rpm, uint32_t delta) {
+    if (reverse > 1u || accel > 200u || !rpm || rpm > 6000u || !delta)
+        return 0;
+    r->bytes[3] = reverse;
+    r->bytes[4] = accel;
+    r->bytes[5] = (uint8_t)(rpm >> 8);
+    r->bytes[6] = (uint8_t)rpm;
+    be32(r->bytes + 7, delta);
+    return packet(r, a, 0xf3, 8, 6);
+}
 int pdxx_home_config(PD42Request *r, uint8_t a, uint8_t side, uint8_t reverse, uint32_t rpm) {
     /* V1.0 §4.5.2 的表中 2=左有限位、3=右有限位。同页例文不一致，方向须实机确认。 */
     if ((side != 2u && side != 3u) || reverse > 1u || !rpm || rpm > 6000u)
@@ -89,22 +100,52 @@ int pdxx_home_trigger(PD42Request *r, uint8_t a, uint8_t mode) {
     return packet(r, a, 0x92, 1, 7);
 }
 int pdxx_home_abort(PD42Request *r, uint8_t a) { return packet(r, a, 0x93, 0, 6); }
+/* 0x94 参数包回复 23 B（8+8+7 三帧）。字段含义须按驱动器实际版本核验，
+ * 在核对之前台架只把它当“原样十六进制参数”记录，不解释数值含义。 */
+int pdxx_read_params(PD42Request *r, uint8_t a) { return packet(r, a, 0x94, 0, 23); }
+int pdxx_set_timeout(PD42Request *r, uint8_t a, uint32_t ms) {
+    if (!ms || ms > 600000u)
+        return 0;
+    be32(r->bytes + 3, ms);
+    return packet(r, a, 0x95, 4, 7);
+}
+/* 0x99 限位功能开关：byte3 = 1 开启 / 0 关闭。台架不主动开启，仅按用户命令设置。 */
+int pdxx_limit_config(PD42Request *r, uint8_t a, int enable) {
+    r->bytes[3] = (uint8_t)(enable ? 1 : 0);
+    return packet(r, a, 0x99, 1, 7);
+}
+/* 0x97 上电自动回零开关。台架默认不开启，避免上电即动。 */
+int pdxx_auto_home(PD42Request *r, uint8_t a, int enable) {
+    r->bytes[3] = (uint8_t)(enable ? 1 : 0);
+    return packet(r, a, 0x97, 1, 7);
+}
+/* 0xF8：清零当前位置/误差/累计脉冲。手册 §4.4.9，回包 6 B。 */
+int pdxx_clear_position(PD42Request *r, uint8_t a) { return packet(r, a, 0xf8, 0, 6); }
+int pdxx_clear_stall(PD42Request *r, uint8_t a) { return packet(r, a, 0xf9, 0, 6); }
+int pdxx_clear_status(PD42Request *r, uint8_t a) { return packet(r, a, 0xfb, 0, 6); }
+/* §4.5.1 / §4.5.9：回包 10 B（结果 + int32 原点值）。 */
+int pdxx_set_origin(PD42Request *r, uint8_t a, int right, uint32_t position) {
+    be32(r->bytes + 3, position);
+    return packet(r, a, (uint8_t)(right ? 0x98 : 0x90), 4, 10);
+}
 int pdxx_read_match(PD42Request *r, uint8_t a, uint8_t fn) {
     switch (fn) {
-    case 0x29: return pd42_read_rpm(r, a);
-    case 0x2a: return packet(r, a, fn, 0, 10);
-    case 0x2d: /* 堵转 */
-    case 0x2f: /* 使能 */
-    case 0x30: /* 到位 */
-    case 0x96: /* 回零 */
+    case 0x29: return pd42_read_rpm(r, a); /* 8 B：2 字节转速 */
+    /* 4 字节数值类：位置/母线电压/位置误差/相电流/堵转电流/累计脉冲 */
+    case 0x2a: case 0x24: case 0x2b: case 0x23: case 0x2e: case 0x28:
+        return packet(r, a, fn, 0, 10);
+    /* 1 字节状态类：运行状态/堵转/使能/到位/回零状态 */
+    case 0x2c: case 0x2d: case 0x2f: case 0x30: case 0x96:
         return packet(r, a, fn, 0, 7);
+    case 0x94: /* 参数包 23 B */
+        return pdxx_read_params(r, a);
     default: return 0;
     }
 }
 
 int pdxx_read_match_reply(const PD42Request *r, const uint8_t *p, uint8_t n, int32_t *value) {
     uint8_t fn = r->bytes[2];
-    if ((n != 7u && n != 8u && n != 10u) || n != r->reply_len ||
+    if ((n != 7u && n != 8u && n != 10u && n != 23u) || n != r->reply_len ||
         p[0] != 0xc5 || p[1] != r->bytes[1] || p[2] != fn ||
         p[n-1u] != 0x5c || p[n-2u] != sum(p, n-2u))
         return 0;
@@ -149,7 +190,7 @@ static int begin(PD42Transaction *t, uint32_t tx, uint32_t rx, int extended,
     if (!t->bus.send || !t->bus.poll || !t->bus.abort ||
         (t->state != PD42_IDLE && t->state != PD42_OK) ||
         (uint32_t)(now - t->completed_us) < 2000u ||
-        r->len < 5 || r->len > 18 || r->reply_len < 6 || r->reply_len > 18 ||
+        r->len < 5 || r->len > 18 || r->reply_len < 6 || r->reply_len > PD42_MAX_PACKET ||
         r->bytes[0] != 0xc5 || r->bytes[r->len - 1] != 0x5c ||
         sum(r->bytes, r->len - 2u) != r->bytes[r->len - 2u])
         return 0;

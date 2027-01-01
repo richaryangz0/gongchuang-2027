@@ -12,8 +12,15 @@
 static uint32_t now, raw[2], z[2];
 static uint8_t registers[256], tx[96];
 static size_t tx_count;
+static char uart[512];
+
+void board_log_write(const char *s) {
+    CHECK(strlen(uart) + strlen(s) < sizeof(uart));
+    strcat(uart, s);
+}
 
 uint32_t board_micros(void) { return now; }
+uint32_t board_can_rx_count(void) { return 0; }
 void board_encoder_init(void) {}
 uint32_t board_encoder_raw(int i) { return raw[i]; }
 uint32_t board_encoder_mask(int i) { return i ? UINT32_MAX : UINT16_MAX; }
@@ -28,20 +35,20 @@ int board_lcd_try_write(uint8_t byte) {
 
 static int imu_read_stub(void *ctx, uint8_t address, uint8_t reg, uint8_t *out, uint8_t len) {
     (void)ctx;
-    CHECK(address == 0x68 && (unsigned)reg + len <= sizeof(registers));
+    CHECK(address == 0x18 && (unsigned)reg + len <= sizeof(registers));
     memcpy(out, registers + reg, len);
     return 1;
 }
 
 static int imu_write_stub(void *ctx, uint8_t address, uint8_t reg, uint8_t value) {
     (void)ctx;
-    CHECK(address == 0x68);
+    CHECK(address == 0x18);
     registers[reg] = value;
     return 1;
 }
 
-MPU6050Bus board_imu_bus(void) {
-    MPU6050Bus bus = {NULL, imu_read_stub, imu_write_stub};
+Imu660RaBus board_imu_bus(void) {
+    Imu660RaBus bus = {NULL, imu_read_stub, imu_write_stub};
     return bus;
 }
 
@@ -52,7 +59,7 @@ int main(void) {
     WireFrame out, display = {0};
     int imu_frames = 0;
 
-    registers[0x75] = 0x68;
+    registers[0x75] = 0x70; /* WHO_AM_I：MPU6500 备件（实测同款），MPU 路径 */
     registers[0x3a] = 1;    /* DATA_RDY */
     registers[0x3f] = 0x20; /* 加速度 z = +8192 */
     registers[0x47] = 0xff; /* 陀螺 z = -2 */
@@ -89,12 +96,16 @@ int main(void) {
             CHECK(tx_count == sizeof(page) - 1u && imu_frames > 0);
     }
     CHECK(match_capabilities(now) == (CAP_BENCH | CAP_IMU));
+    match_log_report(SAFE_READY, 0, 123);
+    CHECK(strstr(uart, "match state=1 fault=0 parse=123") && strstr(uart, "valid=1"));
     CHECK(tx_count == sizeof(page) + sizeof(text) - 2u);
     CHECK(memcmp(tx, page, sizeof(page) - 1u) == 0);
     CHECK(memcmp(tx+sizeof(page)-1u, text, sizeof(text)-1u) == 0);
     registers[0x3a] = 0;
     now += 25000u;
     CHECK(!match_imu_frame(&out, now) && match_capabilities(now) == CAP_BENCH);
+    match_log_report(SAFE_FAULT, FAULT_CAN, 124);
+    CHECK(strstr(uart, "match state=3 fault=4 parse=124") && strstr(uart, "valid=0"));
     puts("PASS: match display, ENCODER and IMU share the main scheduler clock");
     return 0;
 }

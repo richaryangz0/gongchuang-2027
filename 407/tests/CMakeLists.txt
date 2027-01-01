@@ -11,7 +11,7 @@ add_library(f407_core
   ../Core/pd42.c
   ../Core/pd42_sched.c
   ../Core/wheel_group.c
-  ../Core/mpu6050.c
+  ../Core/imu660ra.c
   ../Core/encoder.c
   ../Core/servo.c
   ../Core/lcd_display.c
@@ -33,12 +33,23 @@ target_link_libraries(lcd_tests PRIVATE f407_core)
 add_executable(match_peripherals_tests match_peripherals_tests.c ../User/match_peripherals.c)
 target_include_directories(match_peripherals_tests PRIVATE ../User ../Board)
 target_link_libraries(match_peripherals_tests PRIVATE f407_core)
+add_executable(bench_all_tests bench_all_tests.c ../User/bench_all.c ../User/can_probe.c)
+target_include_directories(bench_all_tests PRIVATE ../User ../Board)
+target_compile_definitions(bench_all_tests PRIVATE BOARD_USB_TEST=9 BOARD_SERVO_ENABLE=1)
+target_link_libraries(bench_all_tests PRIVATE f407_core)
 add_executable(bench_peer bench_peer.c)
 target_link_libraries(bench_peer PRIVATE f407_core)
+add_executable(uart_log_tests uart_log_tests.c)
+target_link_libraries(uart_log_tests PRIVATE f407_core)
 enable_testing()
 add_test(NAME firmware_core COMMAND core_tests)
 add_test(NAME firmware_wheel_group COMMAND wheel_group_tests)
 add_test(NAME firmware_lcd COMMAND lcd_tests)
 add_test(NAME firmware_match_peripherals COMMAND match_peripherals_tests)
+add_test(NAME firmware_bench_all COMMAND bench_all_tests)
+add_test(NAME firmware_uart_queue COMMAND uart_log_tests)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME firmware_uart_pi COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/test_f407_uart_log.py $<TARGET_FILE:uart_log_tests>)
+endif()
 add_test(NAME firmware_stream COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_link.py $<TARGET_FILE:bench_peer>)

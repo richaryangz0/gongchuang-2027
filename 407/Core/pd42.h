@@ -14,8 +14,8 @@
 #ifndef GC_PD42_H
 #define GC_PD42_H
 #include <stdint.h>
-#define PD42_MAX_PACKET 18u   /* 一帧最大字节数（含帧头尾和校验） */
-#define PD42_MAX_FRAGS 3u     /* 一帧最多拆几个标准 CAN 帧（8+8+2） */
+#define PD42_MAX_PACKET 24u   /* 单帧最大字节数：0x94 参数回复 23B（8+8+7 三帧重组） */
+#define PD42_MAX_FRAGS 3u     /* 一帧最多拆几个标准 CAN 帧（8+8+7） */
 /* 事务状态 */
 enum { PD42_IDLE = 0, PD42_TX = 1, PD42_ACK = 2, PD42_OK = 3, PD42_ERROR = 4 };
 enum { PD42_ACK_TIMEOUT = 1, PD42_TX_TIMEOUT, PD42_TX_FAILED, PD42_BAD_STATUS };
@@ -35,7 +35,7 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
-    uint8_t state, pos, rx_len, extended, reply[18], failure;
+    uint8_t state, pos, rx_len, extended, reply[PD42_MAX_PACKET], failure;
     /* ---- 分片排队 ----
      * 整帧一次排进多个 CAN 邮箱，由控制器连续发送。若一片一片等上一片“发送完成”
      * 再发下一片，帧内间隔就等于主循环周期（I2C 采样等阻塞可达 2 ms），超过手册
@@ -65,9 +65,26 @@ int pd42_brake(PD42Request *r, uint8_t address);       /* 刹车 */
 int pdxx_position_mode(PD42Request *r, uint8_t address);
 int pdxx_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
                   uint16_t rpm, uint32_t position);
+/* 0xF3 相对位置（受限点动）。方向由 reverse 表达，位移取绝对值，与 0xF2 同布局。
+ * 单次位移上限由调用方（台架命令层）另行限制，构造层只做协议合法性与 51200 转计数。 */
+int pdxx_rel_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
+                      uint16_t rpm, uint32_t delta);
 int pdxx_home_config(PD42Request *r, uint8_t address, uint8_t side, uint8_t reverse, uint32_t rpm);
 int pdxx_home_trigger(PD42Request *r, uint8_t address, uint8_t mode);
 int pdxx_home_abort(PD42Request *r, uint8_t address);
+/* 0x94 读参数包：回复 23 B，字段含义须对照驱动器实际版本核验后再采信。 */
+int pdxx_read_params(PD42Request *r, uint8_t address);
+/* 0x95 设回零/动作超时（毫秒）。0x99 限位功能开关。0x97 上电自动回零（台架不默认开启）。 */
+int pdxx_set_timeout(PD42Request *r, uint8_t address, uint32_t ms);
+int pdxx_limit_config(PD42Request *r, uint8_t address, int enable);
+int pdxx_auto_home(PD42Request *r, uint8_t address, int enable);
+/* 0xF8 将当前位置角度、位置误差和累计脉冲清零。不运动，用于手动摆位后立原点。 */
+int pdxx_clear_position(PD42Request *r, uint8_t address);
+/* 0xF9 解除堵转保护。0xFB 清除状态（堵转/刹车/失能）。均不产生运动。 */
+int pdxx_clear_stall(PD42Request *r, uint8_t address);
+int pdxx_clear_status(PD42Request *r, uint8_t address);
+/* 0x90 / 0x98 设置左 / 右限位原点位置（int32，51200 = 一圈）。 */
+int pdxx_set_origin(PD42Request *r, uint8_t address, int right, uint32_t position);
 /* 比赛台架仅开放已列出的只读功能。反馈校验后输出原厂单位。 */
 int pdxx_read_match(PD42Request *r, uint8_t address, uint8_t function);
 int pdxx_read_match_reply(const PD42Request *r, const uint8_t *data, uint8_t length,

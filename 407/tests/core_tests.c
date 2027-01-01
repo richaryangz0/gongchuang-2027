@@ -5,7 +5,7 @@
 #include "drive.h"
 #include "wheel_bench.h"
 #include "can6_speed.h"
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include "encoder.h"
 #include "servo.h"
 #include <stdio.h>
@@ -439,67 +439,135 @@ static void test_pd42_early_reply_diag(void) {
 }
 typedef struct {
     uint8_t regs[256];
-    int nack, wrong_who;
+    int nack, wrong_who, no_18;
     unsigned writes;
 } FakeIMU;
 static int read_imu(void *ctx, uint8_t a, uint8_t reg, uint8_t *p, uint8_t n) {
     FakeIMU *f = ctx;
-    CHECK(a == 0x68 || a == 0x69);
-    if (f->nack)
+    CHECK(a == 0x18 || a == 0x19 || a == 0x68 || a == 0x69);
+    if (f->nack || (f->no_18 && a == 0x18))
         return 0;
     memcpy(p, f->regs + reg, n);
     if (reg == 0x75 && f->wrong_who)
-        *p = 0x70;
+        *p = 0x12; /* 三个已知芯片 ID 都不是 */
     return 1;
 }
 static int write_imu(void *ctx, uint8_t a, uint8_t reg, uint8_t value) {
     FakeIMU *f = ctx;
-    (void)a;
-    if (f->nack)
+    CHECK(a == 0x18 || a == 0x19 || a == 0x68 || a == 0x69);
+    if (f->nack || (f->no_18 && a == 0x18))
         return 0;
     f->regs[reg] = value;
     ++f->writes;
     return 1;
 }
-static void test_imu(void) {
+static void test_imu660ra(void) {
     FakeIMU f = {0};
-    MPU6050 m;
-    MPU6050Bus b = {&f, read_imu, write_imu};
+    Imu660Ra m;
+    Imu660RaBus b = {&f, read_imu, write_imu};
     uint32_t now;
     unsigned k;
-    f.regs[0x75] = 0x68;
-    mpu6050_init(&m, b, 0x69, 0);
-    CHECK(!mpu6050_tick(&m, 0));
-    CHECK(f.writes == 1 && m.state == 1);
-    CHECK(!mpu6050_tick(&m, 99999));
+    f.regs[0x75] = 0x42;
+    imu660ra_init(&m, b, 0);
+    /* 探测：0x18 读回 ICM ID，只选路不写寄存器 */
+    CHECK(!imu660ra_tick(&m, 0));
+    CHECK(f.writes == 0 && m.state == 1 && m.address == 0x18 && m.whoami == 0x42);
+    /* ICM 路径：软复位 → 确认 ID+低噪声 → ±500°/s → ±4g，每项校验回读 */
+    CHECK(!imu660ra_tick(&m, 0));
+    CHECK(f.writes == 1 && m.state == 2);
+    CHECK(f.regs[0x11] == 0x01);
+    CHECK(!imu660ra_tick(&m, 99999));
     now = 100000;
-    for (k = 0; k < 6; k++) {
-        CHECK(!mpu6050_tick(&m, now));
+    for (k = 0; k < 3; k++) {
+        CHECK(!imu660ra_tick(&m, now));
         now = m.deadline_us;
     }
-    CHECK(f.regs[0x1b] == 8 && f.regs[0x1c] == 8 && f.regs[0x19] == 4 && f.regs[0x1a] == 3);
+    CHECK(f.regs[0x4e] == 0x0f && f.regs[0x4f] == 0x47 && f.regs[0x50] == 0x47);
+    CHECK(m.state == 5);
+    /* 陀螺启动等待窗口内不出样本；温度/加速度/陀螺同一次 14 字节连读拆包 */
+    CHECK(!imu660ra_tick(&m, 199999));
+    f.regs[0x2d] = 0x08;
+    f.regs[0x1d] = 0x11; f.regs[0x1e] = 0x02; /* 温度原始值 0x1102 */
+    f.regs[0x1f] = 0x20; f.regs[0x20] = 0x00; /* 加速度 x = +8192 */
+    f.regs[0x21] = 0xff; f.regs[0x22] = 0xff; /* 加速度 y = -1 */
+    f.regs[0x25] = 0x80; f.regs[0x26] = 0x00; /* 陀螺 x = -32768 */
+    f.regs[0x27] = 0x00; f.regs[0x28] = 0x83; /* 陀螺 y = 131 */
+    CHECK(imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.valid && m.accel[0] == 8192 && m.accel[1] == -1 && m.gyro[0] == -32768 &&
+          m.gyro[1] == 131);
+    CHECK(m.temperature == 0x1102 && m.seq == 1 && m.deadline_us == m.sampled_us + 5000u);
+    /* ODR 200Hz：数据未就绪时先保 20ms 新鲜度，之后判失效 */
+    f.regs[0x2d] = 0;
+    CHECK(!imu660ra_tick(&m, m.deadline_us + 5000));
+    CHECK(m.valid);
+    CHECK(!imu660ra_tick(&m, m.deadline_us + 25000));
+    CHECK(!m.valid);
+    /* NACK 计一次错误，1s 后从第一个候选重新探测 */
+    f.nack = 1;
+    CHECK(!imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.errors == 1 && m.state == 0 && m.probe == 0);
+    /* 全部候选都不对：探测耗尽同样计错并回到起点 */
+    f.nack = 0;
+    f.wrong_who = 1;
+    for (k = 0; k < 4; k++)
+        CHECK(!imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.errors == 2 && m.probe == 0 && m.state == 0);
+    /* SDO 接高（0x18 不通）：跳过首个候选，落在 0x19 后正常初始化 */
+    f.wrong_who = 0;
+    f.no_18 = 1;
+    CHECK(!imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.probe == 1 && m.state == 0);
+    CHECK(!imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.state == 1 && m.address == 0x19 && f.regs[0x11] == 0x01);
+    ++checks;
+}
+static void test_mpu6500(void) {
+    FakeIMU f = {0};
+    Imu660Ra m;
+    Imu660RaBus b = {&f, read_imu, write_imu};
+    uint32_t now;
+    unsigned k;
+    /* 备件实测 WHO_AM_I=0x70：MPU6500，寄存器布局与 6050 相同 */
+    f.regs[0x75] = 0x70;
+    imu660ra_init(&m, b, 0);
+    CHECK(!imu660ra_tick(&m, 0));
+    CHECK(m.state == 1 && m.address == 0x18 && m.whoami == 0x70);
+    /* MPU 路径：复位 → 时钟 → DLPF/采样率/量程/中断，逐项校验回读 */
+    CHECK(!imu660ra_tick(&m, 0));
+    CHECK(f.regs[0x6b] == 0x80 && m.state == 2);
+    CHECK(!imu660ra_tick(&m, 99999));
+    now = 100000;
+    for (k = 0; k < 6; k++) {
+        CHECK(!imu660ra_tick(&m, now));
+        now = m.deadline_us;
+    }
+    CHECK(f.regs[0x6b] == 0x01 && f.regs[0x1a] == 3 && f.regs[0x19] == 4 &&
+          f.regs[0x1b] == 8 && f.regs[0x1c] == 8 && f.regs[0x38] == 1);
+    CHECK(m.state == 8);
+    /* 数据就绪后连读 0x3B 起 14 字节：加速度在前、温度居中、陀螺在后 */
     f.regs[0x3a] = 1;
     f.regs[0x3b] = 0x20;
     f.regs[0x3d] = 0xff;
     f.regs[0x3e] = 0xff;
+    f.regs[0x41] = 0x11; f.regs[0x42] = 0x02; /* 温度原始值 0x1102 */
     f.regs[0x43] = 0x80;
     f.regs[0x44] = 0;
     f.regs[0x45] = 0;
     f.regs[0x46] = 0x83;
-    CHECK(mpu6050_tick(&m, now));
+    CHECK(imu660ra_tick(&m, m.deadline_us));
     CHECK(m.valid && m.accel[0] == 8192 && m.accel[1] == -1 && m.gyro[0] == -32768 &&
           m.gyro[1] == 131);
-    CHECK(m.sampled_us == now && m.seq == 1);
+    CHECK(m.temperature == 0x1102 && m.seq == 1 && m.deadline_us == m.sampled_us + 5000u);
+    /* 未就绪 20ms 新鲜度语义一致 */
     f.regs[0x3a] = 0;
-    CHECK(!mpu6050_tick(&m, now + 25000));
+    CHECK(!imu660ra_tick(&m, m.deadline_us + 5000));
+    CHECK(m.valid);
+    CHECK(!imu660ra_tick(&m, m.deadline_us + 25000));
     CHECK(!m.valid);
+    /* NACK 计一次错误 */
     f.nack = 1;
-    CHECK(!mpu6050_tick(&m, now + 30000));
-    CHECK(m.errors == 1 && !m.valid);
-    f.nack = 0;
-    f.wrong_who = 1;
-    CHECK(!mpu6050_tick(&m, m.deadline_us));
-    CHECK(m.errors == 2);
+    CHECK(!imu660ra_tick(&m, m.deadline_us));
+    CHECK(m.errors == 1 && m.state == 0);
     ++checks;
 }
 static void test_encoder(void) {
@@ -892,11 +960,12 @@ int main(void) {
     test_drive();
     test_pd42_replies();
     test_pd42_early_reply_diag();
-    test_imu();
+    test_imu660ra();
+    test_mpu6500();
     test_encoder();
     test_pd42_sched();
     test_servo();
-    printf("PASS: %u firmware groups (wire, safety, axes, PD42 packets/transactions, MPU6050, encoder, "
+    printf("PASS: %u firmware groups (wire, safety, axes, PD42 packets/transactions, IMU660RA, encoder, "
            "PD42 bus scheduling, servo PWM)\n",
            checks);
     return 0;

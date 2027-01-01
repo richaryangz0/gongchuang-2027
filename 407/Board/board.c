@@ -3,6 +3,10 @@
 #include "safety.h"
 #include "servo.h"
 #include <string.h>
+#if BOARD_UART_LOG
+#include "uart_log.h"
+extern volatile uint32_t usb_isr_count;
+#endif
 #if BOARD_USB_ENABLE
 #include "usb_core.h"
 #include "usbd_core.h"
@@ -177,7 +181,7 @@ void EXTI1_IRQHandler(void) { /* 编码器 2 Z 相（PC1） */
 }
 #if BOARD_SERVO_ENABLE
 /* ---- 舵机 PWM：TIM2 三通道，50Hz / 0.5–2.5ms ----
- * CH1=PA15（云台）、CH2=PB3（后转盘）、CH3=PB10（夹爪），全 270° 舵机。
+ * CH1=PA15（云台）、CH2=PB3（夹爪）、CH3=PB10（后转盘），全 270° 舵机。
  * 计数时钟目标 500kHz（每计数 2µs），周期 10000 计数 = 20ms。
  * 分频按 RCC 实际时钟运行时计算：即使 HSE 起振失败掉回 HSI，PWM 频率仍正确。
  * TIM2 是通用定时器，不需要 TIM_CtrlPWMOutputs（那是 TIM1/TIM8 高级定时器）。 */
@@ -391,15 +395,22 @@ void board_init(void) {
     RNG_Cmd(DISABLE);
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1, ENABLE);
+#if BOARD_USB_ENABLE
+    gpio_af(GPIOA, GPIO_Pin_9, GPIO_AF_USART1, 9, 9); /* PA10 保持复位输入，RE=0。 */
+#else
     gpio_af(GPIOA, GPIO_Pin_9 | GPIO_Pin_10, GPIO_AF_USART1, 9, 10);
+#endif
     USART_StructInit(&u);
     u.USART_BaudRate = 921600;
 #if BOARD_USB_ENABLE
     u.USART_Mode = USART_Mode_Tx; /* USB 配置下 USART1 只保留文本诊断 TX。 */
 #endif
     USART_Init(USART1, &u);
-#if !BOARD_USB_ENABLE
+#if !BOARD_USB_ENABLE || BOARD_UART_LOG
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_DMA2, ENABLE);
+    USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
+#endif
+#if !BOARD_USB_ENABLE
     n.NVIC_IRQChannel = USART1_IRQn;
     n.NVIC_IRQChannelPreemptionPriority = 1;
     n.NVIC_IRQChannelSubPriority = 0;
@@ -407,7 +418,6 @@ void board_init(void) {
     NVIC_Init(&n);
     USART_ITConfig(USART1, USART_IT_RXNE, ENABLE);
     USART_ITConfig(USART1, USART_IT_ERR, ENABLE);
-    USART_DMACmd(USART1, USART_DMAReq_Tx, ENABLE);
 #endif
     USART_Cmd(USART1, ENABLE);
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
@@ -417,6 +427,59 @@ void board_init(void) {
     IWDG_Enable();
 }
 uint32_t board_boot_id(void) { return boot_id; }
+#if BOARD_UART_LOG
+static UartLog log_queue;
+
+void board_log_write(const char *line) {
+    (void)uart_log_push(&log_queue, boot_id, board_micros(), line);
+}
+
+/* USART1_TX = DMA2 Stream7 Channel4。无中断，无轮询等待，日志不参与平台故障判定。 */
+static void log_dma_tick(uint32_t now) {
+    const uint32_t errors = DMA_HISR_TEIF7 | DMA_HISR_DMEIF7 | DMA_HISR_FEIF7;
+    const UartLogLine *line;
+    uint32_t enabled, flags;
+    UartLogAction action;
+    if (!log_queue.count)
+        return;
+    enabled = DMA2_Stream7->CR & DMA_SxCR_EN;
+    flags = DMA2->HISR;
+    action = uart_log_step(&log_queue, now, enabled != 0, (flags & DMA_HISR_TCIF7) != 0,
+                           (flags & errors) != 0);
+    if (action == LOG_ABORT)
+        DMA_Cmd(DMA2_Stream7, DISABLE);
+    if (action != LOG_START)
+        return;
+    line = &log_queue.lines[log_queue.head];
+    DMA2->HIFCR = DMA_HIFCR_CTCIF7 | DMA_HIFCR_CHTIF7 | DMA_HIFCR_CTEIF7 |
+                  DMA_HIFCR_CDMEIF7 | DMA_HIFCR_CFEIF7;
+    DMA2_Stream7->CR = DMA_Channel_4 | DMA_DIR_MemoryToPeripheral | DMA_MemoryInc_Enable;
+    DMA2_Stream7->PAR = (uint32_t)&USART1->DR;
+    DMA2_Stream7->M0AR = (uint32_t)line->data;
+    DMA2_Stream7->NDTR = line->len;
+    __DMB();
+    DMA_Cmd(DMA2_Stream7, ENABLE);
+}
+
+int board_log_service(uint32_t now) {
+    static uint32_t last;
+    static int started;
+    static char line[160];
+    log_dma_tick(now);
+    if (started && (uint32_t)(now - last) < 1000000u)
+        return 0;
+    started = 1;
+    last = now;
+    snprintf(line, sizeof(line),
+             "uart role=%s usb=%u state=%u isr=%lu sysclk=%lu drop=%lu dmaerr=%lu",
+             BOARD_USB_TEST == 9 ? "bench" : (BOARD_CHASSIS_ENABLE ? "chassis" : "inputs"),
+             (unsigned)board_usb_configured(), (unsigned)USB_OTG_dev.dev.device_status,
+             (unsigned long)usb_isr_count, (unsigned long)SystemCoreClock,
+             (unsigned long)log_queue.dropped, (unsigned long)log_queue.dma_errors);
+    board_log_write(line);
+    return 1;
+}
+#endif
 #if !BOARD_USB_ENABLE
 void USART1_IRQHandler(void) {
     uint32_t sr = USART1->SR;
@@ -533,7 +596,7 @@ void board_usb_init(void) {
 }
 #endif
 /* ---- 硬件 I2C1（PB6=SCL / PB7=SDA，AF4）----
- * MPU6050 地址 0x68（7 位，AD0 下拉）。标准模式 100kHz。
+ * IMU660RA（ICM-42605）地址由驱动探测（0x18/0x19/0x68/0x69）。标准模式 100kHz。
  * 初始化用 SPL 算 CCR/TRISE；传输用寄存器级实现并带 3ms 超时（与旧软件 I2C 一致）。 */
 #define I2C_TIMEOUT_US 3000u
 #define I2C1_TRANSFER_ERRORS (I2C_SR1_AF | I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_OVR)
@@ -758,10 +821,9 @@ static int i2c1_read_register(uint8_t address, uint8_t reg, uint8_t *p, uint8_t 
     if (!i2c1_addr((uint8_t)(address << 1), 0))
         return i2c1_read_error(0);
     if (!i2c1_send(reg)) {
-        /* A runtime read has only sent the register pointer at this point. */
-        if ((reg == 0x3au && n == 1u) || (reg == 0x3bu && n == 14u))
-            return i2c1_read_error(1);
-        return i2c1_abort();
+        /* 寄存器指针还没发出去，payload 未开始：读操作无副作用，单次重试安全。
+         * 芯片无关——读失败时从机没收到任何地址/指针，不会有清状态副作用。 */
+        return i2c1_read_error(1);
     }
     if (!i2c1_start())
         return i2c1_abort();
@@ -865,7 +927,15 @@ static void i2c1_configure(void) {
     I2C_InitTypeDef i;
     I2C_StructInit(&i);
     i.I2C_Mode = I2C_Mode_I2C;
-    i.I2C_ClockSpeed = 100000;
+    /* 2026-12-31 信号完整性实验：装车后 IMU 出现随机 SDA 被拉低 + BERR
+     * （抓包 dt 17～28 s 不规律、canrx=0、失败点漂移在 ADDR/读中途/写指针），
+     * 台架上 25 分钟才 1 次。先降速验证是否为边沿/上拉不足：50 kHz 下
+     * 14 字节连读约 2.7 ms，仍小于 5 ms 采样周期。默认回到 100 kHz 前
+     * 需确认失败率已由硬件上拉或走线解决。 */
+#ifndef BOARD_IMU_I2C_KHZ
+#define BOARD_IMU_I2C_KHZ 50
+#endif
+    i.I2C_ClockSpeed = (uint32_t)BOARD_IMU_I2C_KHZ * 1000u;
     i.I2C_DutyCycle = I2C_DutyCycle_2;
     i.I2C_OwnAddress1 = 0;
     i.I2C_Ack = I2C_Ack_Enable;
@@ -873,8 +943,8 @@ static void i2c1_configure(void) {
     I2C_Init(I2C1, &i);
     I2C_Cmd(I2C1, ENABLE);
 }
-MPU6050Bus board_imu_bus(void) {
-    MPU6050Bus b;
+Imu660RaBus board_imu_bus(void) {
+    Imu660RaBus b;
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_I2C1, ENABLE);
     GPIO_PinAFConfig(GPIOB, GPIO_PinSource6, GPIO_AF_I2C1);
@@ -904,19 +974,51 @@ static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n)
     mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
+#if BOARD_USB_TEST == 9
+/* 动作发送闸门：仅在显式授权后、且目标为机械臂 5/6 轴时允许发出动作帧。
+ * 一次授权只覆盖一笔事务，调用方完成或中止后必须立即 disarm。 */
+static int bench_action_gate;
+int board_can_action_arm(uint8_t address) {
+    if (address != 5u && address != 6u)
+        return 0;
+    bench_action_gate = 1;
+    return 1;
+}
+void board_can_action_disarm(void) { bench_action_gate = 0; }
+#endif
 static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
-#if BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 9
+    /* 装车台架：只读走 board_can_probe_start；动作事务必须先经
+     * board_can_action_arm() 授权，且只允许机械臂两轴（标准帧 5/6）。
+     * 底盘四轮 1-4 在任何情况下都不接受动作帧。 */
+    if (!bench_action_gate || (id != 5u && id != 6u)) {
+        (void)p;
+        (void)n;
+        return -1;
+    }
+    return can_send_data(id, 0, p, n);
+#elif BOARD_USB_TEST == 8
     return can_send_data(id, id >= 0x1000u, p, n);
 #else
     return can_send_data(id, 1, p, n);
 #endif
 }
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
+#if BOARD_USB_TEST == 9
+    /* 台架只读白名单：0x23~0x32 的读参数组（相电流、母线电压、累计脉冲、转速、
+     * 位置、误差、运行状态、堵转、使能、到位）、0x94 回零参数、0x96 回零状态。
+     * 其余功能一律拒绝，避免把只读通道变成任意写入。 */
+    if (!address || address > 6u || extended != (address <= 4u) ||
+        !((function >= 0x23u && function <= 0x32u) || function == 0x94u || function == 0x96u))
+        return -1;
+#endif
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
         return -1;
+    CAN_ClearFlag(MOTOR_CAN, CAN_FLAG_LEC);
     return can_send_data(extended ? (0x1000u | address) : address, extended,
                          request.bytes, request.len);
 }
@@ -942,6 +1044,8 @@ PD42Bus board_can_bus(void) {
     b.abort = can_abort;
     return b;
 }
+static uint32_t can_rx_total;
+uint32_t board_can_rx_count(void) { return can_rx_total; }
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len) {
     CanRxMsg m;
     if (CAN_GetFlagStatus(MOTOR_CAN, CAN_FLAG_BOF) != RESET)
@@ -949,6 +1053,7 @@ int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint
     if (!CAN_MessagePending(MOTOR_CAN, CAN_FIFO0))
         return 0;
     CAN_Receive(MOTOR_CAN, CAN_FIFO0, &m);
+    ++can_rx_total; /* IMU 抓包旁证：判断 I2C 失败是否与 CAN 接收中断同期 */
     *extended = m.IDE == CAN_Id_Extended;
     *remote = m.RTR != CAN_RTR_Data;
     *id = *extended ? m.ExtId : m.StdId;

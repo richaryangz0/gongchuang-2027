@@ -51,9 +51,9 @@ struct CmdMsg {
 struct ImuMsg {
     uint32_t seq;         // 帧头 SEQ（丢帧检测用）
     uint32_t ts_us;       // F407 采样时刻 µs（轮询开始，非 DRDY 同步）
-    int16_t  accel[3];    // accel/8192 → g
-    int16_t  gyro[3];     // gyro/65.5 → °/s；gyro×π/(180×65.5) → rad/s
-    int16_t  temp;        // temp/340 + 36.53 → °C
+    int16_t  accel[3];    // accel/8192 → g（IMU660RA 配 ±4g，与旧 MPU6050 常量一致）
+    int16_t  gyro[3];     // gyro/65.5 → °/s；gyro×π/(180×65.5) → rad/s（±500°/s）
+    int16_t  temp;        // 仅诊断。MPU6050: temp/340 + 36.53；IMU660RA: temp/132.48 + 25
     uint16_t sample_seq;  // 成功新样本 +1；TX 忙丢遥测会跳号
 };
 

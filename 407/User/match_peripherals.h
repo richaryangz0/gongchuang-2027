@@ -10,6 +10,7 @@ int match_encoder_frame(WireFrame *out, uint32_t now);
 int match_imu_frame(WireFrame *out, uint32_t now);
 int match_display_receive(const WireFrame *frame);
 void match_display_tick(uint32_t now);
+void match_log_report(uint8_t state, uint16_t faults, uint32_t parse_errors);
 
 /* IMU 诊断探针（BOARD_IMU_TRACE=1 时可用）：经 CDC 发一条当前状态与
  * 最近一次失败现场的文本行。正常构建中不编译。 */

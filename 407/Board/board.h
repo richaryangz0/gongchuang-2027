@@ -8,7 +8,7 @@
  *
  * 分层关系（单向依赖，往下引用）：
  *   main.c ──调用──> 本层(初始化硬件) + Core 各头文件(跑逻辑)
- *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、MPU6050Bus 等）
+ *   board.c ──借用──> Core 里的类型/常量/接口定义（PD42Bus、Imu660RaBus 等）
  *   Core 层源文件 ──只依赖自己，不碰寄存器，可在电脑上单独测试。
  *
  * 注意：本层是 F407 特有写法最集中的地方（AF 复用、SYSCFG、双 CAN、硬件 I2C、
@@ -19,7 +19,7 @@
 #define GC_BOARD_H
 #include "wire.h"
 #include "pd42.h"
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include "encoder.h"
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
@@ -31,7 +31,7 @@
 #endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
-#define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4），AD0 下拉 → 0x68 */
+#define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4）；IMU660RA 地址由探测得出 */
 #endif
 
 /* ---- 独立里程计编码器（PD-1503-ENC ABZ，TIM 编码器接口模式四倍频）----
@@ -68,7 +68,7 @@
 
 /* ---- 舵机 PWM（TIM2，50Hz，0.5–2.5ms 对应 0–270°）----
  * 2026-12-07 冻结（见 引脚使用表.md）：三路全 270° 舵机，同一定时器 TIM2：
- *   CH1=PA15（云台，AF1）、CH2=PB3（后转盘，AF1）、CH3=PB10（夹爪，AF1）。
+ *   CH1=PA15（云台，AF1）、CH2=PB3（夹爪，AF1）、CH3=PB10（后转盘，AF1）。
  * PA15(JTDI)/PB3(JTDO) 是 JTAG 脚：F407 无 SWJ_CFG 寄存器，配置成 AF1 后
  * 自动脱离 JTAG（ST-Link 仍走 SWD，不受影响）。
  * 计数时钟 500kHz、周期 10000 计数，角度换算见 Core/servo.h。
@@ -137,6 +137,7 @@
  *     6 = PC 发起的六电机 CAN 只读通信测试；
  *     7 = 地址 1 单台空载转速台架，显式启动一次，完成后锁定。
  *     8 = 六电机只读/压力诊断及单次空载组转速测试。
+ *     9 = 综合台架（CAN6、IMU、编码器、舵机、串口屏）。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
  * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
 #ifndef BOARD_USB_ENABLE
@@ -144,6 +145,12 @@
 #endif
 #ifndef BOARD_USB_TEST
 #define BOARD_USB_TEST 0
+#endif
+/* USB 主循环和综合台架专用。旧的 USART1 二进制模式独占同一 DMA 流。 */
+#define BOARD_UART_LOG (BOARD_USB_ENABLE && (BOARD_USB_TEST == 0 || BOARD_USB_TEST == 9))
+#if BOARD_UART_LOG
+void board_log_write(const char *line);  /* 主循环调用，一条可打印 ASCII，允许末尾 CRLF */
+int board_log_service(uint32_t now);    /* 非阻塞。启动及以后每秒返回一次 1 */
 #endif
 #if BOARD_CHASSIS_ENABLE && (BOARD_USB_TEST || BOARD_CAN_SCHED_ENABLE || BOARD_SERVO_ENABLE || BOARD_BT_ENABLE || !BOARD_USB_ENABLE || !BOARD_IMU_ENABLE || !BOARD_LCD_ENABLE || !BOARD_ENC_ENABLE)
 #error "Chassis requires USB, IMU, LCD, encoder and exclusive ownership of CAN1"
@@ -159,6 +166,9 @@
 #endif
 #if BOARD_USB_TEST == 4 && !BOARD_ENC_ENABLE
 #error "BOARD_USB_TEST=4 (encoder test) requires BOARD_ENC_ENABLE=1"
+#endif
+#if BOARD_USB_TEST == 9 && (!BOARD_IMU_ENABLE || !BOARD_ENC_ENABLE || !BOARD_LCD_ENABLE || !BOARD_SERVO_ENABLE || BOARD_CAN_SCHED_ENABLE || BOARD_BT_ENABLE)
+#error "Use build-407.ps1 -BenchAll for the integrated bench configuration"
 #endif
 
 /* ---- 初始化与系统 ---- */
@@ -200,8 +210,8 @@ void board_servo_set_counts(int channel, unsigned counts);
 #endif
 
 /* ---- IMU（硬件 I2C1）---- */
-/* 返回 MPU6050 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
-MPU6050Bus board_imu_bus(void);
+/* 返回 IMU660RA 使用的 I2C 总线接口（含 read/write 回调，由硬件 I2C1 实现）。 */
+Imu660RaBus board_imu_bus(void);
 #if BOARD_USB_TEST == 5 || BOARD_IMU_TRACE
 typedef struct {
     uint16_t wait_flag, sr1, sr2;
@@ -254,13 +264,23 @@ int board_usb_configured(void); /* 主机完成 SET_CONFIGURATION 后为 1（诊
 /* 返回 PD42 电机使用的 CAN 总线接口（send/poll/abort 回调，由 CAN1 实现）。 */
 PD42Bus board_can_bus(void);
 uint32_t board_can_esr(void);
+/* CAN 接收帧累计数（诊断旁证：IMU 抓包用它判断 I2C 失败是否与 CAN 活动同期）。 */
+uint32_t board_can_rx_count(void);
+#if BOARD_USB_TEST == 9
+/* 装车台架动作闸门：只允许机械臂 5/6 轴（标准帧）。返回 0 表示地址不在白名单。 */
+int board_can_action_arm(uint8_t address);
+void board_can_action_disarm(void);
+#endif
 /* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
 /* 私有协议只读探测。标准帧地址 1..127，扩展帧地址 1..15。 */
 int board_can_probe_start(uint8_t address, int extended, uint8_t function);
+uint32_t board_can_tsr(void);
+#endif
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
 int board_can_probe_bitrate(unsigned kbps);
 #endif
 #endif

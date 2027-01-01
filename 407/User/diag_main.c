@@ -5,7 +5,7 @@
 
 #if BOARD_USB_TEST
 /* ---------------------------------------------------------------------------
- * USB 测试固件 + 枚举诊断。只有 CAN 专项模式初始化 CAN。
+ * USB 测试固件 + 枚举诊断。CAN 专项和综合台架模式初始化 CAN。
  *   BOARD_USB_TEST == 1：回环测试，收什么发回什么（VCP_DataRx 内回环）。
  *   BOARD_USB_TEST == 2：舵机指令测试，模拟 Pi 经 CDC 下发指令。
  * 诊断输出走 USART1(PA9/PA10) 921600-8-N-1，每秒一行（阻塞发送）：
@@ -14,6 +14,7 @@
  *   isr   → OTG_FS 中断次数。插线后一直为 0 = 中断路径断；增长 = 中断正常。
  *   state → 1=DEFAULT(主机没完成SET_ADDRESS) 2=ADDRESSED 3=CONFIGURED(枚举成功)。
  * ------------------------------------------------------------------------- */
+#if BOARD_USB_TEST != 9 /* 综合台架由 board_log_service 独占 USART1。 */
 #include "usb_core.h"
 
 extern USB_OTG_CORE_HANDLE USB_OTG_dev;
@@ -51,30 +52,14 @@ static void diag_line(void) {
     diag_u32(USB_OTG_dev.dev.device_status);
     diag_str("\r\n");
 }
+#endif
 
 /* 把 u32/i32 转成十进制字符串写入缓冲区（返回写后的指针）。
- * 供各测试 main 拼 CDC 文本上报行用；不依赖 printf/浮点，裸机安全。 */
-static char *put_u32(char *p, uint32_t v) {
-    char t[10];
-    int n = 0;
-    do {
-        t[n++] = (char)('0' + v % 10u);
-        v /= 10u;
-    } while (v);
-    while (n)
-        *p++ = t[--n];
-    return p;
-}
-static char *put_i32(char *p, int32_t v) {
-    uint32_t u;
-    if (v < 0) {
-        *p++ = '-';
-        u = (uint32_t)(-(int64_t)v);
-    } else {
-        u = (uint32_t)v;
-    }
-    return put_u32(p, u);
-}
+ * 编码器、IMU、CAN6、单轮和六轴调速诊断共用这些 CDC 文本格式化函数。
+ * 只在用到的构建里定义，避免其他诊断档出现“声明未引用”警告。 */
+#if BOARD_USB_TEST >= 4 && BOARD_USB_TEST <= 8
+#include "diag_text.h"
+#endif
 
 #if BOARD_USB_TEST == 1
 int main(void) {
@@ -107,22 +92,34 @@ int main(void) {
  * safety/ARM 门控，不经此测试通路。
  * ------------------------------------------------------------------------- */
 #include "servo.h"
+#include <stdio.h>
 
 extern int vcp_rx_byte(uint8_t *b);
 extern void vcp_tx_str(const char *s);
 
-/* 行解析：'s'+数字 → 角度；'x' → 脱力；其余 err。 */
+/* 行解析：s<角度>=0 路（兼容旧脚本）；s<路>:<角度> 指定 0..2 路；
+ * x 三路全脱力、x<路> 单路脱力；其余 err。 */
 static void servo_cmd_line(char *line, unsigned len) {
+    char msg[32];
     long angle = 0;
-    unsigned i, pwm;
+    unsigned i, pwm, ch = 0;
     int neg = 0;
-    char b[11];
-    int n = 10;
     if (len < 1u)
         return;
-    if (line[0] == 'x' && len == 1u) {
-        board_servo_set_counts(0, servo_pwm_off());
-        vcp_tx_str("ok off\r\n");
+    if (line[0] == 'x') {
+        if (len == 1u) {
+            for (i = 0; i < 3u; i++)
+                board_servo_set_counts((int)i, servo_pwm_off());
+            vcp_tx_str("ok off all\r\n");
+            return;
+        }
+        if (len == 2u && line[1] >= '0' && line[1] <= '2') {
+            board_servo_set_counts((int)(line[1] - '0'), servo_pwm_off());
+            snprintf(msg, sizeof(msg), "ok off ch=%c\r\n", line[1]);
+            vcp_tx_str(msg);
+            return;
+        }
+        vcp_tx_str("err cmd\r\n");
         return;
     }
     if (line[0] != 's' || len < 2u) {
@@ -130,7 +127,12 @@ static void servo_cmd_line(char *line, unsigned len) {
         return;
     }
     i = 1;
-    if (line[i] == '-') {
+    /* 三路选择：仅当形如 s<0..2>: 时才解析，避免与旧 s<角度> 冲突 */
+    if (i + 1u < len && line[i] >= '0' && line[i] <= '2' && line[i + 1u] == ':') {
+        ch = (unsigned)(line[i] - '0');
+        i += 2u;
+    }
+    if (i < len && line[i] == '-') {
         neg = 1;
         i++;
     }
@@ -150,15 +152,9 @@ static void servo_cmd_line(char *line, unsigned len) {
     if (neg)
         angle = -angle;
     pwm = servo_pwm_from_angle((int)angle);
-    board_servo_set_counts(0, pwm);
-    b[10] = 0;
-    if (!pwm)
-        b[--n] = '0';
-    while (pwm && n)
-        b[--n] = (char)('0' + (pwm % 10u)), pwm /= 10u;
-    vcp_tx_str("ok pwm=");
-    vcp_tx_str(&b[n]);
-    vcp_tx_str("\r\n");
+    board_servo_set_counts((int)ch, pwm);
+    snprintf(msg, sizeof(msg), "ok ch=%u pwm=%u\r\n", ch, pwm);
+    vcp_tx_str(msg);
 }
 
 int main(void) {
@@ -169,7 +165,7 @@ int main(void) {
     board_init();
     board_servo_init(); /* 比较值 0：无脉冲，舵机脱力 */
     board_usb_init();
-    diag_str("\r\nservo-test: s<deg> / x\r\n");
+    diag_str("\r\nservo-test: s<deg>=ch0 / s<ch>:<deg> ch0..2 / x[ch]\r\n");
     for (;;) {
         board_watchdog_feed();
         while (vcp_rx_byte(&byte)) {
@@ -366,7 +362,8 @@ int main(void) {
 }
 #elif BOARD_USB_TEST == 5
 /* ---------------------------------------------------------------------------
- * IMU 测试（MPU6050，硬件 I2C1：PB6=SCL / PB7=SDA，AD0 下拉 → 地址 0x68）：
+ * IMU 测试（逐飞 IMU660RA / ICM-42605，硬件 I2C1：PB6=SCL / PB7=SDA，
+ * I2C 地址由驱动探测：0x18/0x19/0x68/0x69）：
  * 纯输入测试，不跑安全核心/CAN/舵机/编码器。直接初始化 I2C1，不依赖
  * BOARD_IMU_ENABLE（那是正式固件里"是否采样并上传 IMU 帧"的开关）。
  *   CDC 每 200ms 上报一行（imu.valid 有效才发）：
@@ -380,16 +377,16 @@ int main(void) {
  *   2) 绕某轴转：对应 g 轴明显变化；
  *   3) 静止平放：a 的 z 轴 ≈ ±1000，x/y 接近 0；
  *   4) 温度接近室温。
- * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/340 + 36.53。
+ * 换算（文档）：°/s = raw×2/131，g = raw/8192，°C = raw/132.48 + 25。
  * 每秒输出状态，失败时另记失败步骤、寄存器与总线现场。
  * ------------------------------------------------------------------------- */
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include <stdio.h>
 
 extern void vcp_tx_str(const char *s);
 
 /* Observe existing transactions; never issue an extra read of INT_STATUS. */
-static MPU6050Bus imu_hardware;
+static Imu660RaBus imu_hardware;
 static struct {
     char op;
     uint8_t reg, value;
@@ -409,13 +406,14 @@ static int observe_write(void *ctx, uint8_t address, uint8_t reg, uint8_t value)
     imu_io.ok = imu_hardware.write(ctx, address, reg, value);
     return imu_io.ok;
 }
-static void imu_diag_status(const MPU6050 *m) {
-    char line[144];
+static void imu_diag_status(const Imu660Ra *m) {
+    char line[160];
     unsigned pins = board_imu_line_levels();
     snprintf(line, sizeof(line),
-             "imu-state boot=%lu state=%u valid=%u seq=%u errors=%lu scl=%u sda=%u\r\n",
+             "imu-state boot=%lu state=%u valid=%u seq=%u errors=%lu addr=%02X who=%02X scl=%u sda=%u\r\n",
              (unsigned long)board_boot_id(), (unsigned)m->state, (unsigned)m->valid,
-             (unsigned)m->seq, (unsigned long)m->errors, pins & 1u, (pins >> 1) & 1u);
+             (unsigned)m->seq, (unsigned long)m->errors, (unsigned)m->address,
+             (unsigned)m->whoami, pins & 1u, (pins >> 1) & 1u);
     vcp_tx_str(line);
 }
 static void imu_diag_failure(unsigned phase) {
@@ -438,10 +436,10 @@ static void imu_diag_failure(unsigned phase) {
 static int32_t gyro_cds(int16_t raw) { return (int32_t)raw * 200 / 131; }
 /* 加速度 mg = raw×125/1024（g = raw/8192，×1000 得 mg）。 */
 static int32_t accel_mg(int16_t raw) { return (int32_t)raw * 125 / 1024; }
-/* 温度 °C ×10 = raw×10/340 + 365（°C = raw/340 + 36.53）。 */
-static int32_t temp_x10(int16_t raw) { return (int32_t)raw * 10 / 340 + 365; }
+/* 温度 °C ×10 = raw×1000/13248 + 250（°C = raw/132.48 + 25，ICM-42605 换算）。 */
+static int32_t temp_x10(int16_t raw) { return (int32_t)raw * 1000 / 13248 + 250; }
 
-static char *imu_report(char *p, const MPU6050 *m) {
+static char *imu_report(char *p, const Imu660Ra *m) {
     int i;
     memcpy(p, "imu g=", 6u);
     p += 6;
@@ -467,8 +465,8 @@ static char *imu_report(char *p, const MPU6050 *m) {
 }
 
 int main(void) {
-    MPU6050 imu;
-    MPU6050Bus observed;
+    Imu660Ra imu;
+    Imu660RaBus observed;
     char line[80];
     char *p;
     uint32_t last_rpt = 0, last_status = 0;
@@ -478,14 +476,14 @@ int main(void) {
     observed.ctx = imu_hardware.ctx;
     observed.read = observe_read;
     observed.write = observe_write;
-    mpu6050_init(&imu, observed, 0x68, board_micros());
+    imu660ra_init(&imu, observed, board_micros());
     diag_line();
     vcp_tx_str("\r\nimu-test: report per 200ms\r\n");
     for (;;) {
         unsigned phase = imu.state;
         uint32_t errors = imu.errors;
         board_watchdog_feed();
-        mpu6050_tick(&imu, board_micros());
+        imu660ra_tick(&imu, board_micros());
         if (imu.errors != errors)
             imu_diag_failure(phase);
         if (imu.valid && (uint32_t)(board_micros() - last_rpt) >= 200000u) {
@@ -503,26 +501,11 @@ int main(void) {
     }
 }
 #elif BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+#include "can_probe.h"
 #include "usbd_cdc_vcp.h"
 #if BOARD_USB_TEST == 8
 #include "can6_speed.h"
 #endif
-
-/* CDC 每条 R E 01 或 R S 01 只查询一个节点。收到命令前 CAN 不发送。 */
-typedef struct {
-    uint32_t started;
-    uint32_t last_finished;
-    int mailbox;
-    uint8_t address;
-    char format;
-    int active;
-    PD42Request request;
-    uint32_t reply_id;
-    uint8_t reply[10], reply_length;
-    int reply_extended;
-    int quiet;
-    const char *status;
-} CanProbe;
 
 typedef struct {
     uint32_t started, duration, next, period;
@@ -531,69 +514,6 @@ typedef struct {
     char workload;
     int active, pending;
 } CanLoad;
-
-static unsigned hex_value(char c) {
-    if (c >= '0' && c <= '9')
-        return (unsigned)(c - '0');
-    if (c >= 'A' && c <= 'F')
-        return (unsigned)(c - 'A' + 10);
-    return 16u;
-}
-
-static char *hex_write(char *p, uint32_t value, unsigned digits) {
-    static const char hex[] = "0123456789ABCDEF";
-    while (digits)
-        *p++ = hex[(value >> (4u * --digits)) & 15u];
-    return p;
-}
-
-static char *append(char *p, const char *text) {
-    while (*text)
-        *p++ = *text++;
-    return p;
-}
-
-static void can_error_snapshot(void) {
-    const uint32_t esr = CAN1->ESR;
-    const uint32_t tsr = CAN1->TSR;
-    char line[32], *p = append(line, "CAN6 ERR ");
-    p = hex_write(p, esr, 8);
-    *p++ = ' ';
-    p = hex_write(p, tsr, 8);
-    p = append(p, "\r\n");
-    *p = 0;
-    vcp_tx_str(line);
-}
-
-static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
-                       int extended, int32_t value, const uint8_t *data) {
-    char line[80], *p = append(line, "CAN6 ");
-    unsigned k;
-    probe->active = 0;
-    probe->last_finished = now;
-    probe->status = status;
-    if (probe->quiet)
-        return;
-    *p++ = probe->format;
-    *p++ = ' ';
-    p = hex_write(p, probe->address, 2);
-    *p++ = ' ';
-    p = append(p, status);
-    if (data) {
-        *p++ = ' ';
-        *p++ = extended ? 'E' : 'S';
-        *p++ = ' ';
-        p = hex_write(p, id, 8);
-        *p++ = ' ';
-        p = put_i32(p, value);
-        *p++ = ' ';
-        for (k = 0; k < probe->request.reply_len; ++k)
-            p = hex_write(p, data[k], 2);
-    }
-    p = append(p, "\r\n");
-    *p = 0;
-    vcp_tx_str(line);
-}
 
 static void can_preview(char format, const PD42Request *r) {
     char line[64], *p = append(line, "CAN6 PREVIEW ");
@@ -628,95 +548,6 @@ static void can_preview_motor(char format, uint8_t address) {
     if (pd42_enable(&r, address, 0)) can_preview(format, &r);
     if (pd42_brake(&r, address)) can_preview(format, &r);
     vcp_tx_str("CAN6 PREVIEW END\r\n");
-}
-
-static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *data, uint8_t len,
-                     int32_t *value) {
-    if (len >= 3u && data[0] == 0xc5 && data[1] == probe->address &&
-        data[2] == probe->request.bytes[2]) {
-        probe->reply_length = 0;
-        probe->reply_id = id;
-        probe->reply_extended = extended;
-    } else if (!probe->reply_length || id != probe->reply_id || extended != probe->reply_extended) {
-        return 0;
-    }
-    if (probe->reply_length + len > probe->request.reply_len) {
-        probe->reply_length = 0;
-        return 0;
-    }
-    memcpy(probe->reply + probe->reply_length, data, len);
-    probe->reply_length = (uint8_t)(probe->reply_length + len);
-    if (probe->reply_length != probe->request.reply_len)
-        return 0;
-    probe->reply_length = 0;
-    return pdxx_read_match_reply(&probe->request, probe->reply, probe->request.reply_len, value);
-}
-
-static void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
-    unsigned i;
-    int tx = 0;
-    if (probe->active) {
-        tx = probe->mailbox < 0 ? 1 : bus->poll(bus->ctx, probe->mailbox);
-        if (tx == 0 && now - probe->started < 30000u)
-            return; /* TX 确认前先保留 FIFO 内可能已到的驱动器响应。 */
-        if (tx > 0)
-            probe->mailbox = -1;
-    }
-    /* 空闲也清接收 FIFO，避免把积压帧用于下一笔测试。 */
-    for (i = 0; i < 8u; ++i) {
-        uint32_t id;
-        uint8_t data[8], length;
-        int extended, remote, reply;
-        int32_t value = 0;
-        int received = board_can_read(&id, &extended, &remote, data, &length);
-        if (received <= 0) {
-            if (received < 0 && probe->active) {
-                can_error_snapshot();
-                if (probe->mailbox >= 0)
-                    bus->abort(bus->ctx, probe->mailbox);
-                can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
-            }
-            break;
-        }
-        if (probe->active && tx > 0 && !remote) {
-            reply = can_reply(probe, id, extended, data, length, &value);
-            if (reply)
-                can_report(probe, now, reply > 0 ? "OK" : "REJECT", id, extended, value, probe->reply);
-        }
-    }
-    if (probe->active && (tx < 0 || now - probe->started >= 30000u)) {
-        can_error_snapshot();
-        if (probe->mailbox >= 0)
-            bus->abort(bus->ctx, probe->mailbox);
-        can_report(probe, now, tx > 0 ? "NO_REPLY" : "TX_ERROR", 0, 0, 0, 0);
-    }
-}
-
-static void can_start_probe(CanProbe *probe, char format, uint8_t address, uint8_t function,
-                            int can_ready, uint32_t now) {
-    if (!pdxx_read_match(&probe->request, address, function))
-        return;
-    probe->format = format;
-    probe->address = address;
-    probe->reply_length = 0;
-    if (!can_ready) {
-        can_report(probe, now, "INIT_ERROR", 0, 0, 0, 0);
-        return;
-    }
-    if (CAN_GetFlagStatus(CAN1, CAN_FLAG_BOF) != RESET) {
-        can_error_snapshot();
-        can_report(probe, now, "BUS_OFF", 0, 0, 0, 0);
-        return;
-    }
-    CAN_ClearFlag(CAN1, CAN_FLAG_LEC);
-    probe->started = now;
-    probe->mailbox = board_can_probe_start(address, format == 'E', function);
-    if (probe->mailbox < 0) {
-        can_error_snapshot();
-        can_report(probe, now, "TX_ERROR", 0, 0, 0, 0);
-        return;
-    }
-    probe->active = 1;
 }
 
 static void can_load_finish(CanLoad *load, CanProbe *probe, uint32_t now, const char *status) {
@@ -1069,6 +900,16 @@ int main(void) {
         if (can6_speed_running(&speed))
             can6_speed_tick(&speed, &motor_tx, cancel, board_micros());
 #endif
+    }
+}
+#elif BOARD_USB_TEST == 9
+#include "bench_all.h"
+int main(void) {
+    board_init();
+    bench_all_init();
+    for (;;) {
+        board_watchdog_feed();
+        bench_all_tick();
     }
 }
 #elif BOARD_USB_TEST == 7
