@@ -68,7 +68,7 @@
 
 /* ---- 舵机 PWM（TIM2，50Hz，0.5–2.5ms 对应 0–270°）----
  * 2026-12-07 冻结（见 引脚使用表.md）：三路全 270° 舵机，同一定时器 TIM2：
- *   CH1=PA15（云台，AF1）、CH2=PB3（后转盘，AF1）、CH3=PB10（夹爪，AF1）。
+ *   CH1=PA15（云台，AF1）、CH2=PB3（夹爪，AF1）、CH3=PB10（后转盘，AF1）。
  * PA15(JTDI)/PB3(JTDO) 是 JTAG 脚：F407 无 SWJ_CFG 寄存器，配置成 AF1 后
  * 自动脱离 JTAG（ST-Link 仍走 SWD，不受影响）。
  * 计数时钟 500kHz、周期 10000 计数，角度换算见 Core/servo.h。
@@ -137,6 +137,7 @@
  *     6 = PC 发起的六电机 CAN 只读通信测试；
  *     7 = 地址 1 单台空载转速台架，显式启动一次，完成后锁定。
  *     8 = 六电机只读/压力诊断及单次空载组转速测试。
+ *     9 = 综合台架（CAN6、IMU、编码器、舵机、串口屏）。
  * 板级约束（见引脚使用表）：OTG_FS 只用 PA11/PA12；SOF(PA8)/VBUS(PA9)/
  * ID(PA10) 归舵机与 USART1，VBUS 检测必须保持禁用（usb_conf.h）。 */
 #ifndef BOARD_USB_ENABLE
@@ -159,6 +160,9 @@
 #endif
 #if BOARD_USB_TEST == 4 && !BOARD_ENC_ENABLE
 #error "BOARD_USB_TEST=4 (encoder test) requires BOARD_ENC_ENABLE=1"
+#endif
+#if BOARD_USB_TEST == 9 && (!BOARD_IMU_ENABLE || !BOARD_ENC_ENABLE || !BOARD_LCD_ENABLE || !BOARD_SERVO_ENABLE || BOARD_CAN_SCHED_ENABLE || BOARD_BT_ENABLE)
+#error "Use build-407.ps1 -BenchAll for the integrated bench configuration"
 #endif
 
 /* ---- 初始化与系统 ---- */
@@ -260,9 +264,12 @@ uint32_t board_can_rx_count(void);
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
 /* 私有协议只读探测。标准帧地址 1..127，扩展帧地址 1..15。 */
 int board_can_probe_start(uint8_t address, int extended, uint8_t function);
+uint32_t board_can_tsr(void);
+#endif
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
 int board_can_probe_bitrate(unsigned kbps);
 #endif
 #endif

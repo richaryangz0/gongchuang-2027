@@ -391,6 +391,16 @@
               <FilePath>.\User\diag_main.c</FilePath>
             </File>
             <File>
+              <FileName>can_probe.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\can_probe.c</FilePath>
+            </File>
+            <File>
+              <FileName>bench_all.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\bench_all.c</FilePath>
+            </File>
+            <File>
               <FileName>match_peripherals.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\User\match_peripherals.c</FilePath>

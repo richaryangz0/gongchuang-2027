@@ -1,4 +1,4 @@
-"""USB CDC 上的六电机只读探测。需要 BOARD_USB_TEST=6 和 pyserial。"""
+"""USB CDC 六电机只读探测。档 6 支持自选帧型，BenchAll 2 仅支持装车帧型。"""
 import argparse
 import re
 import sys

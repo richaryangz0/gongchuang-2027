@@ -177,7 +177,7 @@ void EXTI1_IRQHandler(void) { /* 编码器 2 Z 相（PC1） */
 }
 #if BOARD_SERVO_ENABLE
 /* ---- 舵机 PWM：TIM2 三通道，50Hz / 0.5–2.5ms ----
- * CH1=PA15（云台）、CH2=PB3（后转盘）、CH3=PB10（夹爪），全 270° 舵机。
+ * CH1=PA15（云台）、CH2=PB3（夹爪）、CH3=PB10（后转盘），全 270° 舵机。
  * 计数时钟目标 500kHz（每计数 2µs），周期 10000 计数 = 20ms。
  * 分频按 RCC 实际时钟运行时计算：即使 HSE 起振失败掉回 HSI，PWM 频率仍正确。
  * TIM2 是通用定时器，不需要 TIM_CtrlPWMOutputs（那是 TIM1/TIM8 高级定时器）。 */
@@ -913,17 +913,29 @@ static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n)
 }
 static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
-#if BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 9
+    /* 装车台架只许经下面的只读探测接口发送。 */
+    (void)id;
+    (void)p;
+    (void)n;
+    return -1;
+#elif BOARD_USB_TEST == 8
     return can_send_data(id, id >= 0x1000u, p, n);
 #else
     return can_send_data(id, 1, p, n);
 #endif
 }
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
+#if BOARD_USB_TEST == 9
+    if (!address || address > 6u || extended != (address <= 4u) || function != 0x29u)
+        return -1;
+#endif
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
         return -1;
+    CAN_ClearFlag(MOTOR_CAN, CAN_FLAG_LEC);
     return can_send_data(extended ? (0x1000u | address) : address, extended,
                          request.bytes, request.len);
 }
