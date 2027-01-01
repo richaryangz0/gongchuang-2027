@@ -21,7 +21,7 @@ class Port:
     def write(self, packet):
         self.sent.append(packet)
         if packet == b"?\n":
-            self.buf.extend(b"BENCHALL READY 2 CAN6_RO IMU ENC LCD SERVO\r\n")
+            self.buf.extend(b"BENCHALL READY 3 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n")
             return
         if packet == b"CAN6?\n":
             self.buf.extend(b"CAN6 READY 1 500\r\n")

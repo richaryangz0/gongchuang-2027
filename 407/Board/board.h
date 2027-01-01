@@ -266,6 +266,11 @@ PD42Bus board_can_bus(void);
 uint32_t board_can_esr(void);
 /* CAN 接收帧累计数（诊断旁证：IMU 抓包用它判断 I2C 失败是否与 CAN 活动同期）。 */
 uint32_t board_can_rx_count(void);
+#if BOARD_USB_TEST == 9
+/* 装车台架动作闸门：只允许机械臂 5/6 轴（标准帧）。返回 0 表示地址不在白名单。 */
+int board_can_action_arm(uint8_t address);
+void board_can_action_disarm(void);
+#endif
 /* 初始化 CAN1 外设 + 接收过滤器。返回 1=成功，0=失败（如 APB1 不是 42MHz）。 */
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */

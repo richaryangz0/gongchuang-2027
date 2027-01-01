@@ -16,6 +16,14 @@ static char output[8192], lcd[180];
 static char uart[8192];
 static unsigned services;
 static size_t lcd_size;
+/* ---- 动作通道桩：记录闸门状态与每个动作帧 ---- */
+static int gate_addr;                 /* 0=未授权 */
+static unsigned action_sends, gate_denied;
+static uint8_t act_id, act_fn, act_req[18], act_req_len;
+/* 回包队列：动作回包可能是多帧（0x91 为 14 B）。 */
+static uint8_t rq[4][8], rq_len[4];
+static int rq_head, rq_count;
+static uint8_t rx_lenv = 8; /* 只读探测回包长度（0x29 为 8，0x96 为 7） */
 
 int board_log_service(uint32_t t) { CHECK(t == now); ++services; return 0; }
 void board_log_write(const char *s) {
@@ -84,8 +92,69 @@ Imu660RaBus board_imu_bus(void) {
 int board_can_init(void) { return init_ok; }
 uint32_t board_can_esr(void) { return esr; }
 uint32_t board_can_tsr(void) { return 0x1234u; }
+int board_can_action_arm(uint8_t address) {
+    if (address != 5u && address != 6u) {
+        ++gate_denied;
+        return 0;
+    }
+    gate_addr = address;
+    return 1;
+}
+void board_can_action_disarm(void) { gate_addr = 0; }
+
+/* 按动作请求构造驱动器回包并压入队列。回显规则与 pd42_receive 的校验一致。 */
+static void push_reply(uint8_t addr, uint8_t fn) {
+    uint8_t buf[16], n = 0, s = 0, reply_len, i;
+    buf[n++] = 0xc5;
+    buf[n++] = addr;
+    buf[n++] = fn;
+    buf[n++] = 1;
+    if (fn == 0x91u) {
+        for (i = 0; i < 8u; ++i)
+            buf[n++] = act_req[3u + i];
+        reply_len = 14u;
+    } else if (fn == 0x62u || fn == 0xfau || fn == 0x92u || fn == 0x95u ||
+               fn == 0x99u || fn == 0x97u) {
+        buf[n++] = act_req[3];
+        reply_len = 7u;
+    } else {
+        reply_len = 6u;
+    }
+    for (i = 0; i < n; ++i)
+        s = (uint8_t)(s + buf[i]);
+    buf[n++] = s;
+    buf[n++] = 0x5c;
+    CHECK(n == reply_len);
+    for (i = 0; i < n; i += 8u) {
+        unsigned left = (unsigned)(n - i);
+        uint8_t chunk = (uint8_t)(left > 8u ? 8u : left);
+        CHECK(rq_count < 4);
+        memcpy(rq[(rq_head + rq_count) % 4], buf + i, chunk);
+        rq_len[(rq_head + rq_count) % 4] = chunk;
+        ++rq_count;
+    }
+}
+
 static int old_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
+    if (id == 5u || id == 6u) {
+        /* 动作事务：标准帧，必须先授权，且只能发往授权的轴。
+         * 每笔新事务的首片以 0xc5 开头，据此重置累积缓冲。 */
+        CHECK(gate_addr == (int)id);
+        CHECK(n >= 1u);
+        ++action_sends;
+        if (p[0] == 0xc5) {
+            CHECK(p[1] == id);
+            act_req_len = 0;
+            act_id = (uint8_t)id;
+        }
+        CHECK((unsigned)act_req_len + n <= sizeof(act_req));
+        memcpy(act_req + act_req_len, p, n);
+        act_req_len = (uint8_t)(act_req_len + n);
+        act_fn = act_req[2];
+        mailbox = 0;
+        return 0;
+    }
     CHECK(id == 0x1001 && n == 5 && p[2] == 0x29);
     ++old_sends;
     return 0;
@@ -108,28 +177,52 @@ PD42Bus board_can_bus(void) {
     return b;
 }
 int board_can_probe_start(uint8_t addr, int ext, uint8_t fn) {
-    CHECK(!mailbox && addr && addr <= 6 && ext == (addr <= 4) && fn == 0x29);
+    uint8_t s;
+    CHECK(!mailbox && addr && addr <= 6 && ext == (addr <= 4) &&
+          (fn == 0x29 || fn == 0x96));
     ++starts;
     pending = mailbox = 1;
     rx_id = 1;
     rx_ext = ext;
-    rx[0] = 0xc5; rx[1] = addr; rx[2] = fn; rx[3] = 1;
-    rx[4] = rx[5] = 0;
-    rx[6] = (uint8_t)(0xefu + addr);
-    rx[7] = 0x5c;
+    rx[0] = 0xc5;
+    rx[1] = addr;
+    rx[2] = fn;
+    rx[3] = 1;
+    if (fn == 0x29) {
+        rx[4] = rx[5] = 0;
+        rx[6] = (uint8_t)(0xefu + addr);
+        rx[7] = 0x5c;
+        rx_lenv = 8;
+    } else { /* 0x96 回零状态：7 B，值为 2 = 完成 */
+        rx[4] = 2;
+        s = (uint8_t)(0xc5u + addr + fn + 1u + rx[4]);
+        rx[5] = s;
+        rx[6] = 0x5c;
+        rx_lenv = 7;
+    }
     return 0;
 }
 int board_can_read(uint32_t *id, int *ext, int *remote, uint8_t *p, uint8_t *n) {
     if (esr & 4u)
         return -1;
+    if (rq_count > 0) { /* 动作事务回包，标准帧、ID 1，可能分多段。 */
+        *id = 1;
+        *ext = 0;
+        *remote = 0;
+        *n = rq_len[rq_head];
+        memcpy(p, rq[rq_head], rq_len[rq_head]);
+        rq_head = (rq_head + 1) % 4;
+        --rq_count;
+        return 1;
+    }
     if (!pending)
         return 0;
     pending = 0;
     *id = (uint32_t)rx_id;
     *ext = rx_ext;
     *remote = 0;
-    *n = 8;
-    memcpy(p, rx, 8);
+    *n = rx_lenv;
+    memcpy(p, rx, rx_lenv);
     return 1;
 }
 
@@ -162,7 +255,7 @@ static void queries(void) {
                               "R E 04\n", "R S 05\n", "R S 06\n"};
     unsigned i;
     feed("?\nCAN6?\r\n");
-    CHECK(strstr(output, "BENCHALL READY 2 CAN6_RO") && strstr(output, "CAN6 READY 1 500"));
+    CHECK(strstr(output, "BENCHALL READY 3 CAN6_RO") && strstr(output, "CAN6 READY 1 500"));
     for (i = 0; i < 18; ++i) {
         char expect[64];
         unsigned a = i % 6u + 1u;
@@ -188,6 +281,86 @@ static void queries(void) {
     CHECK(strstr(output, "BUSY"));
     wait_us(2500);
 }
+/* 动作通道：只允许机械臂 5/6，必须授权，回显校验通过才算 OK。 */
+static void actions(void) {
+    /* 底盘四轮 1-4 与越界地址一律拒绝，且不得发出任何帧。 */
+    feed("m 1 1\n");
+    CHECK(strstr(output, "REJECT action addr 5/6"));
+    feed("b 4\n");
+    CHECK(strstr(output, "REJECT action addr 5/6"));
+    feed("j 7 60 100\n");
+    CHECK(strstr(output, "REJECT action addr 5/6"));
+    CHECK(!action_sends && !gate_addr);
+
+    /* 使能 0xFA：请求 7 B，回包需回显 byte3。命令解析在 tick 末尾，
+     * 动作帧要下一拍才排进邮箱，所以这里先推进 1 ms 再断言。 */
+    act_req_len = 0;
+    feed("m 5 1\n");
+    wait_us(1000);
+    CHECK(action_sends == 1 && act_fn == 0xfa && act_id == 5 && gate_addr == 5);
+    CHECK(act_req_len == 6 && act_req[3] == 0); /* 帧长 5+1，使能 → 参数 0 */
+    push_reply(5, 0xfa);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR M addr=5 OK fn=FA"));
+    CHECK(!gate_addr);
+
+    /* 相对点动 0xF3：请求 13 B，分两帧发出。 */
+    act_req_len = 0;
+    feed("j 6 60 5120\n");
+    wait_us(2000);
+    CHECK(act_fn == 0xf3 && act_req_len == 13 && act_req[3] == 0 && act_req[4] == 100);
+    push_reply(6, 0xf3);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR j addr=6 OK fn=F3") && !gate_addr);
+
+    /* 回零配置 0x91：14 B 回包（8+6 两段），要求 8 字节配置原样回显。 */
+    act_req_len = 0;
+    feed("h 5 2 0 60\n");
+    wait_us(2000);
+    CHECK(act_fn == 0x91 && act_req_len == 13 && act_req[3] == 2 && act_req[4] == 0);
+    push_reply(5, 0x91);
+    wait_us(9000);
+    CHECK(strstr(output, "MOTOR H addr=5 OK fn=91") && !gate_addr);
+
+    /* 回零触发 0x92 与中止 0x93。 */
+    act_req_len = 0;
+    feed("H 6 1\n");
+    wait_us(1000);
+    CHECK(act_fn == 0x92 && act_req[3] == 1);
+    push_reply(6, 0x92);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR G addr=6 OK fn=92"));
+    act_req_len = 0;
+    feed("a 5\n");
+    wait_us(1000);
+    CHECK(act_fn == 0x93 && act_req_len == 5);
+    push_reply(5, 0x93);
+    wait_us(6000);
+    CHECK(strstr(output, "MOTOR X addr=5 OK fn=93") && !gate_addr);
+
+    /* 参数非法：不产生任何帧。 */
+    {
+        unsigned before = action_sends;
+        feed("j 5 0 100\n");
+        CHECK(strstr(output, "REJECT bad motor command"));
+        feed("h 5 1 0 60\n"); /* side 只允许 2/3 */
+        CHECK(strstr(output, "REJECT bad motor command"));
+        feed("j 5 601 100\n"); /* rpm 上限 600 */
+        CHECK(strstr(output, "REJECT bad motor command"));
+        feed("L 5 2\n");
+        CHECK(strstr(output, "REJECT bad motor command"));
+        CHECK(action_sends == before && !gate_addr);
+    }
+
+    /* 只读扩展：0x96 回零状态走白名单通道，不占动作闸门。 */
+    feed("S 5\n");
+    CHECK(starts == 20 && !gate_addr);
+    wait_us(33000);
+    feed("p 6 96\n");
+    CHECK(starts == 21);
+    wait_us(33000);
+}
+
 static void failures(void) {
     int i;
     feed("q 4\n");
@@ -270,10 +443,19 @@ int main(void) {
     CHECK(pwm[0] == 750 && pwm[1] == 250 && pwm[2] == 1250);
     feed("x1\n");
     CHECK(pwm[0] == 750 && pwm[1] == 0 && pwm[2] == 1250);
+    actions();
+    /* z 现在除了舵机脱力，还会排队对 5/6 刹车（只刹车不失能）。 */
     feed("z\n");
-    CHECK(!pwm[0] && !pwm[1] && !pwm[2] && starts == 19);
+    CHECK(!pwm[0] && !pwm[1] && !pwm[2] && starts == 21);
+    wait_us(1000);
+    push_reply(5, 0xfc);
+    wait_us(6000);
+    push_reply(6, 0xfc);
+    wait_us(6000);
+    CHECK(!gate_addr);
     failures();
     CHECK(old_sends == 1 && pulse_writes == 3);
-    puts("Old timeout reproduced; combined CAN6 18/18, faults, IMU, encoders, LCD, servo gates OK");
+    puts("BenchAll 3: CAN6 18/18 RO, action gate 5/6, home 0x91/0x92/0x93, jog 0xF3, "
+         "IMU, encoders, LCD, servo gates OK");
     return 0;
 }

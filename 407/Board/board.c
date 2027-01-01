@@ -974,14 +974,30 @@ static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n)
     mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
+#if BOARD_USB_TEST == 9
+/* 动作发送闸门：仅在显式授权后、且目标为机械臂 5/6 轴时允许发出动作帧。
+ * 一次授权只覆盖一笔事务，调用方完成或中止后必须立即 disarm。 */
+static int bench_action_gate;
+int board_can_action_arm(uint8_t address) {
+    if (address != 5u && address != 6u)
+        return 0;
+    bench_action_gate = 1;
+    return 1;
+}
+void board_can_action_disarm(void) { bench_action_gate = 0; }
+#endif
 static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
 #if BOARD_USB_TEST == 9
-    /* 装车台架只许经下面的只读探测接口发送。 */
-    (void)id;
-    (void)p;
-    (void)n;
-    return -1;
+    /* 装车台架：只读走 board_can_probe_start；动作事务必须先经
+     * board_can_action_arm() 授权，且只允许机械臂两轴（标准帧 5/6）。
+     * 底盘四轮 1-4 在任何情况下都不接受动作帧。 */
+    if (!bench_action_gate || (id != 5u && id != 6u)) {
+        (void)p;
+        (void)n;
+        return -1;
+    }
+    return can_send_data(id, 0, p, n);
 #elif BOARD_USB_TEST == 8
     return can_send_data(id, id >= 0x1000u, p, n);
 #else
@@ -993,7 +1009,11 @@ uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
 #if BOARD_USB_TEST == 9
-    if (!address || address > 6u || extended != (address <= 4u) || function != 0x29u)
+    /* 台架只读白名单：转速、母线电压、堵转、使能、到位、参数、回零状态。
+     * 其余功能一律拒绝，避免把只读通道变成任意写入。 */
+    if (!address || address > 6u || extended != (address <= 4u) ||
+        !(function == 0x29u || function == 0x2au || function == 0x2du || function == 0x2fu ||
+          function == 0x30u || function == 0x94u || function == 0x96u))
         return -1;
 #endif
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))
