@@ -283,8 +283,10 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     }
     if (t->state == PD42_ACK)
         return;
-    /* 从未排入邮箱的帧超时后不可在本次轮询中补发。 */
-    if (t->bench_poll && t->queued_end < t->request.len && now - t->fragment_us >= 3000u) {
+    /* 先判截止再碰邮箱，避免晚到的第一拍把过期调速帧排入后立即撤销。
+     * 仅台架且所有分片已入队时，保留先查硬件完成位的原有行为。 */
+    if ((!t->bench_poll || t->queued_end < t->request.len) &&
+        (uint32_t)(now - t->fragment_us) >= 3000u) {
         t->failure = PD42_TX_TIMEOUT;
         pd42_cancel(t, now);
         return;
@@ -293,15 +295,6 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     if (!t->mb_count) {
         if (t->pos == t->request.len)
             t->state = PD42_ACK;
-        else if (now - t->fragment_us >= 3000u) {
-            t->failure = PD42_TX_TIMEOUT;
-            pd42_cancel(t, now);
-        }
-        return;
-    }
-    if (!t->bench_poll && (uint32_t)(now - t->fragment_us) >= 3000u) {
-        t->failure = PD42_TX_TIMEOUT;
-        pd42_cancel(t, now);
         return;
     }
     result = t->bus.poll(t->bus.ctx, t->mb[0]);

@@ -336,6 +336,26 @@ static void test_pd42(void) {
     CHECK(t.state == PD42_ERROR && fake.aborts == 2);
     CHECK(t.failure == PD42_TX_TIMEOUT);
     CHECK(!pd42_begin(&t, 0x1001, 1, &r, 50000)); /* no implicit retry */
+    /* 实车右后 F1 的首次入队晚了 3967 us。超期不能先发再撤销。
+     * 顺便覆盖时钟回绕和 3 ms 的闭边界。 */
+    {
+        const uint32_t delays[] = {3967u, 3000u, 2999u};
+        const uint32_t start = UINT32_MAX - 1000u;
+        unsigned i;
+        for (i = 0; i < sizeof(delays)/sizeof(delays[0]); ++i) {
+            memset(&fake, 0, sizeof(fake));
+            pd42_transaction_init(&t, b, start);
+            CHECK(pd42_begin(&t, 0x1001, 1, &r, start));
+            pd42_tick(&t, start + delays[i]);
+            if (delays[i] >= 3000u) {
+                CHECK(t.state == PD42_ERROR && t.failure == PD42_TX_TIMEOUT);
+                CHECK(!fake.sends && !fake.aborts && !t.frags);
+            } else {
+                CHECK(t.state == PD42_TX && fake.sends == 2 && t.frags == 2);
+                pd42_cancel(&t, start + delays[i]);
+            }
+        }
+    }
     memset(&fake, 0, sizeof(fake));
     pd42_transaction_init(&t, b, 0);
     CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));

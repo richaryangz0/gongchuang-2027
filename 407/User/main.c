@@ -82,7 +82,7 @@ int main(void) {
     uint32_t fault_esr = 0, last_fault_report = 0;
     int have_fault = 0;
 #endif
-#if BOARD_IMU_TRACE
+#if BOARD_IMU_TRACE && !BOARD_DUAL_MODE
     uint32_t last_trace = 0;
 #endif
 #if BOARD_CAN_SCHED_ENABLE
@@ -203,9 +203,10 @@ int main(void) {
             publish(&out, &safety, &tx_seq);
         }
 #if BOARD_CHASSIS_ENABLE
-        /* 共用一次采样触发，避免独立的 5ms 调度器逐拍漂移到配对窗口外。 */
+        /* CAN 已建事务至发送完成期间不启动同步 I2C。下一拍继续服务
+         * 会话和邮箱；进入等回包阶段即放行整对采样，不消耗未采的时间戳。 */
         now = board_micros();
-        if (match_encoder_frame(&out, now)) {
+        if (!wheel_group_tx_pending(&wheels) && match_encoder_frame(&out, now)) {
             publish(&out, &safety, &tx_seq);
             if (match_imu_frame(&out, now))
                 publish(&out, &safety, &tx_seq);
@@ -222,7 +223,7 @@ int main(void) {
         if (board_log_service(board_micros()))
             match_log_report(safety.state, safety.faults, parser.errors);
 #endif
-#if BOARD_IMU_TRACE
+#if BOARD_IMU_TRACE && !BOARD_DUAL_MODE
         /* 1Hz IMU 诊断行（仅诊断构建）：状态机阶段 + 最近失败现场，见 match_peripherals.c */
         if ((uint32_t)(now - last_trace) >= 1000000u) {
             last_trace = now;

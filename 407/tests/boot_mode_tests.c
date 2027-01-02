@@ -57,10 +57,12 @@ int main(int argc, char **argv) {
     push(bench ? BENCH : DRIVE);
     now += 99999u; CHECK(boot_mode_poll() == BOOT_WAIT);
     now++; CHECK(boot_mode_poll() == expected);
+    CHECK(BOARD_IMU_I2C_KHZ == (bench ? 50u : 100u));
     rx = bench ? DRIVE : BENCH;
     online = 0; CHECK(boot_mode_poll() == expected);
     online = 1; CHECK(boot_mode_poll() == expected && *rx);
     CHECK(boot_mode_role() == expected);
+    CHECK(BOARD_IMU_I2C_KHZ == (bench ? 50u : 100u));
     CHECK(!!boot_mode_allow_tx(5,5) == bench && !!boot_mode_allow_tx(6,6) == bench);
     CHECK(!boot_mode_allow_tx(5,6) && !boot_mode_allow_tx(6,0));
     CHECK(!boot_mode_allow_tx(1,1) && !boot_mode_allow_tx(0x1000,0));

@@ -245,13 +245,21 @@ static void wait_us(unsigned us) {
         bench_all_tick();
     } while (now - start < us);
 }
-static void old_failure(void) {
+static void check_tx_deadline(void) {
     PD42Transaction t;
     PD42Request r;
     CHECK(pd42_read_rpm(&r, 1));
     pd42_transaction_init(&t, board_can_bus(), 0);
     CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
     pd42_tick(&t, 3780u);
+    CHECK(!old_sends && !aborts && t.failure == PD42_TX_TIMEOUT);
+    /* 对照已在途但未完成的事务，超时仍须撤销邮箱。 */
+    pd42_transaction_init(&t, board_can_bus(), 0);
+    CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
+    tx_result = 0;
+    pd42_tick(&t, 0);
+    pd42_tick(&t, 3780u);
+    tx_result = 1;
     CHECK(old_sends == 1 && aborts == 1 && t.failure == PD42_TX_TIMEOUT);
 }
 static void queries(void) {
@@ -686,7 +694,7 @@ static void step_tests(void) {
 }
 
 int main(void) {
-    old_failure();
+    check_tx_deadline();
     now = UINT32_MAX - 1200000u;
     regs[0x75] = 0x70; regs[0x3a] = 1;
     raw[0] = 65534;

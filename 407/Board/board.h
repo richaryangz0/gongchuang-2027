@@ -24,11 +24,6 @@
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
 #endif
-/* IMU 诊断探针：在正式主循环（BOARD_USB_TEST=0）里启用 I2C 失败现场捕获与
- * match_imu_trace_report() 文本上报。默认 0，不改变任何现有构建的行为。 */
-#ifndef BOARD_IMU_TRACE
-#define BOARD_IMU_TRACE 0
-#endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4）；IMU660RA 地址由探测得出 */
@@ -155,6 +150,21 @@
 #if !BOARD_CHASSIS_ENABLE || !BOARD_SERVO_ENABLE
 #error "DualMode requires chassis and bench hardware"
 #endif
+#endif
+/* 双模式只在选档后初始化 I2C。外设复位时也按锁定的选档恢复同一速率。
+ * 保留编译期覆盖，便于同一线束作对照。 */
+#ifndef BOARD_IMU_I2C_KHZ
+#if BOARD_DUAL_MODE
+#define BOARD_IMU_I2C_KHZ (boot_mode_role() == BOOT_CHASSIS ? 100u : 50u)
+#elif BOARD_CHASSIS_ENABLE
+#define BOARD_IMU_I2C_KHZ 100u
+#else
+#define BOARD_IMU_I2C_KHZ 50u
+#endif
+#endif
+/* DualMode 底盘仅在 IMU 出错时记录现有 imufail，周期汇总留给诊断构建。 */
+#ifndef BOARD_IMU_TRACE
+#define BOARD_IMU_TRACE BOARD_DUAL_MODE
 #endif
 /* USB 主循环和综合台架专用。旧的 USART1 二进制模式独占同一 DMA 流。 */
 #define BOARD_UART_LOG (BOARD_USB_ENABLE && (BOARD_USB_TEST == 0 || BOARD_USB_TEST == 9))
