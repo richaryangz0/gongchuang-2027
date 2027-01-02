@@ -12,7 +12,7 @@ typedef struct {
     int active;
     PD42Request request;
     uint32_t reply_id;
-    uint8_t reply[PD42_MAX_PACKET], reply_length;
+    uint8_t reply[PDXX_DRIVE_REPLY], reply_length;
     int reply_extended;
     int quiet, strict;
     int32_t value;

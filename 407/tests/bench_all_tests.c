@@ -113,11 +113,11 @@ static void push_reply(uint8_t addr, uint8_t fn) {
         for (i = 0; i < 8u; ++i)
             buf[n++] = act_req[3u + i];
         reply_len = 14u;
-    } else if (fn == 0x90u || fn == 0x98u) {
+    } else if (fn == 0x90u || fn == 0x98u || fn == 0x95u) {
         for (i = 0; i < 4u; ++i)
             buf[n++] = act_req[3u + i];
         reply_len = 10u;
-    } else if (fn == 0x62u || fn == 0xfau || fn == 0x92u || fn == 0x95u ||
+    } else if (fn == 0x62u || fn == 0xfau || fn == 0x92u ||
                fn == 0x99u || fn == 0x97u) {
         buf[n++] = act_req[3];
         reply_len = 7u;
@@ -183,7 +183,7 @@ PD42Bus board_can_bus(void) {
 int board_can_probe_start(uint8_t addr, int ext, uint8_t fn) {
     uint8_t s;
     CHECK(!mailbox && addr && addr <= 6 && ext == (addr <= 4) &&
-          (fn == 0x29 || fn == 0x96));
+          (fn == 0x29 || fn == 0x96 || fn == 0x2c || fn == 0x2d || fn == 0x32 || fn == 0x20));
     ++starts;
     pending = mailbox = 1;
     rx_id = 1;
@@ -198,7 +198,7 @@ int board_can_probe_start(uint8_t addr, int ext, uint8_t fn) {
         rx[7] = 0x5c;
         rx_lenv = 8;
     } else { /* 0x96 回零状态：7 B，值为 2 = 完成 */
-        rx[4] = 2;
+        rx[4] = fn == 0x96 ? 2 : 0;
         s = (uint8_t)(0xc5u + addr + fn + 1u + rx[4]);
         rx[5] = s;
         rx[6] = 0x5c;
@@ -259,7 +259,7 @@ static void queries(void) {
                               "R E 04\n", "R S 05\n", "R S 06\n"};
     unsigned i;
     feed("?\nCAN6?\r\n");
-    CHECK(strstr(output, "BENCHALL READY 4 CAN6_RO") && strstr(output, "CAN6 READY 1 500"));
+    CHECK(strstr(output, "BENCHALL READY 6 CAN6_RO IMU ENC LCD SERVO ARM5_6 STEP HOME91") && strstr(output, "CAN6 READY 1 500"));
     for (i = 0; i < 18; ++i) {
         char expect[64];
         unsigned a = i % 6u + 1u;
@@ -286,20 +286,29 @@ static void queries(void) {
     wait_us(2500);
 }
 /* 动作通道：只允许机械臂 5/6，必须授权，回显校验通过才算 OK。 */
+static void one_shot(const char *line) {
+    char msg[64];
+    unsigned before = action_sends;
+    bench_all_init(); /* 各条帧的独立冷启动；同一次启动下的防重放另测 */
+    snprintf(msg, sizeof(msg), "prep 1500 %s", line);
+    feed(msg);
+    CHECK(strstr(output, "TICKET 999 1 1500 ") && before == action_sends);
+    feed("go 999 1\n");
+}
 static void actions(void) {
     /* 底盘四轮 1-4 与越界地址一律拒绝，且不得发出任何帧。 */
-    feed("m 1 1\n");
+    feed("prep 1000 m 1 1\n");
     CHECK(strstr(output, "REJECT action addr 5/6"));
     feed("b 4\n");
-    CHECK(strstr(output, "REJECT action addr 5/6"));
-    feed("j 7 60 100\n");
+    CHECK(strstr(output, "REJECT"));
+    feed("prep 1000 j 7 60 100\n");
     CHECK(strstr(output, "REJECT action addr 5/6"));
     CHECK(!action_sends && !gate_addr);
 
     /* 使能 0xFA：请求 7 B，回包需回显 byte3。命令解析在 tick 末尾，
      * 动作帧要下一拍才排进邮箱，所以这里先推进 1 ms 再断言。 */
     act_req_len = 0;
-    feed("m 5 1\n");
+    one_shot("m 5 1\n");
     wait_us(1000);
     CHECK(action_sends == 1 && act_fn == 0xfa && act_id == 5 && gate_addr == 5);
     CHECK(act_req_len == 6 && act_req[3] == 0); /* 帧长 5+1，使能 → 参数 0 */
@@ -310,7 +319,7 @@ static void actions(void) {
 
     /* 相对点动 0xF3：请求 13 B，分两帧发出。 */
     act_req_len = 0;
-    feed("j 6 60 5120\n");
+    one_shot("j 6 60 5120\n");
     wait_us(2000);
     CHECK(act_fn == 0xf3 && act_req_len == 13 && act_req[3] == 0 && act_req[4] == 100);
     push_reply(6, 0xf3);
@@ -319,7 +328,7 @@ static void actions(void) {
 
     /* 回零配置 0x91：14 B 回包（8+6 两段），要求 8 字节配置原样回显。 */
     act_req_len = 0;
-    feed("h 5 2 0 60\n");
+    one_shot("h 5 2 0 60\n");
     wait_us(2000);
     CHECK(act_fn == 0x91 && act_req_len == 13 && act_req[3] == 2 && act_req[4] == 0);
     push_reply(5, 0x91);
@@ -328,7 +337,7 @@ static void actions(void) {
 
     /* 回零触发 0x92 与中止 0x93。 */
     act_req_len = 0;
-    feed("H 6 1\n");
+    one_shot("H 6 1\n");
     wait_us(1000);
     CHECK(act_fn == 0x92 && act_req[3] == 1);
     push_reply(6, 0x92);
@@ -342,23 +351,24 @@ static void actions(void) {
     wait_us(6000);
     CHECK(strstr(output, "MOTOR X addr=5 OK fn=93") && !gate_addr);
 
-    /* 参数非法：不产生任何帧。 */
+    /* 中止 5 不结束 6 的监护。独立初始化后测试非法参数。 */
+    bench_all_init();
     {
         unsigned before = action_sends;
-        feed("j 5 0 100\n");
+        feed("prep 1000 j 5 0 100\n");
         CHECK(strstr(output, "REJECT bad motor command"));
-        feed("h 5 1 0 60\n"); /* side 只允许 2/3 */
+        feed("prep 1000 h 5 1 0 60\n"); /* side 只允许 2/3 */
         CHECK(strstr(output, "REJECT bad motor command"));
-        feed("j 5 601 100\n"); /* rpm 上限 600 */
+        feed("prep 1000 j 5 601 100\n"); /* rpm 上限 600 */
         CHECK(strstr(output, "REJECT bad motor command"));
-        feed("L 5 2\n");
+        feed("prep 1000 L 5 2\n");
         CHECK(strstr(output, "REJECT bad motor command"));
         CHECK(action_sends == before && !gate_addr);
     }
 
     /* 反向点动 0xF3（rev=1）与位置清零 0xF8、速度模式 0xF1、设左原点 0x90。 */
     act_req_len = 0;
-    feed("k 6 20 12800\n");
+    one_shot("k 6 20 12800\n");
     wait_us(2000);
     CHECK(act_fn == 0xf3 && act_req[3] == 1 && act_req_len == 13);
     push_reply(6, 0xf3);
@@ -366,7 +376,7 @@ static void actions(void) {
     CHECK(strstr(output, "MOTOR k addr=6 OK fn=F3") && !gate_addr);
 
     act_req_len = 0;
-    feed("Z 6\n");
+    one_shot("Z 6\n");
     wait_us(1000);
     CHECK(act_fn == 0xf8 && act_req_len == 5);
     push_reply(6, 0xf8);
@@ -374,7 +384,7 @@ static void actions(void) {
     CHECK(strstr(output, "MOTOR Z addr=6 OK fn=F8") && !gate_addr);
 
     act_req_len = 0;
-    feed("v 6 -20\n");
+    one_shot("v 6 -20\n");
     wait_us(1000);
     CHECK(act_fn == 0xf1 && act_req[3] == 1); /* 负 rpm → 反转位 */
     push_reply(6, 0xf1);
@@ -382,7 +392,7 @@ static void actions(void) {
     CHECK(strstr(output, "MOTOR V addr=6 OK fn=F1") && !gate_addr);
 
     act_req_len = 0;
-    feed("O 6 51200\n");
+    one_shot("O 6 51200\n");
     wait_us(1000);
     CHECK(act_fn == 0x90 && act_req_len == 9);
     push_reply(6, 0x90);
@@ -390,7 +400,7 @@ static void actions(void) {
     CHECK(strstr(output, "MOTOR O addr=6 OK fn=90") && !gate_addr);
 
     act_req_len = 0;
-    feed("C 6\n");
+    one_shot("C 6\n");
     wait_us(1000);
     CHECK(act_fn == 0xfb);
     push_reply(6, 0xfb);
@@ -398,6 +408,7 @@ static void actions(void) {
     CHECK(strstr(output, "MOTOR C addr=6 OK fn=FB") && !gate_addr);
 
     /* 只读扩展：0x96 回零状态走白名单通道，不占动作闸门。 */
+    bench_all_init();
     feed("S 5\n");
     CHECK(starts == 20 && !gate_addr);
     wait_us(33000);
@@ -449,6 +460,231 @@ static void failures(void) {
     CHECK(strstr(output, "FAULT reason=INIT_ERROR"));
 }
 
+static void fresh(void) {
+    CHECK(!rq_count && !pending && !mailbox);
+    output[0] = uart[0] = 0;
+    online = init_ok = tx_result = 1;
+    esr = 0;
+    regs[0x75] = 0;
+    act_req_len = 0;
+    bench_all_init();
+    wait_us(5000);
+}
+
+static void long_read(unsigned n, int bad) {
+    uint8_t data[50] = {0xc5,6,0x32,1,7};
+    unsigned i, m;
+    /* 模拟一个参数字节恰好为帧头。 */
+    data[8] = 0xc5; data[9] = 6; data[10] = 0x32;
+    for (i=0; i<n-2; ++i)
+        data[n-2] = (uint8_t)(data[n-2] + data[i]);
+    data[n-1] = 0x5c;
+    if (bad) ++data[n-2];
+    feed("p 6 32\n");
+    CHECK(pending);
+    for (i=0; i<n; i+=8) {
+        m = n-i < 8 ? n-i : 8;
+        memcpy(rx, data+i, m);
+        rx_lenv = (uint8_t)m;
+        pending = 1;
+        wait_us(150);
+    }
+    if (bad) {
+        wait_us(31000);
+        CHECK(strstr(output, "NO_REPLY") && !strstr(output, " OK "));
+        CHECK(strstr(output, "CAN6 PARTIAL C50632"));
+    } else {
+        char *start = strstr(output, "C506320107");
+        CHECK(start && strstr(output, "OK S 00000001 7 "));
+        CHECK(strcspn(start, "\r\n") == n*2);
+    }
+    wait_us(2500);
+}
+
+/* 在现有假 CAN 队列中注入单个 29h/96h 样本，保留真实校验、地址和时序。 */
+static void seek_sample(unsigned fn, int value) {
+    unsigned i;
+    feed(fn == 0x29 ? "q 6\n" : "S 6\n");
+    CHECK(pending && rx[2] == fn);
+    if (fn == 0x29) {
+        rx[4] = (uint8_t)((uint16_t)value >> 8);
+        rx[5] = (uint8_t)value;
+    } else
+        rx[4] = (uint8_t)value;
+    rx[rx_lenv-2] = 0;
+    for (i = 0; i+2u < rx_lenv; ++i)
+        rx[rx_lenv-2] = (uint8_t)(rx[rx_lenv-2] + rx[i]);
+    wait_us(3100);
+}
+static void seek_poll(int status) {
+    seek_sample(0x29, 0);
+    feed("p 6 2C\n"); wait_us(3100);
+    feed("p 6 2D\n"); wait_us(3100);
+    seek_sample(0x96, status);
+}
+static void seek_abort(void) {
+    /* 中止会把 93h 和 FCh 连续下发；等待时间变长后，检查时最后发出去的可能是任一帧。 */
+    CHECK(act_id == 6 && (act_fn == 0x93 || act_fn == 0xfc));
+    if (act_fn == 0x93) {
+        push_reply(6, 0x93); wait_us(4000);
+    }
+    CHECK(act_id == 6 && (act_fn == 0x93 || act_fn == 0xfc));
+    if (act_fn == 0xfc)
+        push_reply(6, 0xfc);
+    wait_us(4000);
+}
+static void seek_tests(void) {
+    static const uint8_t tx[] = {0xc5,6,0x91,2,0,0,0,0,0x19,1,0x2c,0xa4,0x5c};
+    const char *bad[] = {"prep 1500 h 6 2 0 0 300\n", "prep 1500 h 6 2 0 26 300\n",
+        "prep 1500 h 6 2 0 8 65836\n", "prep 1500 h 6 2 0 8 300 1\n",
+        "prep 1500 h 6 3 0 8 300\n", "prep 1500 h 6 2 1 8 300\n",
+        "prep 1500 h 5 2 0 8 300\n", "prep 1500 h 6 2 0 15.5 300\n",
+        "prep 1500 h 6 2 0 25\n","prep 1500 h 6 2 0 25 0\n"};
+    unsigned before = action_sends, i;
+    fresh();
+    for (i = 0; i < sizeof(bad)/sizeof(*bad); ++i) {
+        feed(bad[i]);
+        CHECK(strstr(output, "REJECT") && !gate_addr && before == action_sends);
+    }
+    feed("prep 1500 h 6 2 0 8 1000\n");
+    CHECK(strstr(output, "C5069102000000000803E8515C") && action_sends == before);
+    feed("prep 1500 h 6 2 0 1 300\n");
+    CHECK(strstr(output, "TICKET") && action_sends == before);
+    one_shot("h 6 2 0 25 300\n");
+    wait_us(2000);
+    CHECK(act_req_len == sizeof(tx) && !memcmp(tx,act_req,sizeof(tx)) && action_sends == before+2);
+    push_reply(6,0x91); wait_us(3500);
+    CHECK(strstr(output,"MOTOR H addr=6 OK fn=91 raw=C5069101020000000019012CA55C"));
+    seek_sample(0x29,25);
+    seek_sample(0x96,1);
+    for (i=0;i<4;++i) { wait_us(140000); seek_poll(2); }
+    feed("finish 999 1\n");
+    CHECK(strstr(output,"STEP drive stopped") && action_sends == before+2);
+    /* 只有上次的完成位，即使已静止也不能提前摘除监护。 */
+    fresh();
+    one_shot("h 6 2 0 12 300\n"); push_reply(6,0x91); wait_us(3500);
+    for (i=0;i<4;++i) { wait_us(140000); seek_poll(2); }
+    feed("finish 999 1\n");
+    CHECK(strstr(output,"REJECT unconfirmed stop"));
+    /* 寻零遥测窗口为 5 s，需等满窗口才会触发中止。 */
+    wait_us(5005000);
+    seek_abort();
+    for (i=0;i<6;++i) {
+        fresh();
+        one_shot("h 6 2 0 12 300\n"); wait_us(2000);
+        if (i == 5)
+            ++act_req[10]; /* 电流错一字节，驱动器回复校验和仍正确 */
+        push_reply(6,0x91); wait_us(3500);
+        /* 2027-01-01 起转速保护改为固定 100 RPM 上限：实测比设定高约 12%，
+         * 原先「超过本次设定即故障」会误杀正常寻零。反向和超过上限仍立即中止。 */
+        if (i == 0 || i == 1)
+            seek_sample(0x29,i == 0 ? -1 : 101);
+        if (i == 2 || i == 3) {
+            seek_sample(0x96,1);
+            seek_sample(0x96,i == 2 ? 0 : 3);
+        }
+        if (i == 4) { /* 持续查 RPM 不能掩盖缺失的状态回读（窗口 5 s） */
+            wait_us(210000); seek_sample(0x29,12); wait_us(4900000);
+        }
+        seek_abort();
+    }
+}
+
+static void step_tests(void) {
+    unsigned before;
+    now = UINT32_MAX - 12000u;
+    fresh();
+    before = action_sends;
+    feed("h 6 2 0 10\nH 6 2\nc 6 7\nt 6 3000\nk 6 10 100\n");
+    CHECK(before == action_sends && strstr(output,"REJECT"));
+    feed("prep 1500 h 6 258 0 10\n");
+    CHECK(strstr(output,"REJECT"));
+    feed("prep 1500 H 6 256\n");
+    CHECK(strstr(output,"REJECT"));
+    feed("prep 1500 H 6 4294967296\n");
+    CHECK(strstr(output,"REJECT"));
+    feed("prep 1500 H 6 2x\n");
+    CHECK(strstr(output,"REJECT"));
+    feed("prep 1500 h 6 2 0 25 300\n");
+    CHECK(strstr(output,"TICKET 999 1 1500 C50691020000000019012CA45C"));
+    feed("go 998 1\n");
+    feed("go 999 1\n");
+    CHECK(strstr(output,"REJECT ticket") && before == action_sends);
+    feed("prep 1500 H 6 2\n");
+    wait_us(2000050u);
+    feed("go 999 2\n");
+    CHECK(strstr(output,"REJECT ticket") && before == action_sends);
+    feed("prep 1500 H 6 2\n");
+    online=0; bench_all_tick(); online=1;
+    feed("go 999 3\n");
+    CHECK(before == action_sends);
+    feed("prep 1500 H 6 2\n");
+    feed("go 999 4\n");
+    CHECK(action_sends == before+1 && act_id == 6 && act_fn == 0x92);
+    push_reply(6,0x92); wait_us(100);
+    feed("go 999 4\n");
+    CHECK(strstr(output,"REJECT ticket") && action_sends == before+1);
+    feed("q 6\n"); CHECK(strstr(output,"BUSY"));
+    feed("finish 999 4\n"); CHECK(strstr(output,"REJECT"));
+    wait_us(190000); feed("q 6\n"); wait_us(190000); feed("q 6\n");
+    wait_us(140000); feed("p 6 2C\n"); wait_us(3000);
+    feed("p 6 2D\n"); wait_us(3000); feed("S 6\n"); wait_us(3000);
+    feed("q 6\n"); wait_us(3000); feed("finish 999 4\n");
+    CHECK(strstr(output,"STEP drive stopped") && action_sends == before+1);
+    feed("go 999 4\n"); CHECK(action_sends == before+1);
+
+    /* 守护失联，在 91h 后只发中止、刹车，绝不自动触发 92h。 */
+    fresh();
+    one_shot("h 6 2 0 10\n");
+    push_reply(6,0x91); wait_us(3500);
+    before=action_sends;
+    online=0; wait_us(1000);
+    CHECK(act_fn==0x93 && act_id==6);
+    push_reply(6,0x93); wait_us(4000);
+    CHECK(act_fn==0xfc && action_sends==before+2);
+    push_reply(6,0xfc); wait_us(4000);
+    online=1;
+    fresh();
+    one_shot("H 6 0\n");
+    push_reply(6,0x92); wait_us(301000);
+    CHECK(act_fn==0x93 && strstr(output,"GUARD link"));
+    push_reply(6,0x93); wait_us(3500);
+    CHECK(act_fn==0xfc);
+    push_reply(6,0xfc); wait_us(3500);
+
+    /* 急停既不被只读查询抢占，也不因 5 号回包失败丢掉 6 号。 */
+    fresh();
+    before=action_sends;
+    feed("q 6\nA\n"); wait_us(1100);
+    CHECK(before==action_sends);
+    wait_us(2000); CHECK(act_id==5 && act_fn==0xfc);
+    wait_us(34000); CHECK(act_id==6 && act_fn==0xfc && action_sends==before+2);
+    push_reply(6,0xfc); wait_us(4000);
+    feed("prep 1500 c 6 7\n"); CHECK(strstr(output,"REJECT"));
+
+    /* 额外 3.78 ms 的轮询延迟不应丢失已完成的 6 字节回包。 */
+    fresh();
+    tx_result=0;
+    feed("b 6\n"); wait_us(50);
+    CHECK(act_fn==0xfc);
+    push_reply(6,0xfc); bench_all_tick(); CHECK(rq_count==1);
+    tx_result=1; now+=3780; bench_all_tick();
+    CHECK(strstr(output,"addr=6 OK fn=FC") && !rq_count);
+    wait_us(3000);
+    long_read(37,0); long_read(50,0); long_read(50,1); long_read(42,1);
+
+    fresh();
+    one_shot("t 6 11000\n");
+    push_reply(6,0x95); wait_us(200);
+    CHECK(strstr(output,"addr=6 OK fn=95 raw=C506950100002AF8"));
+    fresh();
+    one_shot("t 6 11000\n");
+    ++act_req[6]; /* 错误超时回显，但校验和正确 */
+    push_reply(6,0x95); wait_us(3000);
+    CHECK(strstr(output,"BAD_STATUS_OR_ECHO") && act_fn==0xfc);
+    push_reply(6,0xfc); wait_us(3000);
+}
+
 int main(void) {
     old_failure();
     now = UINT32_MAX - 1200000u;
@@ -497,10 +733,12 @@ int main(void) {
     wait_us(6000);
     push_reply(6, 0xfc);
     wait_us(6000);
-    CHECK(!gate_addr);
+    CHECK(!gate_addr && act_id == 6 && act_fn == 0xfc && strstr(output, "addr=6 OK fn=FC"));
     failures();
     CHECK(old_sends == 1 && pulse_writes == 3);
-    puts("BenchAll 3: CAN6 18/18 RO, action gate 5/6, home 0x91/0x92/0x93, jog 0xF3, "
+    step_tests();
+    seek_tests();
+    puts("BenchAll 6: CAN6 18/18 RO, action gate 5/6, home 0x91/0x92/0x93, jog 0xF3, "
          "IMU, encoders, LCD, servo gates OK");
     return 0;
 }

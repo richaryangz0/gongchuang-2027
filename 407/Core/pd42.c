@@ -58,7 +58,13 @@ int pd42_enable(PD42Request *r, uint8_t a, int enable) {
 }
 int pd42_brake(PD42Request *r, uint8_t a) { return packet(r, a, 0xfc, 0, 6); }
 int pdxx_position_mode(PD42Request *r, uint8_t a) {
-    r->bytes[3] = 0;
+    return pdxx_set_mode(r, a, 0);
+}
+int pdxx_set_mode(PD42Request *r, uint8_t a, uint8_t mode) {
+    /* §4.3.22 设置工作模式。7 = 回零模式，切模式本身可能带来运动。 */
+    if (mode > 7u)
+        return 0;
+    r->bytes[3] = mode;
     return packet(r, a, 0x62, 1, 7);
 }
 int pdxx_position(PD42Request *r, uint8_t a, uint8_t reverse, uint8_t accel,
@@ -84,13 +90,18 @@ int pdxx_rel_position(PD42Request *r, uint8_t a, uint8_t reverse, uint8_t accel,
     return packet(r, a, 0xf3, 8, 6);
 }
 int pdxx_home_config(PD42Request *r, uint8_t a, uint8_t side, uint8_t reverse, uint32_t rpm) {
+    return pdxx_home_config_ma(r, a, side, reverse, rpm, 0);
+}
+int pdxx_home_config_ma(PD42Request *r, uint8_t a, uint8_t side, uint8_t reverse,
+                        uint32_t rpm, uint16_t current_ma) {
     /* V1.0 §4.5.2 的表中 2=左有限位、3=右有限位。同页例文不一致，方向须实机确认。 */
-    if ((side != 2u && side != 3u) || reverse > 1u || !rpm || rpm > 6000u)
+    if ((side != 2u && side != 3u) || reverse > 1u || !rpm || rpm > 6000u || current_ma > 3000u)
         return 0;
     r->bytes[3] = side;
     r->bytes[4] = reverse;
     be32(r->bytes + 5, rpm);
-    r->bytes[9] = r->bytes[10] = 0;
+    r->bytes[9] = (uint8_t)(current_ma >> 8);
+    r->bytes[10] = (uint8_t)current_ma;
     return packet(r, a, 0x91, 8, 14);
 }
 int pdxx_home_trigger(PD42Request *r, uint8_t a, uint8_t mode) {
@@ -107,7 +118,9 @@ int pdxx_set_timeout(PD42Request *r, uint8_t a, uint32_t ms) {
     if (!ms || ms > 600000u)
         return 0;
     be32(r->bytes + 3, ms);
-    return packet(r, a, 0x95, 4, 7);
+    /* §4.5.6 回包 10 B：Byte1 结果 + Byte2~5 回显超时时间。旧代码按 7 B 收，
+     * 永远等不到匹配帧，回执必报 TIMEOUT（实测 2027-01-01）。 */
+    return packet(r, a, 0x95, 4, 10);
 }
 /* 0x99 限位功能开关：byte3 = 1 开启 / 0 关闭。台架不主动开启，仅按用户命令设置。 */
 int pdxx_limit_config(PD42Request *r, uint8_t a, int enable) {
@@ -130,9 +143,13 @@ int pdxx_set_origin(PD42Request *r, uint8_t a, int right, uint32_t position) {
 }
 int pdxx_read_match(PD42Request *r, uint8_t a, uint8_t fn) {
     switch (fn) {
+    case 0x20: return packet(r, a, fn, 0, 8); /* 版本 */
+    case 0x32: return packet(r, a, fn, 0, PDXX_DRIVE_REPLY);
     case 0x29: return pd42_read_rpm(r, a); /* 8 B：2 字节转速 */
-    /* 4 字节数值类：位置/母线电压/位置误差/相电流/堵转电流/累计脉冲 */
-    case 0x2a: case 0x24: case 0x2b: case 0x23: case 0x2e: case 0x28:
+    case 0x23: case 0x2e: /* §4.3.4 / §4.3.15 电流 int16，mA */
+        return packet(r, a, fn, 0, 8);
+    /* 位置、位置误差、累计脉冲和母线电压（保留 float 的原始位）。 */
+    case 0x2a: case 0x24: case 0x2b: case 0x28:
         return packet(r, a, fn, 0, 10);
     /* 1 字节状态类：运行状态/堵转/使能/到位/回零状态 */
     case 0x2c: case 0x2d: case 0x2f: case 0x30: case 0x96:
@@ -145,14 +162,18 @@ int pdxx_read_match(PD42Request *r, uint8_t a, uint8_t fn) {
 
 int pdxx_read_match_reply(const PD42Request *r, const uint8_t *p, uint8_t n, int32_t *value) {
     uint8_t fn = r->bytes[2];
-    if ((n != 7u && n != 8u && n != 10u && n != 23u) || n != r->reply_len ||
+    int size_ok = fn == 0x32u ? (r->reply_len == PDXX_DRIVE_REPLY && (n == 37u || n == PDXX_DRIVE_REPLY)) :
+                  (n == r->reply_len && (n == 7u || n == 8u || n == 10u || n == 23u));
+    if (!size_ok ||
         p[0] != 0xc5 || p[1] != r->bytes[1] || p[2] != fn ||
         p[n-1u] != 0x5c || p[n-2u] != sum(p, n-2u))
         return 0;
     if (p[3] != 1u)
         return -1;
-    if (n == 8u)
-        *value = pd42_reply_rpm(p);
+    if (fn == 0x20u || fn == 0x32u)
+        *value = p[4];
+    else if (n == 8u)
+        *value = (int16_t)(((uint16_t)p[4] << 8) | p[5]);
     else if (n == 10u)
         *value = (int32_t)get32(p+4);
     else
@@ -262,12 +283,23 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
     }
     if (t->state == PD42_ACK)
         return;
-    queue_fragments(t, now);
-    if (!t->mb_count) {
-        t->state = PD42_ACK; /* 整帧都确认发送完成 */
+    /* 从未排入邮箱的帧超时后不可在本次轮询中补发。 */
+    if (t->bench_poll && t->queued_end < t->request.len && now - t->fragment_us >= 3000u) {
+        t->failure = PD42_TX_TIMEOUT;
+        pd42_cancel(t, now);
         return;
     }
-    if ((uint32_t)(now - t->fragment_us) >= 3000u) {
+    queue_fragments(t, now);
+    if (!t->mb_count) {
+        if (t->pos == t->request.len)
+            t->state = PD42_ACK;
+        else if (now - t->fragment_us >= 3000u) {
+            t->failure = PD42_TX_TIMEOUT;
+            pd42_cancel(t, now);
+        }
+        return;
+    }
+    if (!t->bench_poll && (uint32_t)(now - t->fragment_us) >= 3000u) {
         t->failure = PD42_TX_TIMEOUT;
         pd42_cancel(t, now);
         return;
@@ -278,8 +310,13 @@ void pd42_tick(PD42Transaction *t, uint32_t now) {
         pd42_cancel(t, now);
         return;
     }
-    if (result == 0)
+    if (result == 0) {
+        if (now - t->fragment_us >= 3000u) {
+            t->failure = PD42_TX_TIMEOUT;
+            pd42_cancel(t, now);
+        }
         return; /* Pending is NEVER success. */
+    }
     if (t->frags_done < PD42_MAX_FRAGS)
         t->frag_done_us[t->frags_done] = now - t->started_us;
     ++t->frags_done;
@@ -323,7 +360,8 @@ void pd42_receive(PD42Transaction *t, uint32_t id, int extended, int remote, con
             if (r[t->request.reply_len - 1u] != 0x5c ||
                 sum(r, t->request.reply_len - 2u) != r[t->request.reply_len - 2u])
                 continue;
-            if (r[3] != 1u || ((fn == 0x62 || fn == 0xfa || fn == 0x92) && r[4] != t->request.bytes[3]) ||
+            if (r[3] != 1u || ((fn == 0x62 || fn == 0xfa || fn == 0x92 || fn == 0x97 || fn == 0x99) && r[4] != t->request.bytes[3]) ||
+                ((fn == 0x90 || fn == 0x95 || fn == 0x98) && memcmp(r + 4, t->request.bytes + 3, 4) != 0) ||
                 (fn == 0x91 && memcmp(r + 4, t->request.bytes + 3, 8) != 0) ||
                 (fn == 0x73 && memcmp(r + 4, t->request.bytes + 3, 12) != 0)) {
                 t->failure = PD42_BAD_STATUS;

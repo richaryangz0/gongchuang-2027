@@ -981,7 +981,7 @@ static int bench_action_gate;
 int board_can_action_arm(uint8_t address) {
     if (address != 5u && address != 6u)
         return 0;
-    bench_action_gate = 1;
+    bench_action_gate = address;
     return 1;
 }
 void board_can_action_disarm(void) { bench_action_gate = 0; }
@@ -992,7 +992,7 @@ static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     /* 装车台架：只读走 board_can_probe_start；动作事务必须先经
      * board_can_action_arm() 授权，且只允许机械臂两轴（标准帧 5/6）。
      * 底盘四轮 1-4 在任何情况下都不接受动作帧。 */
-    if (!bench_action_gate || (id != 5u && id != 6u)) {
+    if ((uint32_t)bench_action_gate != id || (id != 5u && id != 6u)) {
         (void)p;
         (void)n;
         return -1;
@@ -1009,11 +1009,11 @@ uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
 #if BOARD_USB_TEST == 9
-    /* 台架只读白名单：0x23~0x32 的读参数组（相电流、母线电压、累计脉冲、转速、
+    /* 台架只读白名单：版本、0x23~0x32 的读参数组（相电流、母线电压、累计脉冲、转速、
      * 位置、误差、运行状态、堵转、使能、到位）、0x94 回零参数、0x96 回零状态。
      * 其余功能一律拒绝，避免把只读通道变成任意写入。 */
     if (!address || address > 6u || extended != (address <= 4u) ||
-        !((function >= 0x23u && function <= 0x32u) || function == 0x94u || function == 0x96u))
+        !((function >= 0x23u && function <= 0x32u) || function == 0x20u || function == 0x94u || function == 0x96u))
         return -1;
 #endif
     if (address > (extended ? 15u : 127u) || !pdxx_read_match(&request, address, function))

@@ -23,8 +23,8 @@ int drive_wheel(PD42Request *r, uint8_t addr, int32_t steps_s, uint8_t accel) {
 }
 
 int home_start(HomeAxis *h, HomeConfig c, uint32_t now, PD42Request *next) {
-    if (h->state != HOME_IDLE || !c.timeout_ms || c.timeout_ms > 60000u || c.mode > 2u ||
-        !pdxx_home_config(next, c.addr, c.input, c.reverse, c.rpm))
+    if (h->state != HOME_IDLE || !c.timeout_ms || c.timeout_ms > 60000u ||
+        !pdxx_home_config_ma(next, c.addr, c.input, c.reverse, c.rpm, c.current_ma))
         return 0;
     h->config = c;
     h->running = 0;
@@ -47,10 +47,7 @@ int home_step(HomeAxis *h, const PD42Transaction *ack, uint32_t now, PD42Request
     if (h->state == HOME_CONFIG && ack->reply[2] == 0x91) {
         if (ack->reply[4] != c->input || ack->reply[5] != c->reverse)
             goto fault;
-        h->state = HOME_TRIGGER;
-        return pdxx_home_trigger(next, c->addr, c->mode);
-    }
-    if (h->state == HOME_TRIGGER && ack->reply[2] == 0x92 && ack->reply[4] == c->mode) {
+        /* 91h 本身会运动。只读状态，不自动跟发 92h。 */
         h->state = HOME_POLL;
         return pdxx_read_match(next, c->addr, 0x96);
     }
