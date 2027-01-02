@@ -136,7 +136,7 @@ if(IS_DIRECTORY "${F407_CORE}")
         ${F407_CORE}/wheel_group.c
         ${F407_CORE}/drive.c ${F407_CORE}/pd42.c
         ${F407_CORE}/axes.c ${F407_CORE}/wire.c ${F407_CORE}/safety.c
-        ${F407_CORE}/encoder.c ${F407_CORE}/mpu6050.c)
+        ${F407_CORE}/encoder.c ${F407_CORE}/imu660ra.c)
     # 2026-12-20 起 407 只有一套速度上限（6400 步/s 包络，不再分 Chassis/ChassisFast），
     # 虚拟 407 也只编一份，避免仿真比实车更严或更松。
     foreach(core IN ITEMS sim_f407_core)
