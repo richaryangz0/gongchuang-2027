@@ -14,8 +14,9 @@
 #ifndef GC_PD42_H
 #define GC_PD42_H
 #include <stdint.h>
-#define PD42_MAX_PACKET 24u   /* 单帧最大字节数：0x94 参数回复 23B（8+8+7 三帧重组） */
-#define PD42_MAX_FRAGS 3u     /* 一帧最多拆几个标准 CAN 帧（8+8+7） */
+#define PD42_MAX_PACKET 24u   /* 动作和常规查询。长参数回包只在 CanProbe 分配。 */
+#define PDXX_DRIVE_REPLY 50u  /* §4.3.19 字段表到 Byte45，旧例为 Byte32 */
+#define PD42_MAX_FRAGS 3u     /* 发送邮箱数，独立于接收分片数 */
 /* 事务状态 */
 enum { PD42_IDLE = 0, PD42_TX = 1, PD42_ACK = 2, PD42_OK = 3, PD42_ERROR = 4 };
 enum { PD42_ACK_TIMEOUT = 1, PD42_TX_TIMEOUT, PD42_TX_FAILED, PD42_BAD_STATUS };
@@ -35,6 +36,7 @@ typedef struct {
     PD42Bus bus;
     PD42Request request;
     uint32_t tx_id, rx_id, started_us, fragment_us, completed_us;
+    uint8_t bench_poll; /* 仅综合台架允许在总截止内先查看邮箱完成位 */
     uint8_t state, pos, rx_len, extended, reply[PD42_MAX_PACKET], failure;
     /* ---- 分片排队 ----
      * 整帧一次排进多个 CAN 邮箱，由控制器连续发送。若一片一片等上一片“发送完成”
@@ -63,6 +65,9 @@ int pd42_read_rpm(PD42Request *r, uint8_t address);    /* 读电机轴转速 */
 int pd42_enable(PD42Request *r, uint8_t address, int enable); /* 使能/失能 */
 int pd42_brake(PD42Request *r, uint8_t address);       /* 刹车 */
 int pdxx_position_mode(PD42Request *r, uint8_t address);
+/* 0x62 设置工作模式（§4.3.22）：0 通信位置 / 1 通信速度 / 2 通信力矩 / 3 脉冲 /
+ * 4 脉宽位置 / 5 脉宽速度 / 6 脉宽力矩 / 7 回零。是否必须先切换到 7 未经实测确认。 */
+int pdxx_set_mode(PD42Request *r, uint8_t address, uint8_t mode);
 int pdxx_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
                   uint16_t rpm, uint32_t position);
 /* 0xF3 相对位置（受限点动）。方向由 reverse 表达，位移取绝对值，与 0xF2 同布局。
@@ -70,6 +75,9 @@ int pdxx_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acce
 int pdxx_rel_position(PD42Request *r, uint8_t address, uint8_t reverse, uint8_t acceleration,
                       uint16_t rpm, uint32_t delta);
 int pdxx_home_config(PD42Request *r, uint8_t address, uint8_t side, uint8_t reverse, uint32_t rpm);
+/* 91h 的电流字段以 mA 大端编码。有限位模式下厂家未承诺其作为保护电流。 */
+int pdxx_home_config_ma(PD42Request *r, uint8_t address, uint8_t side, uint8_t reverse,
+                        uint32_t rpm, uint16_t current_ma);
 int pdxx_home_trigger(PD42Request *r, uint8_t address, uint8_t mode);
 int pdxx_home_abort(PD42Request *r, uint8_t address);
 /* 0x94 读参数包：回复 23 B，字段含义须对照驱动器实际版本核验后再采信。 */

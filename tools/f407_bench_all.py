@@ -1,5 +1,5 @@
-"""BenchAll 3 综合只读检查。只发握手和只读查询，绝不写使能、速度、位置或 PWM。
-动作能力（机械臂 5/6 轴的点动、回零）由人工在串口逐条显式下发，本工具不代发。"""
+"""BenchAll 4/5 综合只读检查。只发握手和只读查询，绝不写使能、速度、位置或 PWM。
+BenchAll 6 的伸缩轴单步工具另见 f407_arm_step.py。"""
 import argparse
 import time
 
@@ -59,8 +59,10 @@ def check(port, rounds=3, seconds=6):
     port.write(b"?\n")
     ready = wait_for("BENCHALL READY ", 1.5)
     # 档 9 现在同时含只读与受限动作（仅机械臂 5/6），用版本号区分旧固件。
-    if ready != "BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6":
-        raise ValueError(f"固件版本不符（需 BenchAll 3）：{ready}")
+    if ready not in ("BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6",
+                     "BENCHALL READY 5 CAN6_RO IMU ENC LCD SERVO ARM5_6 STEP",
+                     "BENCHALL READY 6 CAN6_RO IMU ENC LCD SERVO ARM5_6 STEP HOME91"):
+        raise ValueError(f"固件版本不符（需 BenchAll 4/5/6）：{ready}")
     port.write(b"CAN6?\n")
     if wait_for("CAN6 READY ", 1) != "CAN6 READY 1 500":
         raise ValueError("CAN 速率不符")

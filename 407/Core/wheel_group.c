@@ -86,6 +86,10 @@ int wheel_group_ready(const WheelGroup *g, const Safety *s) {
     return g->configured && !g->latched && !s->faults;
 }
 
+int wheel_group_tx_pending(const WheelGroup *g) {
+    return g->tx.state == PD42_TX;
+}
+
 int wheel_group_clear_blocked(const WheelGroup *g) {
     return g->latched && g->stop_pass != 3u;
 }

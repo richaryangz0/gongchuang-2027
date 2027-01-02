@@ -9,9 +9,10 @@
  * 动作默认为零：没有显式命令不产生任何执行器输出。z / A 只刹车不失能，
  * 升降轴不主动失能（防坠）。 */
 #include "board.h"
-#if BOARD_USB_TEST == 9
+#if BOARD_HAS_BENCH
 #include "bench_all.h"
 #include "can_probe.h"
+#include "diag_text.h"
 #include "lcd_display.h"
 #include "servo.h"
 #include <stdio.h>
@@ -21,6 +22,14 @@ extern void vcp_tx_str(const char *s);
 
 #define ACTION_TIMEOUT_US 30000u
 #define ACTION_MIN_GAP_US 2000u
+#define WATCH_US 300000u
+/* 寻零专用遥测窗口。驱动器执行回零任务时回读会卡到秒级，
+ * 300 ms 会把正常寻零判成失联并中止（2027-01-01 实测：只抽动 0.2 mm）。 */
+#define SEEK_IDLE_US 5000000u
+/* 监护期的绝对转速上限，回零和普通点动/速度模式共用。
+ * 2027-01-01 实机：驱动器实测比设定高约 12%（设定 25 读到 28），
+ * 原先用「实测 ≤ 本次设定」把正常寻零误判成失控，故改为固定上限。 */
+#define BENCH_RPM_CEILING 100u
 
 static struct {
     Imu660Ra imu;
@@ -31,14 +40,19 @@ static struct {
     CanProbe probe;
     PD42Transaction act;
     int can_ready, legacy_query;
-    /* 动作事务状态：active=一笔在途；pending_stop=急停队列剩余轴（0/5/6）。 */
     int act_active;
     char act_tag;
     uint8_t act_addr, pending_stop;
-    uint32_t act_started, act_finished;
+    uint32_t act_started, last_can;
+    PD42Request ticket;
+    uint32_t seq, prepared_at, budget_us, watch_started;
+    uint32_t last_rpm, first_zero, run_at, stall_at, home_at;
+    uint8_t prepared, watched, home_possible, still, stopped, home_idle, no_stall, stop_failed;
+    uint8_t seek_rpm, seek_running, seek_done;
+    char ticket_tag;
     unsigned act_ok, act_fault;
     uint32_t ok, fault, samples, max_gap, last_io, last_status;
-    char line[28];
+    char line[52];
     unsigned size;
     int discard;
 } bench;
@@ -63,139 +77,252 @@ static void query_result(void) {
     }
 }
 
+/* 读与写使用同一条总线。跨通道切换也从最后一次事务结束计时。 */
+static int can_busy(uint32_t now) {
+    return bench.act_active || bench.probe.active || now - bench.last_can < ACTION_MIN_GAP_US;
+}
+
+static void cancel_watch(void) {
+    bench.watched = 0;
+    bench.seek_rpm = bench.seek_running = bench.seek_done = 0;
+    bench.still = bench.stopped = bench.home_idle = bench.no_stall = 0;
+}
+
+static void request_stop(unsigned brakes, unsigned aborts) {
+    unsigned mask = bench.watched ? (1u << (bench.watched - 5u)) : 0u;
+    bench.prepared = 0;
+    if (mask & (brakes | aborts)) {
+        brakes |= mask;
+        if (bench.home_possible)
+            aborts |= mask;
+        cancel_watch();
+    }
+    bench.pending_stop |= (uint8_t)(brakes | (aborts << 2));
+}
+
+static void guard_fault(const char *why) {
+    if (bench.watched) {
+        vcp_tx_str(why);
+        request_stop(1u << (bench.watched - 5u), 0);
+    }
+}
+
+static void watch_reply(const CanProbe *p, uint32_t now) {
+    if (!bench.watched || p->address != bench.watched)
+        return;
+    if (strcmp(p->status, "OK")) {
+        guard_fault("GUARD read failed\r\n");
+        return;
+    }
+    switch (p->request.bytes[2]) {
+    case 0x29:
+        bench.last_rpm = now;
+        if (p->value < 0 || p->value > (int32_t)BENCH_RPM_CEILING) {
+            guard_fault("GUARD rpm ceiling\r\n");
+            return;
+        }
+        if (p->value != 0) {
+            bench.still = bench.stopped = bench.home_idle = bench.no_stall = 0;
+        } else if (!bench.still) {
+            bench.still = 1;
+            bench.first_zero = now;
+        } else if (now - bench.first_zero >= 50000u)
+            bench.still = 2;
+        break;
+    case 0x2c:
+        bench.stopped = p->value == 0 || p->value == 1;
+        bench.run_at = now;
+        if (!bench.stopped)
+            bench.still = 0;
+        if (p->value >= 3)
+            guard_fault("GUARD drive fault\r\n");
+        break;
+    case 0x2d:
+        bench.no_stall = p->value == 0;
+        bench.stall_at = now;
+        if (!bench.no_stall)
+            guard_fault("GUARD stall\r\n");
+        break;
+    case 0x96:
+        bench.home_idle = p->value == 0 || p->value == 2;
+        bench.home_at = now;
+        if (bench.seek_rpm) {
+            /* 本次 91h 必须实见 1→2。复用上次的完成位会把未起动当成成功。 */
+            if ((bench.seek_running && !p->value) || (bench.seek_done && p->value != 2)) {
+                guard_fault("GUARD seek state\r\n");
+                return;
+            }
+            if (p->value == 1)
+                bench.seek_running = 1;
+            if (bench.seek_running && p->value == 2)
+                bench.seek_done = 1;
+        }
+        if (!bench.home_idle)
+            bench.still = 0;
+        if (p->value >= 3)
+            guard_fault("GUARD home failed\r\n");
+        break;
+    }
+}
+
+static void guard_tick(uint32_t now, int usb) {
+    if (!usb || now - bench.prepared_at >= 2000000u)
+        bench.prepared = 0;
+    /* 寻零遥测窗口沿用 SEEK_IDLE_US；时间戳在 go 时已重置（见 commit_ticket）。 */
+    if (bench.seek_rpm && (now - bench.home_at >= SEEK_IDLE_US || now - bench.run_at >= SEEK_IDLE_US ||
+                           now - bench.stall_at >= SEEK_IDLE_US))
+        guard_fault("GUARD seek telemetry\r\n");
+    if (bench.watched && (!usb || now - bench.last_rpm >= (bench.seek_rpm ? SEEK_IDLE_US : WATCH_US) ||
+                          now - bench.watch_started >= bench.budget_us))
+        guard_fault("GUARD link or deadline\r\n");
+}
+
 static void poll_can(void) {
-    int pending = bench.probe.active;
-    /* 动作事务在途时 FIFO 归它独占：can_poll_probe 空闲会清接收队列，
-     * 若同时运行会把动作回执丢掉（见 交接 20270101 的时序陷阱）。 */
+    CanProbe *p = &bench.probe;
+    int pending = p->active;
     if (bench.act_active)
         return;
     if (bench.can_ready)
-        can_poll_probe(&bench.probe, &bench.bus, board_micros());
-    if (pending && !bench.probe.active)
+        can_poll_probe(p, &bench.bus, board_micros());
+    if (pending && !p->active) {
+        bench.last_can = board_micros();
         query_result();
+        watch_reply(p, bench.last_can);
+    }
 }
 
-static void query_rpm(unsigned a, int legacy) {
+static void query(unsigned a, unsigned fn, int legacy) {
     uint32_t now = board_micros();
-    if (bench.act_active) {
-        vcp_tx_str("CAN6 BUSY action\r\n");
-        return;
-    }
-    if (bench.probe.active || now - bench.probe.last_finished < 2000u) {
+    if (bench.pending_stop || can_busy(now)) {
         vcp_tx_str("CAN6 BUSY\r\n");
         return;
     }
+    if ((bench.watched && a != bench.watched) ||
+        !pdxx_read_match(&bench.probe.request, (uint8_t)a, (uint8_t)fn)) {
+        vcp_tx_str("CAN6 READ_FN REJECT\r\n");
+        return;
+    }
     bench.legacy_query = legacy;
-    can_start_probe(&bench.probe, a <= 4u ? 'E' : 'S', (uint8_t)a, 0x29u,
+    can_start_probe(&bench.probe, a <= 4u ? 'E' : 'S', (uint8_t)a, (uint8_t)fn,
                     bench.can_ready, now);
-    if (!bench.probe.active)
-        query_result(); /* CAN 初始化失败、邮箱不可用、总线关闭。 */
+    if (!bench.probe.active) {
+        bench.last_can = board_micros();
+        query_result();
+        guard_fault("GUARD query failed\r\n");
+    }
 }
 
-/* ---- 动作通道：只读白名单之外的写操作，仅机械臂 5/6 轴 ---- */
-
-/* 动作完成上报。tag 由发起命令决定：M 使能 / B 刹车 / C 模式 / j 相对点动 /
- * J 绝对位置 / H 回零配置 / G 回零触发 / X 回零中止 / T 超时设置 /
- * L 限位 / U 自动回零 / S 急停刹车。 */
-static void action_report(void) {
-    char msg[64];
-    int ok = bench.act.state == PD42_OK;
+/* 只有已匹配的驱动器回执才输出 OK。保留真实原始字节区分回显错误与丢包。 */
+static void action_finish(uint32_t now, const char *fault) {
+    char msg[144], *p;
+    unsigned i;
+    PD42Transaction *t = &bench.act;
+    int ok = !fault;
+    if (!ok && (t->state == PD42_TX || t->state == PD42_ACK))
+        pd42_cancel(t, now);
+    board_can_action_disarm();
     if (ok)
         ++bench.act_ok;
     else
         ++bench.act_fault;
-    snprintf(msg, sizeof(msg), "MOTOR %c addr=%u %s fn=%02X\r\n", bench.act_tag,
-             (unsigned)bench.act_addr, ok ? "OK" : "FAULT",
-             (unsigned)bench.act.request.bytes[2]);
+    snprintf(msg, sizeof(msg), "MOTOR %c addr=%u %s fn=%02X", bench.act_tag,
+             (unsigned)bench.act_addr, ok ? "OK" : "FAULT", (unsigned)t->request.bytes[2]);
+    p = msg + strlen(msg);
+    if (fault)
+        p = append(append(p, " reason="), fault);
+    if (ok || t->failure == PD42_BAD_STATUS) {
+        p = append(p, " raw=");
+        for (i = 0; i < t->request.reply_len; ++i)
+            p = hex_write(p, t->reply[i], 2);
+    }
+    *append(p, "\r\n") = 0;
     vcp_tx_str(msg);
+    if (!ok) {
+        if (t->request.bytes[2] == 0xfc || t->request.bytes[2] == 0x93)
+            bench.stop_failed = 1;
+        guard_fault("GUARD action uncertain\r\n");
+    }
+    pd42_transaction_init(t, bench.bus, now);
+    bench.act_active = 0;
+    bench.last_can = board_micros();
 }
 
-static int action_start(PD42Request *r, uint8_t addr, char tag, uint32_t now) {
-    if (addr < 5u || addr > 6u) {
-        vcp_tx_str("REJECT action only addr 5/6\r\n");
-        return 0;
+static void poll_action(uint32_t now) {
+    PD42Transaction *t = &bench.act;
+    unsigned i;
+    if (!bench.act_active)
+        return;
+    if (now - bench.act_started >= ACTION_TIMEOUT_US) {
+        action_finish(now, t->state == PD42_TX ? "TX_TIMEOUT" : "ACK_TIMEOUT");
+        return;
     }
-    if (bench.act_active || bench.probe.active) {
-        vcp_tx_str("REJECT busy\r\n");
-        return 0;
+    if (board_can_esr() & 4u) {
+        action_finish(now, "BUS_OFF");
+        return;
     }
-    if (now - bench.act_finished < ACTION_MIN_GAP_US) {
-        vcp_tx_str("REJECT gap\r\n");
-        return 0;
+    /* 确认各发送邮箱后再取 FIFO。不要吃掉紧随第二个分片到达的回执。 */
+    for (i = 0; i < PD42_MAX_FRAGS && t->state == PD42_TX; ++i) {
+        uint8_t pos = t->pos;
+        pd42_tick(t, now);
+        if (pos == t->pos)
+            break;
     }
-    if (!board_can_action_arm(addr)) {
-        vcp_tx_str("REJECT gate\r\n");
-        return 0;
+    for (i = 0; i < 8u && t->state == PD42_ACK; ++i) {
+        uint32_t id;
+        uint8_t data[8], len;
+        int ext, remote;
+        int rc = board_can_read(&id, &ext, &remote, data, &len);
+        if (rc < 0) {
+            action_finish(now, "BUS_OFF");
+            return;
+        }
+        if (!rc)
+            break;
+        pd42_receive(t, id, ext, remote, data, len, now);
     }
+    if (t->state == PD42_OK)
+        action_finish(now, NULL);
+    else if (t->state == PD42_ERROR)
+        action_finish(now, t->failure == PD42_BAD_STATUS ? "BAD_STATUS_OR_ECHO" :
+                      t->failure == PD42_TX_TIMEOUT ? "TX_TIMEOUT" : "TX_ERROR");
+}
+
+static int action_start(const PD42Request *r, char tag, uint32_t now) {
+    uint8_t addr = r->bytes[1];
+    if (!bench.can_ready || addr < 5u || addr > 6u || can_busy(now) ||
+        !board_can_action_arm(addr))
+        return 0;
     if (!pdxx_begin_standard(&bench.act, addr, 1u, r, now)) {
         board_can_action_disarm();
-        vcp_tx_str("MOTOR TX_ERROR setup\r\n");
         return 0;
     }
+    bench.act.bench_poll = 1;
     bench.act_active = 1;
     bench.act_tag = tag;
     bench.act_addr = addr;
     bench.act_started = now;
+    poll_action(now);
     return 1;
 }
 
-static void action_finish(uint32_t now, const char *status) {
-    char msg[64];
-    board_can_action_disarm();
-    ++bench.act_fault;
-    snprintf(msg, sizeof(msg), "MOTOR %c addr=%u FAULT %s fn=%02X\r\n", bench.act_tag,
-             (unsigned)bench.act_addr, status, (unsigned)bench.act.request.bytes[2]);
-    vcp_tx_str(msg);
-    pd42_transaction_init(&bench.act, bench.bus, now);
-    bench.act_active = 0;
-    bench.act_finished = now;
-}
-
-/* 急停队列：先 5（升降）再 6（伸缩），只发刹车不失能，避免无防坠失能。 */
+/* 每个轴的中止、刹车各占一位。等待总线空闲和完整间隔，任何一轴出错都继续处理其余位。 */
 static void stop_step(uint32_t now) {
     PD42Request r;
-    if (!bench.pending_stop || bench.act_active)
+    unsigned bit;
+    uint8_t addr;
+    if (!bench.pending_stop || can_busy(now))
         return;
-    if (!pd42_brake(&r, bench.pending_stop)) {
-        bench.pending_stop = 0;
-        return;
-    }
-    if (action_start(&r, bench.pending_stop, 'S', now))
-        bench.pending_stop = (bench.pending_stop == 5u) ? 6u : 0u;
+    bit = (bench.pending_stop & 4u) ? 4u : (bench.pending_stop & 8u) ? 8u :
+          (bench.pending_stop & 1u) ? 1u : 2u;
+    addr = (bit & 5u) ? 5u : 6u;
+    if (bit >= 4u)
+        pdxx_home_abort(&r, addr);
     else
-        bench.pending_stop = 0; /* 被拒绝时不再排队，交上层重试。 */
-}
-
-static void poll_action(uint32_t now) {
-    unsigned i;
-    int result;
-    if (!bench.act_active)
-        return;
-    if (now - bench.act_started >= ACTION_TIMEOUT_US) {
-        pd42_cancel(&bench.act, now);
-        action_finish(now, "TIMEOUT");
-        return;
-    }
-    pd42_tick(&bench.act, now);
-    for (i = 0; i < 8u; ++i) {
-        uint32_t id;
-        uint8_t data[8], len;
-        int ext, remote;
-        result = board_can_read(&id, &ext, &remote, data, &len);
-        if (result < 0) {
-            action_finish(now, "BUS_OFF");
-            return;
-        }
-        if (!result)
-            break;
-        pd42_receive(&bench.act, id, ext, remote, data, len, now);
-    }
-    if (bench.act.state == PD42_OK || bench.act.state == PD42_ERROR) {
-        action_report();
-        board_can_action_disarm();
-        pd42_transaction_init(&bench.act, bench.bus, now);
-        bench.act_active = 0;
-        bench.act_finished = now;
+        pd42_brake(&r, addr);
+    bench.pending_stop &= (uint8_t)~bit;
+    if (!action_start(&r, bit >= 4u ? 'X' : 'B', now)) {
+        bench.stop_failed = 1;
+        vcp_tx_str(addr == 5 ? "STOP FAULT addr=5\r\n" : "STOP FAULT addr=6\r\n");
     }
 }
 
@@ -233,7 +360,10 @@ static const char *num_dec(const char *p, unsigned *v) {
     while (*p == ' ')
         p++;
     while (*p >= '0' && *p <= '9') {
-        n = n * 10u + (unsigned)(*p++ - '0');
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (n > (UINT32_MAX - digit) / 10u)
+            return NULL;
+        n = n * 10u + digit;
         ++k;
     }
     if (!k)
@@ -252,7 +382,7 @@ static const char *num_signed(const char *p, int *v) {
         p++;
     }
     p = num_dec(p, &n);
-    if (!p)
+    if (!p || n > 2147483647u)
         return 0;
     *v = neg ? -(int)n : (int)n;
     return p;
@@ -283,40 +413,98 @@ static const char *num_hex8(const char *p, unsigned *v) {
     return p;
 }
 
-/* 只读功能：任意 1-6，功能号由 Board 层白名单复核。 */
-static void read_function(unsigned a, unsigned fn) {
-    uint32_t now = board_micros();
-    if (bench.act_active) {
-        vcp_tx_str("CAN6 BUSY action\r\n");
-        return;
-    }
-    if (bench.probe.active || now - bench.probe.last_finished < 2000u) {
-        vcp_tx_str("CAN6 BUSY\r\n");
-        return;
-    }
-    bench.legacy_query = 0;
-    can_start_probe(&bench.probe, a <= 4u ? 'E' : 'S', (uint8_t)a, (uint8_t)fn,
-                    bench.can_ready, now);
-    if (!bench.probe.active && bench.can_ready)
-        vcp_tx_str("CAN6 READ_FN REJECT\r\n");
-}
-
 static void help(void) {
-    vcp_tx_str("BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n"
+    vcp_tx_str("BENCHALL READY 6 CAN6_RO IMU ENC LCD SERVO ARM5_6 STEP HOME91\r\n"
                "read: q 1-6 / R E 01 / p <a> <hex> / S <a>=96 / P <a>=94 / CAN6?\r\n"
-               "      read fn 23-32: 23 phase-I 24 bus-V 28 pulses 29 rpm 2A pos\r\n"
+               "      read fn 20 version 32 mode: 23 phase-I 24 bus-V 28 pulses 29 rpm 2A pos\r\n"
                "                      2B err 2C run 2D stall 2E stall-I 2F en 30 done\r\n"
                "servo: s<ch>:<deg> s<deg> x[ch]\r\n"
-               "motor(5/6): m a 0|1  b a  c a  v a rpm(+/- continuous)\r\n"
+               "prep <ms> <motor cmd>, go <boot> <seq>, finish <boot> <seq>\r\n"
+               "motor(5/6): m a 0|1  b a  c a [0-7] mode(7=home)  v a rpm(+/-)\r\n"
                "            j a rpm cnt  J a rpm cnt  k a rpm cnt  K a rpm cnt (rev)\r\n"
                "            Z a clear-pos  F a clear-stall  C a clear-status\r\n"
                "            O a pos left-origin  Q a pos right-origin\r\n"
                "            h a side rev rpm  H a mode  a a  t a ms  L a 0|1  u a 0|1\r\n"
-               "stop: A motors brake / z servo off + motors brake\r\n");
+               "seek: h 6 2 0 rpm mA (1..25 RPM, 300/1000 mA); no auto 92h\r\n"
+               "stop: a <axis> abort / b <axis> brake / A motors brake / z servo off + motors brake\r\n");
+}
+
+/* 预览只生成帧。go 绑定本次启动和序号，只消费一次，不接受新参数。 */
+static void preview(const PD42Request *r, char tag, uint32_t now) {
+    unsigned i;
+    char msg[104], *q;
+    if (bench.watched || bench.pending_stop || bench.stop_failed || can_busy(now) ||
+        !bench.can_ready || (board_can_esr() & 4u)) {
+        vcp_tx_str("REJECT busy or unsafe\r\n");
+        return;
+    }
+    if (++bench.seq == 0u)
+        ++bench.seq;
+    bench.ticket = *r;
+    bench.ticket_tag = tag;
+    bench.prepared_at = now;
+    bench.prepared = 1;
+    snprintf(msg, sizeof(msg), "TICKET %lu %lu %lu ", (unsigned long)board_boot_id(),
+             (unsigned long)bench.seq, (unsigned long)(bench.budget_us / 1000u));
+    q = msg + strlen(msg);
+    for (i = 0; i < r->len; ++i)
+        q = hex_write(q, r->bytes[i], 2);
+    *append(q, "\r\n") = 0;
+    vcp_tx_str(msg);
+}
+
+static int ticket_matches(const char *p) {
+    unsigned boot, seq;
+    p = num_dec(p, &boot);
+    if (!p)
+        return 0;
+    p = num_dec(p, &seq);
+    return p && !*p && boot == board_boot_id() && seq == bench.seq;
+}
+
+static void commit_ticket(const char *p, uint32_t now) {
+    int ready = bench.prepared;
+    bench.prepared = 0;
+    if (!ready || !ticket_matches(p) || now - bench.prepared_at >= 2000000u ||
+        bench.watched || bench.pending_stop || bench.stop_failed || can_busy(now) ||
+        !bench.can_ready || (board_can_esr() & 4u)) {
+        vcp_tx_str("REJECT ticket\r\n");
+        return;
+    }
+    bench.watched = bench.ticket.bytes[1];
+    bench.home_possible = bench.ticket.bytes[2] == 0x91 || bench.ticket.bytes[2] == 0x92 ||
+                         bench.ticket.bytes[2] == 0x62;
+    /* 四个遥测时间戳必须在提交时一起重置。否则寻零一起步就带着上一次动作留下的旧值，
+     * 立刻被 300 ms 遥测看门狗判成丢失并发 93h+FCh 中止（实测只抽动 0.2 mm）。 */
+    bench.watch_started = bench.last_rpm = now;
+    bench.home_at = bench.run_at = bench.stall_at = now;
+    if (bench.watched == 6u && bench.ticket.bytes[2] == 0x91) {
+        /* 该路径只允许正转 1..25 RPM，转速大端高三字节必为零。 */
+        bench.seek_rpm = bench.ticket.bytes[8];
+        bench.home_at = bench.run_at = bench.stall_at = now;
+    }
+    if (!action_start(&bench.ticket, bench.ticket_tag, now)) {
+        cancel_watch();
+        vcp_tx_str("REJECT setup\r\n");
+    }
+}
+
+static void finish_ticket(const char *p, uint32_t now) {
+    if (!bench.watched || !ticket_matches(p) || bench.act_active || bench.probe.active ||
+        (bench.seek_rpm && !bench.seek_done) ||
+        bench.still < 2u || !bench.stopped || !bench.home_idle || !bench.no_stall ||
+        now - bench.watch_started < 500000u || now - bench.last_rpm >= WATCH_US ||
+        now - bench.run_at >= WATCH_US || now - bench.stall_at >= WATCH_US ||
+        now - bench.home_at >= WATCH_US || now - bench.watch_started >= bench.budget_us) {
+        vcp_tx_str("REJECT unconfirmed stop\r\n");
+        return;
+    }
+    cancel_watch();
+    vcp_tx_str("STEP drive stopped\r\n");
 }
 
 static void motor_command(char c, const char *rest, uint32_t now) {
-    PD42Request r;
+    PD42Request r = {0};
     unsigned a = 0, v1 = 0, v2 = 0, side = 0, rev = 0, mode = 0, ms = 0;
     int rv = 0;
     const char *p = num_dec(rest, &a);
@@ -329,17 +517,20 @@ static void motor_command(char c, const char *rest, uint32_t now) {
         p = num_dec(p, &v1);
         if (!p || v1 > 1u || !pd42_enable(&r, (uint8_t)a, (int)v1))
             break;
-        action_start(&r, (uint8_t)a, 'M', now);
+        if (*p) break;
+        preview(&r, 'M', now);
         return;
-    case 'b': /* 刹车 */
-        if (!pd42_brake(&r, (uint8_t)a))
+    case 'c': /* 工作模式 0x62，缺省 0 = 通信位置模式；7 = 回零模式 */
+        v1 = 0u;
+        if (p && *p) {
+            p = num_dec(p, &v1);
+            if (!p || v1 > 7u)
+                break;
+        }
+        if (!pdxx_set_mode(&r, (uint8_t)a, (uint8_t)v1))
             break;
-        action_start(&r, (uint8_t)a, 'B', now);
-        return;
-    case 'c': /* 位置模式 */
-        if (!pdxx_position_mode(&r, (uint8_t)a))
-            break;
-        action_start(&r, (uint8_t)a, 'C', now);
+        if (*p) break;
+        preview(&r, 'C', now);
         return;
     case 'j': /* 相对点动（正转方向） */
     case 'J': /* 绝对位置（正转方向） */
@@ -360,37 +551,43 @@ static void motor_command(char c, const char *rest, uint32_t now) {
             if (!pdxx_position(&r, (uint8_t)a, rev, 100u, (uint16_t)v1, v2))
                 break;
         }
-        action_start(&r, (uint8_t)a, c, now);
+        if (*p) break;
+        preview(&r, c, now);
         return;
     case 'Z': /* 当前位置清零（0xF8），不运动 */
         if (!pdxx_clear_position(&r, (uint8_t)a))
             break;
-        action_start(&r, (uint8_t)a, 'Z', now);
+        if (*p) break;
+        preview(&r, 'Z', now);
         return;
     case 'v': /* 速度模式（0xF1），rpm 可负；停止用 b 刹车 */
         p = num_signed(p, &rv);
         if (!p || !rv || rv > 600 || rv < -600 || !pd42_speed(&r, (uint8_t)a, (float)rv, 100))
             break;
-        action_start(&r, (uint8_t)a, 'V', now);
+        if (*p) break;
+        preview(&r, 'V', now);
         return;
     case 'F': /* 解除堵转保护（0xF9），不运动 */
         if (!pdxx_clear_stall(&r, (uint8_t)a))
             break;
-        action_start(&r, (uint8_t)a, 'F', now);
+        if (*p) break;
+        preview(&r, 'F', now);
         return;
     case 'C': /* 清除状态（0xFB）：堵转/刹车/失能，不运动 */
         if (!pdxx_clear_status(&r, (uint8_t)a))
             break;
-        action_start(&r, (uint8_t)a, 'C', now);
+        if (*p) break;
+        preview(&r, 'C', now);
         return;
     case 'O': /* 设左限位原点位置（0x90） */
     case 'Q': /* 设右限位原点位置（0x98） */
         p = num_dec(p, &v2);
         if (!p || v2 > 0xffffffu || !pdxx_set_origin(&r, (uint8_t)a, c == 'Q', v2))
             break;
-        action_start(&r, (uint8_t)a, c, now);
+        if (*p) break;
+        preview(&r, c, now);
         return;
-    case 'h': /* 回零配置 */
+    case 'h': /* 91h 设置有无限位回零，可能立即启动寻零 */
         p = num_dec(p, &side);
         if (!p)
             break;
@@ -398,38 +595,49 @@ static void motor_command(char c, const char *rest, uint32_t now) {
         if (!p)
             break;
         p = num_dec(p, &v1);            /* rpm */
-        if (!p || !pdxx_home_config(&r, (uint8_t)a, (uint8_t)side, (uint8_t)rev, v1))
+        if (!p || side > 3u || rev > 1u || v1 > 600u)
             break;
-        action_start(&r, (uint8_t)a, 'H', now);
+        if (a == 6u) {
+            if (side != 2u || rev != 0u || v1 > 25u)
+                break;
+            if (*p) {
+                p = num_dec(p, &v2);
+                if (!p || (v2 != 300u && v2 != 1000u))
+                    break;
+            } else if (v1 > 15u)
+                break; /* 兼容旧低速预览，省略电流时仍编码为零。 */
+        }
+        if (*p || !pdxx_home_config_ma(&r, (uint8_t)a, (uint8_t)side, (uint8_t)rev, v1, (uint16_t)v2))
+            break;
+        preview(&r, 'H', now);
         return;
-    case 'H': /* 回零触发 */
+    case 'H': /* 92h 触发回零，不假定会寻找实体开关 */
         p = num_dec(p, &mode);
-        if (!p || !pdxx_home_trigger(&r, (uint8_t)a, (uint8_t)mode))
+        if (!p || mode > 2u || !pdxx_home_trigger(&r, (uint8_t)a, (uint8_t)mode))
             break;
-        action_start(&r, (uint8_t)a, 'G', now);
-        return;
-    case 'a': /* 回零中止 */
-        if (!pdxx_home_abort(&r, (uint8_t)a))
-            break;
-        action_start(&r, (uint8_t)a, 'X', now);
+        if (*p) break;
+        preview(&r, 'G', now);
         return;
     case 't': /* 回零超时 */
         p = num_dec(p, &ms);
         if (!p || !pdxx_set_timeout(&r, (uint8_t)a, ms))
             break;
-        action_start(&r, (uint8_t)a, 'T', now);
+        if (*p) break;
+        preview(&r, 'T', now);
         return;
     case 'L': /* 限位功能 */
         p = num_dec(p, &v1);
         if (!p || v1 > 1u || !pdxx_limit_config(&r, (uint8_t)a, (int)v1))
             break;
-        action_start(&r, (uint8_t)a, 'L', now);
+        if (*p) break;
+        preview(&r, 'L', now);
         return;
     case 'u': /* 上电自动回零（默认不开） */
         p = num_dec(p, &v1);
         if (!p || v1 > 1u || !pdxx_auto_home(&r, (uint8_t)a, (int)v1))
             break;
-        action_start(&r, (uint8_t)a, 'U', now);
+        if (*p) break;
+        preview(&r, 'U', now);
         return;
     default:
         break;
@@ -441,29 +649,52 @@ static void command(const char *line, unsigned len) {
     uint32_t now = board_micros();
     unsigned i, a = 0, fn = 0;
     const char *p;
-    if (!strcmp(line, "?")) {
+    if (!strncmp(line, "go ", 3)) {
+        commit_ticket(line + 3, now);
+        return;
+    }
+    bench.prepared = 0; /* 包括查询、错误命令和停止，均使旧票失效 */
+    if (!strncmp(line, "prep ", 5)) {
+        unsigned ms;
+        p = num_dec(line + 5, &ms);
+        if (!p || ms < 600u || ms > 15000u || *p != ' ' || !p[1] || p[2] != ' ' ||
+            !strchr("mcjJkKhHtLuvFCOQZ", p[1]) || bench.watched) {
+            vcp_tx_str("REJECT prep\r\n");
+            return;
+        }
+        bench.budget_us = ms * 1000u;
+        motor_command(p[1], p + 3, now);
+    } else if (!strncmp(line, "finish ", 7)) {
+        finish_ticket(line + 7, now);
+    } else if (len == 3u && (line[0] == 'a' || line[0] == 'b') && line[1] == ' ' &&
+               (line[2] == '5' || line[2] == '6')) {
+        unsigned mask = 1u << (line[2] - '5');
+        request_stop(line[0] == 'b' ? mask : 0u, line[0] == 'a' ? mask : 0u);
+        vcp_tx_str("STOP queued\r\n");
+    } else if (!strcmp(line, "?")) {
         help();
     } else if (!strcmp(line, "CAN6?")) {
         vcp_tx_str(bench.can_ready ? "CAN6 READY 1 500\r\n" : "CAN6 INIT_ERROR\r\n");
     } else if ((len == 3u || len == 2u) && line[0] == 'q' &&
                (len == 2u || line[1] == ' ') && line[len-1] >= '1' && line[len-1] <= '6') {
-        query_rpm((unsigned)(line[len-1] - '0'), 1);
+        query((unsigned)(line[len-1] - '0'), 0x29u, 1);
     } else if (len == 6u && line[0] == 'R' && line[1] == ' ' && line[3] == ' ' &&
                line[4] == '0' && line[5] >= '1' && line[5] <= '6' &&
                line[2] == (line[5] <= '4' ? 'E' : 'S')) {
-        query_rpm((unsigned)(line[5] - '0'), 0);
+        query((unsigned)(line[5] - '0'), 0x29u, 0);
     } else if (len >= 4u && line[0] == 'p' && line[1] == ' ') {
         p = num_dec(line + 2, &a);
-        if (!p || !num_hex8(p, &fn) || a < 1u || a > 6u)
+        p = p && *p == ' ' ? num_hex8(p, &fn) : NULL;
+        if (!p || *p || a < 1u || a > 6u)
             vcp_tx_str("REJECT p <1-6> <hex>\r\n");
         else
-            read_function(a, fn);
+            query(a, fn, 0);
     } else if (len >= 3u && (line[0] == 'S' || line[0] == 'P') && line[1] == ' ') {
         p = num_dec(line + 2, &a);
         if (!p || *p || a < 1u || a > 6u)
             vcp_tx_str(line[0] == 'S' ? "REJECT S <1-6>\r\n" : "REJECT P <1-6>\r\n");
         else
-            read_function(a, line[0] == 'S' ? 0x96u : 0x94u);
+            query(a, line[0] == 'S' ? 0x96u : 0x94u, 0);
     } else if (!strcmp(line, "lcd 0") || !strcmp(line, "lcd 1")) {
         uint8_t frame[LCD_DISPLAY_LEN] = "156+123+516+231";
         if (line[4] == '1') {
@@ -473,13 +704,13 @@ static void command(const char *line, unsigned len) {
         lcd_display_submit(&bench.lcd, frame);
         vcp_tx_str("LCD queued\r\n");
     } else if (!strcmp(line, "A")) {
-        bench.pending_stop = 5u;
+        request_stop(3u, 0);
         vcp_tx_str("STOP motors brake 5,6\r\n");
     } else if (!strcmp(line, "x") || !strcmp(line, "z")) {
         for (i = 0; i < 3u; ++i)
             set_servo(i, servo_pwm_off());
         if (line[0] == 'z') {
-            bench.pending_stop = 5u;
+            request_stop(3u, 0);
             vcp_tx_str("STOP servo off all + motors brake 5,6\r\n");
         } else {
             vcp_tx_str("SERVO off all\r\n");
@@ -487,11 +718,11 @@ static void command(const char *line, unsigned len) {
     } else if (len == 2u && line[0] == 'x' && line[1] >= '0' && line[1] <= '2') {
         set_servo((unsigned)(line[1] - '0'), servo_pwm_off());
         vcp_tx_str("SERVO off channel\r\n");
-    } else if (line[0] == 's') {
+    } else if (line[0] == 's' && !bench.watched && !bench.pending_stop) {
         servo_command(line + 1);
     } else if (len >= 3u && line[1] == ' ' &&
                strchr("mbcjJkKhHatLuvFCOQZ", line[0]) && line[0] != 'x' && line[0] != 'z') {
-        motor_command(line[0], line + 2, now);
+        vcp_tx_str("REJECT single ticket required\r\n");
     } else {
         vcp_tx_str("REJECT unknown; ? for commands\r\n");
     }
@@ -501,6 +732,8 @@ static void receive_commands(void) {
     unsigned budget;
     uint8_t c;
     if (board_take_rx_fault()) {
+        bench.prepared = 0;
+        guard_fault("GUARD USB overrun\r\n");
         bench.size = 0;
         bench.discard = 1;
     }
@@ -515,6 +748,7 @@ static void receive_commands(void) {
             bench.size = 0;
             bench.discard = 0;
         } else if (c < 32u || c > 126u || bench.size >= sizeof(bench.line)-1u) {
+            bench.prepared = 0;
             bench.discard = 1; /* 丢到行尾，绝不把残留后缀当作舵机命令。 */
         } else if (!bench.discard) {
             bench.line[bench.size++] = (char)c;
@@ -530,7 +764,7 @@ static void telemetry(int usb, const char *line) {
 }
 
 static void report(uint32_t now, int usb) {
-    static char msg[208];
+    static char msg[248];
     const Imu660Ra *m = &bench.imu;
     if (now - bench.last_io >= 200000u) {
         bench.last_io = now;
@@ -554,13 +788,14 @@ static void report(uint32_t now, int usb) {
         bench.last_status = now;
         snprintf(msg, sizeof(msg),
                  "bench boot=%lu who=%02X addr=%02X imu=%lu err=%lu can=%u ok=%lu fault=%lu esr=%08lX"
-                 " valid=%u gap_us=%lu us=%lu act=%u aok=%u afault=%u\r\n",
+                 " valid=%u gap_us=%lu us=%lu act=%u aok=%u afault=%u watch=%u stop=%u sfail=%u\r\n",
                  (unsigned long)board_boot_id(), (unsigned)m->whoami, (unsigned)m->address,
                  (unsigned long)bench.samples, (unsigned long)m->errors, (unsigned)bench.can_ready,
                  (unsigned long)bench.ok, (unsigned long)bench.fault,
                  (unsigned long)(bench.can_ready ? board_can_esr() : 0u), (unsigned)m->valid,
                  (unsigned long)bench.max_gap, (unsigned long)now,
-                 (unsigned)bench.act_active, bench.act_ok, bench.act_fault);
+                 (unsigned)bench.act_active, bench.act_ok, bench.act_fault, (unsigned)bench.watched,
+                 (unsigned)bench.pending_stop, (unsigned)bench.stop_failed);
         telemetry(usb, msg);
         bench.max_gap = 0;
     }
@@ -569,28 +804,35 @@ static void report(uint32_t now, int usb) {
 void bench_all_init(void) {
     int i;
     memset(&bench, 0, sizeof(bench));
+    board_can_action_disarm();
     board_servo_init();
     board_encoder_init();
     for (i = 0; i < 2; ++i)
         encoder_init(&bench.enc[i], board_encoder_raw(i), board_encoder_mask(i));
     board_lcd_init();
+#if !BOARD_DUAL_MODE
     board_usb_init();
+#endif
     bench.bus = board_can_bus();
     bench.can_ready = board_can_init();
     bench.probe.strict = 1;
     bench.probe.last_finished = board_micros() - 2000u;
     pd42_transaction_init(&bench.act, bench.bus, board_micros());
-    bench.act_finished = board_micros() - ACTION_MIN_GAP_US;
+    bench.last_can = board_micros() - ACTION_MIN_GAP_US;
     imu660ra_init(&bench.imu, board_imu_bus(), board_micros());
 }
 
 void bench_all_tick(void) {
     uint32_t prev = bench.imu.sampled_us;
     int i, usb;
+    guard_tick(board_micros(), board_usb_configured());
     poll_can();
     poll_action(board_micros());
     stop_step(board_micros());
-    if (imu660ra_tick(&bench.imu, board_micros())) {
+    /* 32h 可连到七个 CAN 分片，FIFO0 仅三帧。长读和待发阶段避开同步 I2C。 */
+    if (!(bench.probe.active && bench.probe.request.bytes[2] == 0x32u) &&
+        !(bench.act_active && bench.act.state == PD42_TX) &&
+        imu660ra_tick(&bench.imu, board_micros())) {
         uint32_t gap = bench.imu.sampled_us - prev;
         if (bench.samples && gap > bench.max_gap)
             bench.max_gap = gap;
@@ -603,6 +845,7 @@ void bench_all_tick(void) {
         encoder_update(&bench.enc[i], board_encoder_raw(i));
     lcd_display_tick(&bench.lcd, board_micros(), board_lcd_try_write, board_lcd_tx_idle);
     usb = board_usb_configured();
+    guard_tick(board_micros(), usb);
     if (usb) {
         receive_commands();
     } else if (bench.size) {

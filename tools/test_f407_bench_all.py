@@ -11,6 +11,7 @@ class Port:
     def __init__(self, fault=""):
         self.fault = fault
         self.sent = []
+        self.ready = b"BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n"
         self.queries = 0
         self.tick = 0
         self.buf = bytearray()
@@ -21,7 +22,7 @@ class Port:
     def write(self, packet):
         self.sent.append(packet)
         if packet == b"?\n":
-            self.buf.extend(b"BENCHALL READY 4 CAN6_RO IMU ENC LCD SERVO ARM5_6\r\n")
+            self.buf.extend(self.ready)
             return
         if packet == b"CAN6?\n":
             self.buf.extend(b"CAN6 READY 1 500\r\n")
@@ -64,6 +65,10 @@ class ReadOnlyTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(check(p), 18)
         self.assertEqual(len(p.sent), 20)
+        p = Port()
+        p.ready = b"BENCHALL READY 6 CAN6_RO IMU ENC LCD SERVO ARM5_6 STEP HOME91\r\n"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check(p), 18)
 
     @patch("f407_bench_all.time.sleep", return_value=None)
     def test_early_stop(self, _):

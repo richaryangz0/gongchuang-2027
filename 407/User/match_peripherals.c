@@ -41,12 +41,12 @@ static void diagnostic_line(const char *line) {
 }
 #endif
 #if BOARD_IMU_TRACE
-/* ---- IMU 诊断探针（BOARD_IMU_TRACE=1，仅诊断构建启用）----
+/* ---- IMU 诊断探针（BOARD_IMU_TRACE=1）----
  * 纯被动观测：包装 I2C 回调记录最后一次传输的方向/寄存器/回读值，
  * match_imu_frame 里统计 tick 调用数、到期数、成功采样数和失败数。
  * 配合 board.c 的 I2C 失败现场（wait/sr1/sr2/线电平），一次烧录即可回答：
  *   tick 有没有被调用、卡在状态机哪一步、失败是 I2C 错误还是回读不匹配。
- * 诊断文本每秒上报，经 vcp_tx_str 与二进制帧共用 CDC。 */
+ * 失败时记录 imufail；独立诊断构建另有每秒汇总。 */
 static Imu660RaBus imu_raw_bus;
 typedef struct {
     char op;

@@ -270,6 +270,37 @@ static void run_bus_off(void) {
 }
 
 /* 首错快照必须带上分片/回包时序，且上行 WHEEL_FAULT 帧长与格式不变。 */
+static void run_tx_sampling_window(void) {
+    WheelGroup g;
+    Safety s;
+    BusFixture fixture = {0};
+    PD42Bus bus = {&fixture, send, poll, abort_tx};
+    const WheelWiring wiring = CHASSIS_WIRING_1005;
+    uint32_t now;
+    CHECK(wheel_group_init(&g, bus, &wiring, 0));
+    safety_init(&s, 24);
+    CHECK(!wheel_group_tx_pending(&g));
+    ctl(&s, CONTROL_HELLO, 0, 1000);
+    wheel_cmd(&s, 1, 2000, 0);
+    ctl(&s, CONTROL_ARM, s.token, 3000);
+    wheel_cmd(&s, 2, 4000, 1);
+    /* 用真实轮组走到右后 F1 的建单拍，模拟同拍恰好轮到同步采样。 */
+    for (now = 4000; now < 90000; now += 250) {
+        wheel_group_service(&g, &s, now);
+        if (g.pending && g.tx.request.bytes[1] == 1 && g.tx.request.bytes[2] == 0xf1)
+            break;
+        pump(&g, &s, &fixture, now);
+    }
+    CHECK(now < 90000 && g.tx.frags == 0 && wheel_group_tx_pending(&g));
+    wheel_group_service(&g, &s, now + 100);
+    CHECK(g.tx.frags == 2 && g.tx.frags_done == 1 && wheel_group_tx_pending(&g));
+    wheel_group_service(&g, &s, now + 350);
+    CHECK(g.tx.state == PD42_ACK && !wheel_group_tx_pending(&g));
+    /* 模拟此刻采样耗时 3967 us，仍在 30 ms 应答期限内。 */
+    pump(&g, &s, &fixture, now + 350 + 3967);
+    CHECK(g.tx.state == PD42_OK && fixture.speeds == 4 && !s.faults && !g.latched);
+}
+
 static void run_fragment_diag(void) {
     WheelGroup g;
     WireFrame frame;
@@ -397,6 +428,7 @@ int main(void) {
     run_bus_off();
     run_clear_after_stop();
     run_rpm_tolerance();
+    run_tx_sampling_window();
     run_fragment_diag();
     run_not_stationary(0, 0);
     run_not_stationary(0, 1);

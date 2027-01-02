@@ -8,9 +8,10 @@ int drive_linear(PD42Request *r, uint8_t addr, uint8_t axis, int32_t um,
                  uint8_t reverse, uint16_t rpm, uint8_t accel);
 int drive_wheel(PD42Request *r, uint8_t addr, int32_t steps_s, uint8_t accel);
 
-enum { HOME_IDLE, HOME_CONFIG, HOME_TRIGGER, HOME_POLL, HOME_DONE, HOME_FAULT };
+enum { HOME_IDLE, HOME_CONFIG, HOME_POLL, HOME_DONE, HOME_FAULT };
 typedef struct {
-    uint8_t addr, input, reverse, mode;
+    uint8_t addr, input, reverse;
+    uint16_t current_ma;
     uint32_t rpm, timeout_ms;
 } HomeConfig;
 typedef struct {

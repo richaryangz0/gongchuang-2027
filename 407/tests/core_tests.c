@@ -336,6 +336,26 @@ static void test_pd42(void) {
     CHECK(t.state == PD42_ERROR && fake.aborts == 2);
     CHECK(t.failure == PD42_TX_TIMEOUT);
     CHECK(!pd42_begin(&t, 0x1001, 1, &r, 50000)); /* no implicit retry */
+    /* 实车右后 F1 的首次入队晚了 3967 us。超期不能先发再撤销。
+     * 顺便覆盖时钟回绕和 3 ms 的闭边界。 */
+    {
+        const uint32_t delays[] = {3967u, 3000u, 2999u};
+        const uint32_t start = UINT32_MAX - 1000u;
+        unsigned i;
+        for (i = 0; i < sizeof(delays)/sizeof(delays[0]); ++i) {
+            memset(&fake, 0, sizeof(fake));
+            pd42_transaction_init(&t, b, start);
+            CHECK(pd42_begin(&t, 0x1001, 1, &r, start));
+            pd42_tick(&t, start + delays[i]);
+            if (delays[i] >= 3000u) {
+                CHECK(t.state == PD42_ERROR && t.failure == PD42_TX_TIMEOUT);
+                CHECK(!fake.sends && !fake.aborts && !t.frags);
+            } else {
+                CHECK(t.state == PD42_TX && fake.sends == 2 && t.frags == 2);
+                pd42_cancel(&t, start + delays[i]);
+            }
+        }
+    }
     memset(&fake, 0, sizeof(fake));
     pd42_transaction_init(&t, b, 0);
     CHECK(pd42_begin(&t, 0x1001, 1, &r, 0));
@@ -725,6 +745,13 @@ static void test_pdxx_match(void) {
     PD42Request r;
     int32_t value = 0;
     uint8_t position[] = {0xc5, 1, 0x2a, 1, 0, 7, 0xd0, 0, 0xc8, 0x5c};
+    /* PDxxS1 V1.0 §4.3.4、§4.3.15 示例：两种电流都是有符号 16 位。 */
+    const uint8_t phase[] = {0xc5,1,0x23,1,0,0x6c,0x56,0x5c};
+    const uint8_t stall[] = {0xc5,1,0x2e,1,5,0xdc,0xd6,0x5c};
+    CHECK(pdxx_read_match(&r, 1, 0x23) && r.reply_len == sizeof(phase));
+    CHECK(pdxx_read_match_reply(&r, phase, sizeof(phase), &value) == 1 && value == 108);
+    CHECK(pdxx_read_match(&r, 1, 0x2e) && r.reply_len == sizeof(stall));
+    CHECK(pdxx_read_match_reply(&r, stall, sizeof(stall), &value) == 1 && value == 1500);
     CHECK(!pdxx_read_match(&r, 1, 0x92));
     CHECK(pdxx_read_match(&r, 1, 0x2a));
     CHECK(r.len == 5u && r.reply_len == 10u && !memcmp(r.bytes, "\xc5\x01\x2a\xf0\x5c", 5));
@@ -735,12 +762,20 @@ static void test_pdxx_match(void) {
     CHECK(pdxx_read_match_reply(&r, position, 10, &value) == 1 && value == -1);
     CHECK(pdxx_read_match(&r, 5, 0x96) && r.reply_len == 7u);
     CHECK(pdxx_position_mode(&r, 5) && r.bytes[2] == 0x62 && r.bytes[3] == 0);
+    /* 0x62 工作模式 7 = 回零模式，执行条件须另行实测。 */
+    CHECK(pdxx_set_mode(&r, 5, 7) && r.bytes[2] == 0x62 && r.bytes[3] == 7 && r.reply_len == 7u);
+    CHECK(!pdxx_set_mode(&r, 5, 8));
+    /* 0x95 回包 10 B：结果 + 回显超时时间；按 7 B 收会永远 TIMEOUT。 */
+    CHECK(pdxx_set_timeout(&r, 5, 11000) && r.bytes[2] == 0x95 && r.reply_len == 10u);
+    CHECK(r.len == 9u && r.bytes[5] == 0x2a && r.bytes[6] == 0xf8);
     CHECK(pdxx_position(&r, 1, 0, 100, 2000, 512000));
     CHECK(r.len == 13u && r.reply_len == 6u);
     CHECK(!memcmp(r.bytes, "\xc5\x01\xf2\x00\x64\x07\xd0\x00\x07\xd0\x00\xca\x5c", 13));
     CHECK(!pdxx_position(&r, 5, 2, 100, 60, 51200));
     CHECK(!pdxx_home_config(&r, 5, 1, 0, 10));
     CHECK(pdxx_home_config(&r, 5, 2, 0, 10) && r.bytes[2] == 0x91 && r.reply_len == 14u);
+    CHECK(!pdxx_home_config_ma(&r, 6, 2, 0, 25, 3001));
+    CHECK(pdxx_home_config_ma(&r, 6, 2, 0, 25, 3000) && r.bytes[9] == 11 && r.bytes[10] == 184);
     CHECK(!pdxx_home_trigger(&r, 5, 3));
     CHECK(pdxx_home_trigger(&r, 5, 2) && r.bytes[2] == 0x92);
     CHECK(pdxx_home_abort(&r, 5) && r.bytes[2] == 0x93);
@@ -848,7 +883,7 @@ static void test_can6_speed(void) {
 
 static void test_switch_home(uint8_t addr, uint8_t input, int stuck_high) {
     HomeAxis axis = {0};
-    HomeConfig c = {addr, input, 1, 2, 10, 100};
+    HomeConfig c = {addr, input, 1, 300, 10, 100};
     PD42Request next;
     PD42Transaction t;
     FakeCAN fake = {0};
@@ -868,7 +903,7 @@ static void test_switch_home(uint8_t addr, uint8_t input, int stuck_high) {
             int pin_high = stuck_high || ms < 50;
             reply[4] = pin_high ? 1 : 2;
         } else {
-            CHECK(reply[2] == 0x91 || reply[2] == 0x92);
+            CHECK(reply[2] == 0x91 && ms == 0 && fake.bytes[9] == 1 && fake.bytes[10] == 0x2c);
             memcpy(reply+4, fake.bytes+3, n-6);
         }
         for (unsigned i = 0; i < n-2u; ++i)
@@ -895,7 +930,7 @@ static void test_drive(void) {
     PD42Request r;
     PD42Transaction t = {0};
     HomeAxis h = {0};
-    HomeConfig c = {5, 2, 1, 2, 10, 5000};
+    HomeConfig c = {5, 2, 1, 300, 10, 5000};
     const uint8_t example[] = {0xc5,1,0xf2,0,100,7,0xd0,0,7,0xd0,0,0xca,0x5c};
     const uint8_t one_rev[] = {0,0,0xc8,0};
     CHECK(pdxx_position(&r, 1, 0, 100, 2000, 512000));
@@ -919,9 +954,7 @@ static void test_drive(void) {
     t.reply[3] = 1;
     t.reply[4] = 2;
     t.reply[5] = 1;
-    CHECK(home_step(&h, &t, 3, &r) && r.bytes[2] == 0x92);
-    t.reply[2] = 0x92;
-    CHECK(home_step(&h, &t, 6, &r) && r.bytes[2] == 0x96);
+    CHECK(home_step(&h, &t, 3, &r) && r.bytes[2] == 0x96);
     t.reply[2] = 0x96;
     {
         HomeAxis stale = h;

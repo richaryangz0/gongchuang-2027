@@ -1,6 +1,6 @@
 /* 独立 CAN6、CAN6Speed 和 BenchAll 共用的只读 CAN 事务。 */
 #include "board.h"
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_HAS_BENCH
 #include "can_probe.h"
 #include "diag_text.h"
 #include <string.h>
@@ -27,7 +27,7 @@ static void can_error_snapshot(void) {
 
 static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32_t id,
                        int extended, int32_t value, const uint8_t *data) {
-    char line[80], *p = append(line, "CAN6 ");
+    char line[48 + 2 * PDXX_DRIVE_REPLY], *p = append(line, "CAN6 ");
     unsigned k;
     probe->active = 0;
     probe->last_finished = now;
@@ -48,12 +48,24 @@ static void can_report(CanProbe *probe, uint32_t now, const char *status, uint32
         *p++ = ' ';
         p = put_i32(p, value);
         *p++ = ' ';
-        for (k = 0; k < probe->request.reply_len; ++k)
+        for (k = 0; k < probe->reply_length; ++k)
             p = hex_write(p, data[k], 2);
     }
     p = append(p, "\r\n");
     *p = 0;
     probe_line(line);
+}
+
+/* 32h 手册示例比字段表短。保留现场未知长度，绝不把截断数据解作工作模式。 */
+static void mode_fragment(const CanProbe *probe) {
+    if (probe->strict && !probe->quiet && probe->request.bytes[2] == 0x32u && probe->reply_length) {
+        char line[32 + 2 * PDXX_DRIVE_REPLY], *p = append(line, "CAN6 PARTIAL ");
+        unsigned i;
+        for (i = 0; i < probe->reply_length; ++i)
+            p = hex_write(p, probe->reply[i], 2);
+        *append(p, "\r\n") = 0;
+        probe_line(line);
+    }
 }
 
 static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *data, uint8_t len,
@@ -62,7 +74,9 @@ static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *
     if (probe->strict && (id != 1u || extended != (probe->format == 'E') ||
                           (probe->request.bytes[2] == 0x29u && len != 8u)))
         return 0;
-    if (len >= 3u && data[0] == 0xc5 && data[1] == probe->address &&
+    if (!len || len > 8u)
+        return 0;
+    if (!probe->reply_length && len >= 3u && data[0] == 0xc5 && data[1] == probe->address &&
         data[2] == probe->request.bytes[2]) {
         probe->reply_length = 0;
         probe->reply_id = id;
@@ -71,15 +85,24 @@ static int can_reply(CanProbe *probe, uint32_t id, int extended, const uint8_t *
         return 0;
     }
     if (probe->reply_length + len > probe->request.reply_len) {
+        mode_fragment(probe);
         probe->reply_length = 0;
         return 0;
     }
     memcpy(probe->reply + probe->reply_length, data, len);
     probe->reply_length = (uint8_t)(probe->reply_length + len);
-    if (probe->reply_length != probe->request.reply_len)
+    /* 两种 32h 回复的末片分别为 5 B / 2 B，禁止在长包中途截取。 */
+    if (probe->reply_length != probe->request.reply_len &&
+        !(probe->request.bytes[2] == 0x32u && probe->reply_length == 37u && len == 5u))
         return 0;
-    probe->reply_length = 0;
-    return pdxx_read_match_reply(&probe->request, probe->reply, probe->request.reply_len, value);
+    {
+        int rc = pdxx_read_match_reply(&probe->request, probe->reply, probe->reply_length, value);
+        if (!rc) {
+            mode_fragment(probe);
+            probe->reply_length = 0;
+        }
+        return rc;
+    }
 }
 
 void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
@@ -91,6 +114,7 @@ void can_poll_probe(CanProbe *probe, PD42Bus *bus, uint32_t now) {
             int waiting = probe->mailbox >= 0;
             const char *reason = (board_can_esr() & 4u) ? "BUS_OFF" :
                                  (waiting ? "TX_ERROR" : "NO_REPLY");
+            mode_fragment(probe);
             can_error_snapshot();
             if (waiting)
                 bus->abort(bus->ctx, probe->mailbox);

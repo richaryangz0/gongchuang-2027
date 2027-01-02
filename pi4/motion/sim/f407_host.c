@@ -5,7 +5,7 @@
 #include "drive.h"
 #include "wheel_bus.h"
 #include "encoder.h"
-#include "mpu6050.h"
+#include "imu660ra.h"
 #include <string.h>
 
 typedef struct {
@@ -14,7 +14,7 @@ typedef struct {
     AxesTarget axes;
     WireParser parser;
     Encoder enc[2];
-    MPU6050 imu;
+    Imu660Ra imu;
     uint8_t reg[128];
     uint32_t last_rx, sample_clock;
 } Host;
@@ -68,15 +68,15 @@ int gc_host_init(Host *h, uint32_t boot) {
     safety_init(&h->safety, boot);
     encoder_init(&h->enc[0], 0, 0xffffu);
     encoder_init(&h->enc[1], 0, 0xffffffffu);
-    h->reg[0x75] = 0x68;
+    h->reg[0x75] = 0x70; /* MPU6500 on the assembled chassis */
     h->reg[0x3a] = 1;
-    MPU6050Bus bus = {h, reg_read, reg_write};
-    mpu6050_init(&h->imu, bus, 0x68, 0);
-    /* 开赛前推进初始化事务和各级等待时间，不改驱动状态。 */
-    for (unsigned i=0; i<7; ++i)
-        mpu6050_tick(&h->imu, h->imu.deadline_us);
+    Imu660RaBus bus = {h, reg_read, reg_write};
+    imu660ra_init(&h->imu, bus, 0);
+    /* 驱动会探测多个地址。推进到首个有效样本，不依赖初始化步数。 */
+    for (unsigned i=0; i<20 && !h->imu.valid; ++i)
+        imu660ra_tick(&h->imu, h->imu.deadline_us);
     h->sample_clock = h->imu.deadline_us;
-    return h->imu.errors == 0;
+    return h->imu.valid && h->imu.whoami == 0x70 && h->imu.errors == 0;
 }
 
 static void status(Host *h, WireFrame *out, uint32_t now) {
@@ -157,7 +157,7 @@ size_t gc_host_fast(Host *h, uint32_t now, uint16_t seq, uint16_t sample,
     reg_word(h, 0x3f, 8192);
     reg_word(h, 0x41, -3920);
     reg_word(h, 0x47, gyro_z);
-    if (!mpu6050_tick(&h->imu, h->sample_clock)) return 0;
+    if (!imu660ra_tick(&h->imu, h->sample_clock)) return 0;
     h->sample_clock += 5000u;
     WireFrame m = {MSG_IMU, 20, (uint16_t)(seq+1), {0}};
     wire_put32(m.data, now + (uint32_t)imu_offset);

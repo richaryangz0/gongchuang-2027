@@ -24,11 +24,6 @@
 #ifndef BOARD_CHASSIS_ENABLE
 #define BOARD_CHASSIS_ENABLE 0
 #endif
-/* IMU 诊断探针：在正式主循环（BOARD_USB_TEST=0）里启用 I2C 失败现场捕获与
- * match_imu_trace_report() 文本上报。默认 0，不改变任何现有构建的行为。 */
-#ifndef BOARD_IMU_TRACE
-#define BOARD_IMU_TRACE 0
-#endif
 #define BOARD_CAPABILITIES 1u
 #ifndef BOARD_IMU_ENABLE
 #define BOARD_IMU_ENABLE 1 /* 硬件 I2C1：PB6=SCL / PB7=SDA（AF4）；IMU660RA 地址由探测得出 */
@@ -146,13 +141,38 @@
 #ifndef BOARD_USB_TEST
 #define BOARD_USB_TEST 0
 #endif
+#ifndef BOARD_DUAL_MODE
+#define BOARD_DUAL_MODE 0
+#endif
+#define BOARD_HAS_BENCH (BOARD_USB_TEST == 9 || BOARD_DUAL_MODE)
+#if BOARD_DUAL_MODE
+#include "boot_mode.h"
+#if !BOARD_CHASSIS_ENABLE || !BOARD_SERVO_ENABLE
+#error "DualMode requires chassis and bench hardware"
+#endif
+#endif
+/* 双模式只在选档后初始化 I2C。外设复位时也按锁定的选档恢复同一速率。
+ * 保留编译期覆盖，便于同一线束作对照。 */
+#ifndef BOARD_IMU_I2C_KHZ
+#if BOARD_DUAL_MODE
+#define BOARD_IMU_I2C_KHZ (boot_mode_role() == BOOT_CHASSIS ? 100u : 50u)
+#elif BOARD_CHASSIS_ENABLE
+#define BOARD_IMU_I2C_KHZ 100u
+#else
+#define BOARD_IMU_I2C_KHZ 50u
+#endif
+#endif
+/* DualMode 底盘仅在 IMU 出错时记录现有 imufail，周期汇总留给诊断构建。 */
+#ifndef BOARD_IMU_TRACE
+#define BOARD_IMU_TRACE BOARD_DUAL_MODE
+#endif
 /* USB 主循环和综合台架专用。旧的 USART1 二进制模式独占同一 DMA 流。 */
 #define BOARD_UART_LOG (BOARD_USB_ENABLE && (BOARD_USB_TEST == 0 || BOARD_USB_TEST == 9))
 #if BOARD_UART_LOG
 void board_log_write(const char *line);  /* 主循环调用，一条可打印 ASCII，允许末尾 CRLF */
 int board_log_service(uint32_t now);    /* 非阻塞。启动及以后每秒返回一次 1 */
 #endif
-#if BOARD_CHASSIS_ENABLE && (BOARD_USB_TEST || BOARD_CAN_SCHED_ENABLE || BOARD_SERVO_ENABLE || BOARD_BT_ENABLE || !BOARD_USB_ENABLE || !BOARD_IMU_ENABLE || !BOARD_LCD_ENABLE || !BOARD_ENC_ENABLE)
+#if BOARD_CHASSIS_ENABLE && (BOARD_USB_TEST || BOARD_CAN_SCHED_ENABLE || (BOARD_SERVO_ENABLE && !BOARD_DUAL_MODE) || BOARD_BT_ENABLE || !BOARD_USB_ENABLE || !BOARD_IMU_ENABLE || !BOARD_LCD_ENABLE || !BOARD_ENC_ENABLE)
 #error "Chassis requires USB, IMU, LCD, encoder and exclusive ownership of CAN1"
 #endif
 #if BOARD_USB_TEST && !BOARD_USB_ENABLE
@@ -266,7 +286,7 @@ PD42Bus board_can_bus(void);
 uint32_t board_can_esr(void);
 /* CAN 接收帧累计数（诊断旁证：IMU 抓包用它判断 I2C 失败是否与 CAN 活动同期）。 */
 uint32_t board_can_rx_count(void);
-#if BOARD_USB_TEST == 9
+#if BOARD_HAS_BENCH
 /* 装车台架动作闸门：只允许机械臂 5/6 轴（标准帧）。返回 0 表示地址不在白名单。 */
 int board_can_action_arm(uint8_t address);
 void board_can_action_disarm(void);
@@ -275,7 +295,7 @@ void board_can_action_disarm(void);
 int board_can_init(void);
 /* CAN1 收包：从 FIFO0 取一帧（最多 8 字节载荷）。返回 1=取到，0=无帧，-1=总线关闭。 */
 int board_can_read(uint32_t *id, int *extended, int *remote, uint8_t *data, uint8_t *len);
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_HAS_BENCH
 /* 私有协议只读探测。标准帧地址 1..127，扩展帧地址 1..15。 */
 int board_can_probe_start(uint8_t address, int extended, uint8_t function);
 uint32_t board_can_tsr(void);
