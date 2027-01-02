@@ -9,7 +9,7 @@
  * 动作默认为零：没有显式命令不产生任何执行器输出。z / A 只刹车不失能，
  * 升降轴不主动失能（防坠）。 */
 #include "board.h"
-#if BOARD_USB_TEST == 9
+#if BOARD_HAS_BENCH
 #include "bench_all.h"
 #include "can_probe.h"
 #include "diag_text.h"
@@ -810,7 +810,9 @@ void bench_all_init(void) {
     for (i = 0; i < 2; ++i)
         encoder_init(&bench.enc[i], board_encoder_raw(i), board_encoder_mask(i));
     board_lcd_init();
+#if !BOARD_DUAL_MODE
     board_usb_init();
+#endif
     bench.bus = board_can_bus();
     bench.can_ready = board_can_init();
     bench.probe.strict = 1;

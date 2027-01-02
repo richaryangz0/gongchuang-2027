@@ -4,6 +4,9 @@
 #if !BOARD_USB_TEST
 #include "match_peripherals.h"
 #include "safety.h"
+#if BOARD_DUAL_MODE
+#include "bench_all.h"
+#endif
 #include "pd42_sched.h"
 
 #if BOARD_CHASSIS_ENABLE
@@ -90,6 +93,20 @@ int main(void) {
     board_init();
 #if BOARD_USB_ENABLE
     board_usb_init();
+#endif
+#if BOARD_DUAL_MODE
+    /* USB is the only live control interface until a fresh boot selection.
+     * Neither protocol parser is called while waiting, and neither can return
+     * to the selector without an MCU reset. */
+    while (boot_mode_poll() == BOOT_WAIT)
+        board_watchdog_feed();
+    if (boot_mode_role() == BOOT_BENCH) {
+        bench_all_init();
+        for (;;) {
+            board_watchdog_feed();
+            bench_all_tick();
+        }
+    }
 #endif
     match_peripherals_init();
     safety_init(&safety, board_boot_id());

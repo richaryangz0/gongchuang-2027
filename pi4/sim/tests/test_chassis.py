@@ -18,12 +18,36 @@ from chassis_replay import replay, trace_diagnostics
 from f407_link import (Client, CONTROL, DISPLAY, match_inputs, WHEEL_FAULT,
                        monitor_wheel_fault, wheel_fault, Decoder)
 from firmware import Firmware407
+from f407_mode import select_mode, check_still
 from transport import PtyLink
 
 BIN = SIM.parent/"motion/build/chassis_v2"
 
 
 class ChassisTests(unittest.TestCase):
+    def test_passive_mode_still(self):
+        sim = Firmware407(boot_id=99)
+        sim.enable_wheel_bus(chassis_only=True)
+        sim.gyro_bias_dps = 1.55
+
+        class ReadOnly:
+            last = time.monotonic()
+
+            def read(self, _n):
+                time.sleep(.001)
+                now = time.monotonic()
+                frames = sim.tick(now, now-self.last)
+                self.last = now
+                return b"".join(frames)
+
+        port = ReadOnly()
+        info = select_mode(port)
+        self.assertEqual((info["mode"], info["boot"]), ("chassis", 99))
+        result = check_still(port, info, .6)
+        self.assertAlmostEqual(result["bias_dps"][2], 1.55, delta=.01)
+        self.assertEqual(result["delta"], [0, 0])
+        self.assertEqual(sim.speed_writes, 0)
+
     def test_inputs_without_motion(self):
         sim = Firmware407(boot_id=88)
         sim.enable_wheel_bus(chassis_only=True)

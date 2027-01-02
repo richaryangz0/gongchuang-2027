@@ -1,15 +1,15 @@
 [CmdletBinding()]
-param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed, [switch]$Chassis, [switch]$ImuDiag, [switch]$ChassisImuDiag, [switch]$ChassisFast, [switch]$ServoDiag, [switch]$BenchAll)
+param([string]$Uv4Path = $env:GC_KEIL_UV4, [switch]$OpenProject, [switch]$Can6, [switch]$WheelBench, [switch]$Can6Speed, [switch]$Chassis, [switch]$ImuDiag, [switch]$ChassisImuDiag, [switch]$ChassisFast, [switch]$ServoDiag, [switch]$BenchAll, [switch]$DualMode)
 $ErrorActionPreference = 'Stop'
 $gcRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Uv4Path) { $Uv4Path = 'D:\Keil5\UV4\UV4.exe' }
 if (-not (Test-Path -LiteralPath $Uv4Path)) { throw 'Set GC_KEIL_UV4 or pass -Uv4Path to locate UV4.exe.' }
 $gcProject = Join-Path $gcRoot '407\407_pj.uvprojx'
 $gcBuildName = 'keil-build'
-if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent + [int]$Chassis.IsPresent + [int]$ImuDiag.IsPresent + [int]$ChassisImuDiag.IsPresent + [int]$ChassisFast.IsPresent + [int]$ServoDiag.IsPresent + [int]$BenchAll.IsPresent) -gt 1) {
+if (([int]$Can6.IsPresent + [int]$WheelBench.IsPresent + [int]$Can6Speed.IsPresent + [int]$Chassis.IsPresent + [int]$ImuDiag.IsPresent + [int]$ChassisImuDiag.IsPresent + [int]$ChassisFast.IsPresent + [int]$ServoDiag.IsPresent + [int]$BenchAll.IsPresent + [int]$DualMode.IsPresent) -gt 1) {
     throw 'Select one diagnostic build.'
 }
-if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisImuDiag -or $ChassisFast -or $ServoDiag -or $BenchAll) {
+if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisImuDiag -or $ChassisFast -or $ServoDiag -or $BenchAll -or $DualMode) {
     $gcConfig = [IO.File]::ReadAllText($gcProject)
     $gcDefine = '<Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>'
     if (-not $gcConfig.Contains($gcDefine)) { throw 'CAN6: expected Target 1 preprocessor options not found.' }
@@ -31,6 +31,10 @@ if ($Can6 -or $WheelBench -or $Can6Speed -or $Chassis -or $ImuDiag -or $ChassisI
         $gcFlags = ',BOARD_CHASSIS_ENABLE=1,BOARD_USB_TEST=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=0,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=1,BOARD_IMU_ENABLE=1,BOARD_LCD_ENABLE=1'
         if ($ChassisImuDiag) { $gcFlags += ',BOARD_IMU_TRACE=1' }
         if ($ChassisFast) { $gcFlags += ',CHASSIS_MAX_STEPS_S=2600' }
+    }
+    if ($DualMode) {
+        $gcOutput = 'DualMode'
+        $gcFlags = ',BOARD_DUAL_MODE=1,BOARD_CHASSIS_ENABLE=1,BOARD_USB_TEST=0,BOARD_CAN_SCHED_ENABLE=0,BOARD_SERVO_ENABLE=1,BOARD_BT_ENABLE=0,BOARD_ENC_ENABLE=1,BOARD_IMU_ENABLE=1,BOARD_LCD_ENABLE=1'
     }
     $gcConfig = $gcConfig.Replace($gcDefine, $gcDefine.Replace('</Define>', "$gcFlags</Define>"))
     $gcConfig = $gcConfig.Replace('<OutputName>F407_pj</OutputName>', "<OutputName>F407_$gcOutput</OutputName>")

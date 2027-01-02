@@ -1,6 +1,6 @@
 /* 独立 CAN6、CAN6Speed 和 BenchAll 共用的只读 CAN 事务。 */
 #include "board.h"
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_HAS_BENCH
 #include "can_probe.h"
 #include "diag_text.h"
 #include <string.h>

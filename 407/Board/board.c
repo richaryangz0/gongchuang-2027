@@ -203,6 +203,10 @@ void board_servo_init(void) {
     RCC_ClocksTypeDef c;
     TIM_TimeBaseInitTypeDef t;
     uint32_t timclk;
+#if BOARD_DUAL_MODE
+    if (boot_mode_role() != BOOT_BENCH)
+        return;
+#endif
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
     gpio_af(BOARD_SERVO1_GPIO, BOARD_SERVO1_PIN, BOARD_SERVO1_AF, 15, 15);
@@ -221,6 +225,10 @@ void board_servo_init(void) {
     TIM_Cmd(BOARD_SERVO_TIM, ENABLE);
 }
 void board_servo_set_counts(int channel, unsigned counts) {
+#if BOARD_DUAL_MODE
+    if (boot_mode_role() != BOOT_BENCH)
+        return;
+#endif
     if (counts > SERVO_MAX_COUNTS)
         counts = SERVO_MAX_COUNTS;
     if (channel == 0)
@@ -472,7 +480,11 @@ int board_log_service(uint32_t now) {
     last = now;
     snprintf(line, sizeof(line),
              "uart role=%s usb=%u state=%u isr=%lu sysclk=%lu drop=%lu dmaerr=%lu",
+#if BOARD_DUAL_MODE
+             boot_mode_role() == BOOT_BENCH ? "bench" : "chassis",
+#else
              BOARD_USB_TEST == 9 ? "bench" : (BOARD_CHASSIS_ENABLE ? "chassis" : "inputs"),
+#endif
              (unsigned)board_usb_configured(), (unsigned)USB_OTG_dev.dev.device_status,
              (unsigned long)usb_isr_count, (unsigned long)SystemCoreClock,
              (unsigned long)log_queue.dropped, (unsigned long)log_queue.dma_errors);
@@ -974,11 +986,15 @@ static int can_send_data(uint32_t id, int extended, const uint8_t *p, uint8_t n)
     mb = CAN_Transmit(MOTOR_CAN, &m);
     return mb == CAN_TxStatus_NoMailBox ? -1 : mb;
 }
-#if BOARD_USB_TEST == 9
+#if BOARD_HAS_BENCH
 /* 动作发送闸门：仅在显式授权后、且目标为机械臂 5/6 轴时允许发出动作帧。
  * 一次授权只覆盖一笔事务，调用方完成或中止后必须立即 disarm。 */
 static int bench_action_gate;
 int board_can_action_arm(uint8_t address) {
+#if BOARD_DUAL_MODE
+    if (boot_mode_role() != BOOT_BENCH)
+        return 0;
+#endif
     if (address != 5u && address != 6u)
         return 0;
     bench_action_gate = address;
@@ -988,7 +1004,11 @@ void board_can_action_disarm(void) { bench_action_gate = 0; }
 #endif
 static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     (void)ctx;
-#if BOARD_USB_TEST == 9
+#if BOARD_DUAL_MODE
+    if (!boot_mode_allow_tx(id, bench_action_gate))
+        return -1;
+    return can_send_data(id, boot_mode_role() == BOOT_CHASSIS, p, n);
+#elif BOARD_USB_TEST == 9
     /* 装车台架：只读走 board_can_probe_start；动作事务必须先经
      * board_can_action_arm() 授权，且只允许机械臂两轴（标准帧 5/6）。
      * 底盘四轮 1-4 在任何情况下都不接受动作帧。 */
@@ -1004,11 +1024,15 @@ static int can_send(void *ctx, uint32_t id, const uint8_t *p, uint8_t n) {
     return can_send_data(id, 1, p, n);
 #endif
 }
-#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_USB_TEST == 9
+#if BOARD_USB_TEST == 6 || BOARD_USB_TEST == 8 || BOARD_HAS_BENCH
 uint32_t board_can_tsr(void) { return MOTOR_CAN->TSR; }
 int board_can_probe_start(uint8_t address, int extended, uint8_t function) {
     PD42Request request;
-#if BOARD_USB_TEST == 9
+#if BOARD_DUAL_MODE
+    if (boot_mode_role() != BOOT_BENCH)
+        return -1;
+#endif
+#if BOARD_HAS_BENCH
     /* 台架只读白名单：版本、0x23~0x32 的读参数组（相电流、母线电压、累计脉冲、转速、
      * 位置、误差、运行状态、堵转、使能、到位）、0x94 回零参数、0x96 回零状态。
      * 其余功能一律拒绝，避免把只读通道变成任意写入。 */
